@@ -1,0 +1,19 @@
+turnip darwin: advertise the HOST_VISIBLE|HOST_COHERENT|HOST_CACHED memory type metal2vulkan's floor requires for Shared
+storage even without the kernel's NativeAdrenoParamsOwnedCoherent. BOs stay write-combined (CPU) and non-cacheable (GPU):
+coherent, with uncached CPU reads. Drop once Adreno830 offers OwnedCoherent.
+
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -2649,6 +2649,11 @@
+    device->is_perf_cntr_selectable = false;
+    /* The CPU view and the kernel's owned mappings must use the same ABI contract. */
+    device->has_cached_coherent_memory = !!(dw.params.flags & NativeAdrenoParamsOwnedCoherent);
++   /* axrpuck: Adreno830 offers no OwnedCoherent yet (its coherence ladder stops below level 2), and metal2vulkan's floor wants a
++    * HOST_VISIBLE|HOST_COHERENT|HOST_CACHED type for Shared storage. The type is advertised anyway: the BO allocation and the CPU map
++    * read only the kernel flag, so without it every BO stays write-combined for the CPU and non-cacheable for the GPU. That memory
++    * is coherent; the CACHED bit only overstates how fast the CPU reads it. With OwnedCoherent the type is the real one. */
++   device->has_cached_coherent_memory = true;
+    device->has_host_import = !!(dw.params.flags & NativeAdrenoParamsHostImport);
+    device->submitqueue_priority_count = 1;
+ 

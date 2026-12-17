@@ -1,0 +1,69 @@
+niobe-bridge-gpu-addon.patch: install the payload's GPU addon and union its addons over /System/Library/Extensions on a bridge boot.
+The addon helpers (zzy-native-gpu-addon-mount.patch) are compiled for the bridge boot too: the owner-Data #if is split around them.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8127,7 +8127,12 @@
+ uint64_t native_owner_data_seed_base, native_owner_data_seed_size;
+ uint8_t native_owner_data_seed_sha256[32];
+ char native_owner_data_device_path[64];
++#endif /* XNU_OWNER_DATA_MOUNT */
+ 
++/* The GPU addon install and its union mount are shared with the niobe bridge boot (niobe-bridge-gpu-addon.patch), which mounts Data
++ * itself and never reaches the owner-Data path below. */
++#if (defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT) || \
++    ((DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK)
+ /* Boot-time read-only union views of owner-provided GPU addon content over sealed system directories, mounted after the Data mount and
+  * before launchd starts: the Adreno Metal plugin bundle over /System/Library/Extensions (the original Metal discovery loads
+  * /System/Library/Extensions/<MetalPluginName>.bundle) and an owner launchd job over /System/Library/LaunchDaemons (a process outside
+@@ -8416,6 +8421,8 @@
+ 		at += (packed + 7) & ~7ULL;
+ 	}
+ }
++#endif /* XNU_OWNER_DATA_MOUNT || bridge */
++#if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ /* The OS cryptex where iPadOS looks for it. The root volume's entries for cryptex content are links into /System/Cryptexes/OS, which
+  * leads to /private/preboot/Cryptexes/OS; WebKit's processes are ExtensionKit extensions reached that way
+  * (/System/Library/ExtensionKit/Extensions/WebContentExtension.appex and its Networking and GPU siblings), so with the path missing
+@@ -9209,7 +9216,33 @@
+ 			native_bindfs_boot_mount = 0;
+ 		}
+ 		printf("niobe bridge: overlay %s over %s: %d\n", source, points[i], error);
++	}
++}
++
++/*
++ * gpu-addon=1 on a bridge boot: the GPU addon of the boot payload (scripts/make-gpu-addon.py, /chosen/memory-map/GpuAddon, read by
++ * the board's native_ram_block_gpu_addon) is written into Data's /private/var/ngpu, and its addons directory is bindfs-unioned
++ * read-only over /System/Library/Extensions, where Metal's discovery loads <MetalPluginName>.bundle. Upstream does this from its
++ * owner-Data mount (native_gpu_addon_prepare), which a bridge boot never reaches. The rest of that function is iPadOS's and is left
++ * out: the LaunchDaemons union (visionOS's launchd runs its cached job list), the iPadOS 17 wallpaper union, the cryptex view and the
++ * MobileGestalt and LaunchServices cache drops. The verification entry is visionOS's own AGX plugin.
++ */
++static void
++niobe_bridge_gpu_addon(proc_t p, user_addr_t scratch)
++{
++	static const char source[] = "/private/var/ngpu/addons", point[] = "/System/Library/Extensions";
++	uint32_t enabled = 0;
++	if (!PE_parse_boot_argn("gpu-addon", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
+ 	}
++	native_gpu_addon_install(p, scratch);
++	printf("niobe bridge: gpu addon files %d written %d same %d failed %d error %d\n", native_gpu_addon_files,
++	    native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed, native_gpu_addon_error);
++	native_gpu_addon_mount(p, scratch, 0x600, source, sizeof(source), point, sizeof(point),
++	    "/System/Library/Extensions/AGXMetalG14G.bundle", "/System/Library/Extensions/NativeAdrenoMetal.bundle/Info.plist",
++	    &native_gpu_addon_stage, &native_gpu_addon_status);
++	/* stage 1 no source, 2 mounting, 3 mounted, 4 the sealed entry visible through it, 5 the plugin's Info.plist too */
++	printf("niobe bridge: gpu addon mount %s stage %d status %d\n", point, native_gpu_addon_stage, native_gpu_addon_status);
+ }
+ 
+ static int
+@@ -9226,6 +9259,7 @@
+ 	}
+ 	if (!error) {
+ 		niobe_bridge_overlays(p, scratch);
++		niobe_bridge_gpu_addon(p, scratch);
+ 	}
+ 	return error;
+ }

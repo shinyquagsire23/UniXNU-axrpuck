@@ -1,0 +1,195 @@
+schema_version = 1
+
+[device]
+name = "axrpuck"
+soc = "niobe"
+os_profile = "ipados-27.0.1-24A446"
+summary = "XREAL Android XR Puck (Qualcomm SXR2330P). Firmware runs from fastboot boot with Android kept as the default; XNU not yet entered."
+
+[[area]]
+id = "configuration"
+status = "implemented"
+components = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
+paths = ["board.toml", "feeds.toml", "configs/**", ".gitignore", ".github/**"]
+inputs = ["niobe SoC from UniXNU-niobe-common (local feed during bring-up); OS profile ipados-27.0.1-24A446 as the OS-27 arm64e stand-in for visionOS 24N124."]
+configuration = ["board.toml selects four components, kernel archives and the xnu-12377 patch series; axrpuck_defconfig enables the ARM DT platform and ArmCpu, no root device yet."]
+procedure = ["./unixnu defconfig axrpuck_defconfig -D ../UniXNU-axrpuck; ./unixnu status --json -D ../UniXNU-axrpuck"]
+findings = ["status resolves the arm64e arch profile, the local niobe SoC profile, the XNU patches and all four components."]
+completion = ["Sources resolve, every selected component has an area, and status shows the intended patch order."]
+limits = ["The SoC feed is local until UniXNU-niobe-common is published; no visionOS OS profile exists upstream."]
+next_action = ["Publish the SoC repository and pin a commit; decide the visionOS profile."]
+evidence = [
+  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "defconfig and status resolve; ADT generated from the board DTS." },
+]
+
+[[area]]
+id = "firmware"
+status = "implemented"
+components = ["DarwinBoot"]
+paths = ["proprietary-files.txt", "reports/**"]
+inputs = ["Mu-Silicium fork with NiobePkg and axrpuckPkg (ports/uefi-axrpuck); stock ABL loads it with fastboot boot; no stock Qualcomm DXEs."]
+configuration = ["FD_BASE 0xA7100000, FD_SIZE 0x300000; boot shim at 0xa8000000; RAM-emulated variables; DEBUG log in the RAM mailbox at 0xc1500000."]
+procedure = ["Build with tools/puck_uefi/build.sh, pack with tools/puck_uefi/pack.py (shim + FD + Linux + optional FAT payload), boot with fastboot boot only."]
+findings = ["Upstream boot.img ramdisks are rejected by the GKI ABL, so the payload travels in the kernel blob and an FDT copy hands it to UniXNURamDiskDxe."]
+completion = ["The firmware enters the UniXNU menu from the payload and DarwinBoot hands off to XNU."]
+limits = ["UniXNU.efi, UniXNUDxe and DarwinBoot are not yet in the firmware volume."]
+next_action = ["Add UniXNU, UniXNUDxe and DarwinBoot to axrpuckPkg and boot a real payload."]
+evidence = [
+  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "Milestone 1 and payload discovery (3a) work on the device." },
+]
+
+[[area]]
+id = "cpu"
+status = "planned"
+components = []
+paths = ["dts/axrpuck.dts"]
+inputs = ["Six Cortex-A78C r0p2 (MPIDR 0x000-0x500), PSCI 1.0 over SMC through Gunyah, arch timer at 19.2 MHz."]
+configuration = ["All six CPUs enabled in the DTS; cluster0 tagged E and cluster1 P following the vendor frequency domains."]
+procedure = ["Boot with smp=0 first, then bring up secondaries through PSCI CPU_ON."]
+findings = ["The ID registers report PAuth APA=3 and GPA=1, which meets the arm64e requirement."]
+completion = ["Every enabled CPU reaches its entry checkpoint and handles timer interrupts and IPIs."]
+limits = ["PAC instructions at EL1 under Gunyah are not yet verified on the device."]
+next_action = ["Run a PACIA/AUTIA probe at EL1 on each CPU."]
+evidence = []
+
+[[area]]
+id = "memory"
+status = "planned"
+components = []
+paths = ["dts/**"]
+inputs = ["16 GiB DRAM; low 2 GiB window at 0x80000000 with firmware carve-outs; UEFI map generated from xbl_config."]
+configuration = ["memory@80000000 size 0x80000000; splash_region 0xb8000000 (incl. the UEFI mailbox) no-map."]
+procedure = ["Compare DarwinBoot's memory map with the UEFI map before the first kernel entry."]
+findings = ["Reading some no-map carve-outs from Linux resets the SoC, so XNU must not touch unlisted regions."]
+completion = ["All hand-off regions are accounted for and XNU allocates only from usable ranges."]
+limits = ["Only the low 2 GiB is given to XNU."]
+next_action = ["Check how DarwinBoot derives XNU's memory map from UEFI."]
+evidence = []
+
+[[area]]
+id = "storage"
+status = "planned"
+components = []
+paths = ["board.toml"]
+inputs = ["UFS holds Android, which must stay the default boot; there is no EDL recovery."]
+configuration = ["No UFS in the DTS; root comes from a RAM block device."]
+procedure = ["Boot a RAM root first; a later driver may expose only the rawdump and testparti extents."]
+findings = ["Any flash write path is a brick risk without EDL, so storage stays read-only and partition-confined."]
+completion = ["XNU mounts a RAM root without touching UFS."]
+limits = ["No persistent storage."]
+next_action = ["Size the RAM root and payload against the kernel-blob limit."]
+evidence = []
+
+[[area]]
+id = "display"
+status = "not-applicable"
+components = []
+paths = ["board.toml"]
+inputs = ["The puck has no panel; the glasses are a DisplayPort sink behind USB-C."]
+configuration = ["No display node; no framebuffer handed to XNU yet."]
+procedure = ["Revisit with the DP alt-mode work."]
+findings = ["Headless: logs go to the RAM mailbox and later USB."]
+completion = ["Not applicable until the glasses phase."]
+limits = ["No local display."]
+next_action = ["Plan the DP path after USB debug."]
+evidence = []
+
+[[area]]
+id = "input"
+status = "not-applicable"
+components = []
+paths = ["board.toml"]
+inputs = ["The puck has a touchpad and buttons handled by the stock Android stack."]
+configuration = ["No input nodes."]
+procedure = ["Revisit after the kernel boots."]
+findings = ["Not needed for headless bring-up."]
+completion = ["Not applicable for bring-up."]
+limits = ["No input."]
+next_action = ["Inventory the touchpad interface later."]
+evidence = []
+
+[[area]]
+id = "gpu"
+status = "not-applicable"
+components = []
+paths = ["configs/**"]
+inputs = ["Adreno gen8; no UniXNU driver exists."]
+configuration = ["CONFIG_XNU_NATIVE_ADRENO is not set."]
+procedure = ["Revisit after display."]
+findings = ["No reusable implementation."]
+completion = ["Not applicable for bring-up."]
+limits = ["No GPU."]
+next_action = ["Survey gen8 GPU options later."]
+evidence = []
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = ["board.toml"]
+inputs = ["Wi-Fi and Bluetooth on the puck; USB networking to the host is the first network."]
+configuration = ["None selected."]
+procedure = ["Start with USB device networking or a debug channel on port 1."]
+findings = ["Port 1 DWC_usb31 is powered and stopped at hand-off."]
+completion = ["A host can reach XNU over USB."]
+limits = ["No network."]
+next_action = ["Evaluate QcomDwc3 for port 1."]
+evidence = []
+
+[[area]]
+id = "audio"
+status = "not-applicable"
+components = []
+paths = ["board.toml"]
+inputs = ["Audio goes through the glasses."]
+configuration = ["None."]
+procedure = ["Revisit with the glasses."]
+findings = ["Not needed for bring-up."]
+completion = ["Not applicable for bring-up."]
+limits = ["No audio."]
+next_action = ["None."]
+evidence = []
+
+[[area]]
+id = "power"
+status = "planned"
+components = []
+paths = ["board.toml"]
+inputs = ["Battery and charging under PMIC firmware; Gunyah owns reset and the watchdog."]
+configuration = ["No power drivers; reset through PSCI."]
+procedure = ["Keep PMIC, SPMI and QFPROM untouched until reads are qualified."]
+findings = ["No watchdog fired during a 120 s spin after ExitBootServices."]
+completion = ["Reset and shutdown work through PSCI."]
+limits = ["No battery or thermal management."]
+next_action = ["Measure thermal behaviour during long runs."]
+evidence = []
+
+[[area]]
+id = "packaging"
+status = "planned"
+components = []
+paths = ["scripts/**", "package/**"]
+inputs = ["Boot image packed by tools/puck_uefi/pack.py: shim, FD, Linux fallback and the FAT payload."]
+configuration = ["The upstream bootimg path is not used: ABL rejects boot.img ramdisks and vendor_boot must stay stock."]
+procedure = ["Integrate the puck packer with ./unixnu payload output."]
+findings = ["The kernel blob is capped at 240 MiB below ABL's FDT placement until measured."]
+completion = ["A packaged image boots through fastboot boot with the payload."]
+limits = ["Packaging lives outside this repository for now."]
+next_action = ["Move the packer behind board.toml packaging."]
+evidence = []
+
+[[area]]
+id = "diagnostics"
+status = "implemented"
+components = []
+paths = ["reports/**"]
+inputs = ["No UART. The RAM mailbox at 0xc1500000 survives the chainload to Android."]
+configuration = ["UEFI DEBUG output and stage markers go to the mailbox; Android reads it with physdump.ko."]
+procedure = ["fastboot boot the image, then read the mailbox with tools/puck_uefi/read_mailbox.py."]
+findings = ["XNU has no way back to Android, so its logs need USB or a reset that preserves DRAM."]
+completion = ["Firmware and loader progress is readable after every run."]
+limits = ["Whether DRAM survives a forced reset is not measured."]
+next_action = ["Measure DRAM retention across a power-button reset."]
+evidence = [
+  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "Mailbox log read after each firmware run." },
+]

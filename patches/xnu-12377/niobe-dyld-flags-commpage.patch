@@ -1,0 +1,22 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 20cda24..87a122f 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9141,6 +9141,17 @@ load_init_program(proc_t p)
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
+ 
++#if DEBUG || DEVELOPMENT
++	/* niobe (niobe-dyld-flags-commpage.patch): the dyld_flags boot-arg only reaches dyld as an apple[] string; dyld
++	 * reads its config word from the commpage, which nothing fills at boot. Publish it before init runs, so
++	 * dyld_flags=0x8 (dyld's no-ignition bit, as the owner SystemOS path sets) takes effect for launchd. */
++	if (dyld_flags) {
++		extern void commpage_update_dyld_flags(uint64_t);
++		commpage_update_dyld_flags(dyld_flags);
++		printf("load_init_program: dyld_flags 0x%llx published to the commpage\n", dyld_flags);
++	}
++#endif
++
+ #if (DEBUG || DEVELOPMENT) && defined(XNU_NATIVE_AIR_INIT) && XNU_NATIVE_AIR_INIT
+ 	int offline_air = 0;
+ 	if (PE_parse_boot_argn("offline-air-init", &offline_air, sizeof(offline_air)) && offline_air) {

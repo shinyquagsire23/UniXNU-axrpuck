@@ -1,0 +1,131 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef DWC3_H
+#define DWC3_H
+#include <stddef.h>
+#include <stdint.h>
+
+/* One caller-owned, contiguous device-DMA mapping. Never assume DMA == PA. */
+#define DWC3_DMA_BYTES 32768u
+#define DWC3_DMA_ALIGNMENT 4096u
+#define DWC3_CONTEXT_ALIGNMENT 8u
+#define DWC3_CONTEXT_BYTES 20480u
+#define DWC3_TX_BYTES 16384u
+#define DWC3_RX_BYTES 512u
+
+/* Copied at init; no SoC configuration, OS headers or platform IDs here.
+ * Each string must contain 1..31 printable ASCII characters. */
+struct dwc3_identity {
+    uint16_t vid, pid;
+    const char *manufacturer, *product, *serial;
+};
+
+enum dwc3_sync_direction {
+    DWC3_TO_DEVICE,
+    DWC3_FROM_DEVICE
+};
+
+enum dwc3_trace {
+    DWC3_TRACE_ID = 1,
+    DWC3_TRACE_TIMEOUT,
+    DWC3_TRACE_COMMAND,
+    DWC3_TRACE_DEVICE_EVENT,
+    DWC3_TRACE_SETUP,
+    DWC3_TRACE_UNSUPPORTED,
+    DWC3_TRACE_BAD_EVENT,
+    DWC3_TRACE_READY
+};
+
+struct dwc3_platform {
+    void *cookie;
+    uint32_t (*read32)(void *cookie, uint32_t offset);
+    void (*write32)(void *cookie, uint32_t offset, uint32_t value);
+    void (*delay_us)(void *cookie, uint32_t usec);
+    /* Must also handle noncoherent DMA. Event/TRB cache lines are separate. */
+    void (*dma_sync)(void *cookie, void *cpu, size_t bytes,
+                     enum dwc3_sync_direction direction);
+    void (*barrier)(void *cookie);
+    void (*trace)(void *cookie, enum dwc3_trace event, uint32_t a, uint32_t b);
+};
+
+struct dwc3;
+size_t dwc3_context_bytes(void);
+/* Platform must have already established device role, PHY/clocks, power and
+ * SMMU mapping. This resets only the DWC device side; it never initializes PHY.
+ * Buffers must remain mapped at the same CPU/DMA addresses for this instance.
+ * Returns 0 or a negative code. On failure controller is left stopped. */
+int dwc3_init(void *context, size_t context_bytes,
+                  const struct dwc3_platform *platform,
+                  const struct dwc3_identity *identity,
+                  void *dma_cpu, uint64_t dma_device, size_t dma_bytes);
+int dwc3_start(struct dwc3 *dev);
+/* Each poll is bounded to min(budget, 256) events. Call from one CPU only;
+ * no interrupts, allocation, scheduler, EFI or platform-library calls occur. */
+int dwc3_poll(struct dwc3 *dev, unsigned int budget);
+/* Nonblocking ring; accepts early messages before the host opens the port. */
+size_t dwc3_queue(struct dwc3 *dev, const void *bytes, size_t count);
+/* Nonblocking bulk-OUT receive ring. The caller must serialize this with poll
+ * on the same CPU. A device reset/disconnect clears pending RX bytes and
+ * advances rx_generation so a protocol parser can invalidate its state. */
+size_t dwc3_read(struct dwc3 *dev, void *bytes, size_t count);
+int dwc3_ready(const struct dwc3 *dev);
+size_t dwc3_queued(const struct dwc3 *dev);
+uint64_t dwc3_dropped(const struct dwc3 *dev);
+size_t dwc3_rx_pending(const struct dwc3 *dev);
+uint64_t dwc3_rx_overflow(const struct dwc3 *dev);
+uint32_t dwc3_rx_generation(const struct dwc3 *dev);
+struct dwc3_snapshot {
+    uint32_t events, commands, last_event, event_offset;
+    uint32_t snpsid, gctl, dcfg, dctl, dsts, event_count, enabled_endpoints;
+    uint32_t configured, dtr, queued, active_endpoints;
+    uint32_t rx_pending, rx_generation;
+    uint64_t rx_overflow;
+    int32_t failed;
+};
+/* Read-only diagnostics, for callers that already own powered MMIO access. */
+void dwc3_snapshot(struct dwc3 *dev, struct dwc3_snapshot *snapshot);
+/* Stops DMA. Do not release mapping until this succeeds. */
+int dwc3_stop(struct dwc3 *dev);
+int dwc3_recover(struct dwc3 *dev);
+
+/* Optional vendor bulk function (the UXBK block bridge).
+ *
+ * dwc3_init_ex(..., DWC3_FEATURE_VENDOR_BULK) adds interface 2 (class 0xff, subclass 0x55, protocol 0x42) with
+ * bulk EP 0x03 OUT and EP 0x83 IN, wraps the CDC-ACM pair in an IAD and reports the device as a composite
+ * (0xef/0x02/0x01). Without the feature, or when the controller lacks the endpoints (GHWPARAMS3) or the FIFO for
+ * EP3 IN (GTXFIFOSIZ(3)), every descriptor and every register write is exactly the CDC-ACM-only device.
+ *
+ * The vendor endpoints transfer from caller-owned buffers (cpu/dma pairs outside the core's 32 KiB arena). One
+ * transfer per direction may be armed. Completion is only recorded by dwc3_poll; the caller observes it through
+ * dwc3_vendor_status. A bus reset, disconnect, SET_CONFIGURATION or dwc3_recover ends both transfers and advances
+ * the vendor generation, so a caller can tell an aborted exchange from a slow one. */
+#define DWC3_FEATURE_VENDOR_BULK 1u
+#define DWC3_VENDOR_MAX_BYTES 0x00fff000u
+enum dwc3_vendor_refusal {
+    DWC3_VENDOR_OFF = 0,          /* not requested */
+    DWC3_VENDOR_ON = 1,           /* active in the descriptors */
+    DWC3_VENDOR_NO_ENDPOINTS = 2, /* GHWPARAMS3: fewer than 8 endpoints or 4 IN endpoints */
+    DWC3_VENDOR_NO_FIFO = 3       /* GTXFIFOSIZ(3) depth 0 */
+};
+struct dwc3_vendor_status {
+    uint32_t state, configured, generation, fifo;
+    uint32_t in_active, out_active, in_done, out_done;
+    uint32_t in_actual, out_actual;
+    int32_t in_result, out_result;
+};
+int dwc3_init_ex(void *context, size_t context_bytes,
+                 const struct dwc3_platform *platform,
+                 const struct dwc3_identity *identity,
+                 void *dma_cpu, uint64_t dma_device, size_t dma_bytes, unsigned int features);
+/* direction_in 1: EP 0x83 (device to host), bytes must not be a multiple of the packet size (no ZLP is sent).
+ * direction_in 0: EP 0x03 (host to device), bytes must be a nonzero multiple of the packet size; a short packet
+ * ends the transfer early. Returns 0, -1 bad argument/state, -4 controller command failure. */
+int dwc3_vendor_submit(struct dwc3 *dev, unsigned int direction_in, void *cpu, uint64_t dma, uint32_t bytes);
+/* Ends an armed vendor transfer (ENDTRANSFER, ForceRM). Its buffer may be reused once this returns 0. */
+int dwc3_vendor_cancel(struct dwc3 *dev, unsigned int direction_in);
+void dwc3_vendor_status(const struct dwc3 *dev, struct dwc3_vendor_status *status);
+
+/* Descriptor view for host conformance tests and the firmware USB backend.
+ * type uses USB descriptor IDs; full_speed selects bulk wMaxPacketSize=64. */
+const void *dwc3_descriptor(const struct dwc3 *dev, unsigned int type, unsigned int index,
+                               int full_speed, size_t *length);
+#endif

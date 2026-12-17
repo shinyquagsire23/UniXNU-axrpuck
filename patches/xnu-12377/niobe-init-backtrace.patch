@@ -1,0 +1,76 @@
+# niobe: init's user backtrace when it exits (abort() and other signal exits raise no exception); 4K image scan.
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index b1ac3ad..5feda77 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2011,6 +2011,12 @@ proc_handle_critical_exit(proc_t p, int rv)
+ 		prefix_str = prefix_str_buf;
+ 	}
+ 
++#if defined(__arm64__) && (DEVELOPMENT || DEBUG)
++	if (p == initproc && current_proc() == p) {
++		extern void niobe_init_user_backtrace(void);
++		niobe_init_user_backtrace();
++	}
++#endif
+ 	proc_crash_coredump(p);
+ 
+ 	sync(p, (void *)NULL, (int *)NULL);
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 1240644..6c0af2d 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -748,8 +748,9 @@ static uint32_t niobe_init_exception_count;
+ static void
+ niobe_init_image_for(const char *what, user_addr_t addr)
+ {
+-	user_addr_t page = addr & ~(user_addr_t)0x3fff;
+-	for (unsigned int i = 0; i < 4096 && page != 0; i++, page -= 0x4000) {
++	/* User pmaps use 4K pages here: images are 4K-aligned. */
++	user_addr_t page = addr & ~(user_addr_t)0xfff;
++	for (unsigned int i = 0; i < 16384 && page != 0; i++, page -= 0x1000) {
+ 		uint32_t magic = 0;
+ 		if (copyin(page, &magic, sizeof(magic)) != 0) {
+ 			break;
+@@ -794,6 +795,41 @@ niobe_init_image_for(const char *what, user_addr_t addr)
+ 	printf("niobe init: %s 0x%llx not inside a readable Mach-O image\n", what, (uint64_t)addr);
+ }
+ 
++/* niobe-init-backtrace.patch: init's user stack at its exit, from proc_exit_reason path in kern_exit.c (signal exits such
++ * as abort() raise no exception, so niobe_init_exception_log never sees them). Frame-pointer walk, PAC stripped. */
++void niobe_init_user_backtrace(void);
++void
++niobe_init_user_backtrace(void)
++{
++	thread_t thread = current_thread();
++	arm_saved_state_t *state = get_user_regs(thread);
++	if (state == NULL || !is_saved_state64(state)) {
++		return;
++	}
++	const uint64_t strip = 0x00007fffffffffffULL;
++	uint64_t pc = get_saved_state_pc(state) & strip, lr = get_saved_state_lr(state) & strip;
++	uint64_t fp = get_saved_state_fp(state) & strip;
++	printf("niobe init: exit state pc 0x%llx lr 0x%llx fp 0x%llx sp 0x%llx x0 0x%llx x1 0x%llx x2 0x%llx\n", pc, lr, fp,
++	    (uint64_t)get_saved_state_sp(state), (uint64_t)get_saved_state_reg(state, 0),
++	    (uint64_t)get_saved_state_reg(state, 1), (uint64_t)get_saved_state_reg(state, 2));
++	niobe_init_image_for("frame 0", (user_addr_t)pc);
++	niobe_init_image_for("frame 1", (user_addr_t)lr);
++	for (int frame = 2; frame < 24 && fp != 0 && (fp & 7) == 0; frame++) {
++		uint64_t record[2] = {0, 0};
++		if (copyin((user_addr_t)fp, record, sizeof(record)) != 0) {
++			break;
++		}
++		uint64_t ret = record[1] & strip;
++		if (ret == 0) {
++			break;
++		}
++		char what[16];
++		snprintf(what, sizeof(what), "frame %d", frame);
++		niobe_init_image_for(what, (user_addr_t)ret);
++		fp = record[0] & strip;
++	}
++}
++
+ static void
+ niobe_init_exception_log(exception_type_t exception, mach_exception_data_t code, mach_msg_type_number_t count,
+     thread_t thread)

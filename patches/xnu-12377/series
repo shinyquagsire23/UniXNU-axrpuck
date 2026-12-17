@@ -1,0 +1,30 @@
+# Board patch paths, one per line in application order.
+#
+# Replaces the OS profile's series (os:patches/xnu/series of ipados-27.0.1-24A446), whose
+# zzz-boot-progress.patch has a hunk that only applies after the sm8550 SoC patches
+# (it instruments sheng_pmgr_run). Same four patches, same order; that hunk dropped.
+zzz-boot-progress-niobe.patch
+arch:../../../patches/xnu-12377/darwin26-syscalls.patch
+arch:../../../patches/xnu-12377/darwin26-kpi.patch
+arch:../../../patches/xnu-12377/darwin26-shared-region.patch
+ipados27-kernel-stack-shift.patch
+# QcomXnuUsbDebug console tee and worker (the module's darwin26 profile), then the niobe drain before the RAM-log escape.
+../../drivers/QcomXnuUsbDebug/patches/darwin26/0001-qcom-usb-debug-console.patch
+../../drivers/QcomXnuUsbDebug/patches/darwin26/0002-qcom-usb-debug-worker.patch
+niobe-usb-debug-escape-drain.patch
+niobe-dyld-flags-commpage.patch
+# niobe-panic-reset=1: PSCI SYSTEM_RESET after the USB drain when a panic cannot escape (xnu10 wedged in panic_spin_forever).
+niobe-panic-psci-reset.patch
+# qcom-usb-block=1: start the UXBK block bridge (drivers/QcomXnuUsbDebug/iokit/QcomUsbBlock.cpp) in bsd_autoconf.
+niobe-usb-block-start.patch
+niobe-init-exception-log.patch
+niobe-user-va-47.patch
+niobe-init-backtrace.patch
+niobe-lockdown-mode-public.patch
+niobe-bridge-root.patch
+niobe-log-kills.patch
+niobe-spawnattr-27-layout.patch
+niobe-bridge-gpu-addon.patch
+niobe-thread-stacks.patch
+# The board's late services (axrpuck_pst_start: package/AxrpuckPst.cpp, the PSTDriverServer visionOS's wakeboardd opens).
+niobe-board-late-start.patch

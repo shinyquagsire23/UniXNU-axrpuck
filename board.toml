@@ -1,0 +1,149 @@
+schema_version = 2
+
+[board]
+name = "axrpuck"
+soc = "niobe"
+soc_source = "niobe"
+description = "XREAL Android XR Puck (Aura), Qualcomm SXR2330P"
+kit = "axrpuck"
+# First bring-up profile: the OS-27 arm64e family that visionOS 24N124 belongs to. A visionOS profile is a
+# separate task (no upstream profile exists).
+os_profile = "ipados-27.0.1-24A446"
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer"]
+
+[kernel]
+defconfig = "axrpuck_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/niobe.config", "os:configs/ipados.config"]
+# iPadOS 27 builds xnu-12377: SoC and device series live under patches/xnu-12377 (as on sheng).
+# os:patches/xnu/series is replaced by the device series (see its header).
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "device:patches/xnu-12377/series"]
+# Archive builders, run in order before the kernel link: sheng's iPadOS 27 list without UFS/source storage, RAM block, GPU, display and key store.
+# build-axrpuck-usb-debug.py (this repository's scripts/): QcomXnuUsbDebug with soc/Niobe.h, linked through
+# CONFIG_XNU_EXTRA_LD_ARCHIVES; it also stages the module headers the kernel units include.
+# build-axrpuck-gpu.py: the Adreno830 driver (ports/UniXNU-niobe-common/drivers/Adreno830, niobe branch) with the puck's board
+# glue (package/AxrpuckGpuBoard.cpp, inputs from scripts/prepare-axrpuck-gpu-inputs.py) and its pinned gen80000 firmware, linked
+# by a third -force_load in CONFIG_XNU_EXTRA_LD_ARCHIVES. It only runs with niobe-gpu=1.
+# build-axrpuck-legacy-display.py: GopFramebuffer's NativeLegacyDisplay on the UEFI RAM GOP, display only (sheng's
+# builder without its board drivers); the kernel script force-loads it with CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y.
+archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "build-axrpuck-usb-debug.py --usb-block", "build-axrpuck-legacy-display.py", "build-axrpuck-gpu.py", "build-fileset-release-reference.py --tree . --lto"]
+
+[kernel.prelink]
+# The profile's bounds without sheng's HID adapter branch (see the file's description). The device package
+# appears in the build tree as kits/axrpuck.
+regression_policy = "kits/axrpuck/prelink-regression-24A446.json"
+
+[device_tree]
+source = "device:dts/axrpuck.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+# ports/uefi-axrpuck: Mu-Silicium + Silicon/Qualcomm/NiobePkg + Platforms/XREAL/axrpuckPkg.
+# Its own build script (tools/puck_uefi/build.sh in the bring-up workspace) is what has been verified so far.
+config = "axrpuck"
+dsc = "Platforms/XREAL/axrpuckPkg/axrpuck.dsc"
+fd = "Build/axrpuckPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = ["Common/Mu", "Common/Mu_OEM_Sample", "Silicium-ACPI"]
+patches = ["Resources/MuPatches/Auth-Service.patch", "Resources/MuPatches/Boot-Manager.patch", "Resources/MuPatches/Timer.patch", "Resources/MuPatches/Usb-Bus.patch"]
+packages = ["{uefi}", "{uefi}/Platforms/XREAL", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI", "{uefi}/Silicium-ACPI/Silicon/Qualcomm"]
+
+[firmware.defines]
+DEVICE_MODEL = "0"
+ENABLE_SECUREBOOT = "0"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "axrpuck-bringup"
+
+[payload]
+volume = "AXRPUCK"
+# 352 MiB: kernel.macho (91 MiB) + the RAM root (232 MiB, Payloads/scratch-data.img from --data-ramdisk). The FAT goes into
+# the boot image as UNXNFAT1 chunks (tools/puck_uefi/pack.py --payload takes either), ~141 MiB packed.
+size_mib = 352
+loader = "firmware"
+title = "UniXNU"
+# The DRAM span (dts/axrpuck.dts memory node, 0x80000000..0xc00000000), not the window size: that is owned_memory_size.
+dram_size = "0xb80000000"
+# No UART on the puck: output goes to the UEFI mailbox and USB.
+# RAM log + escape (niobe-ramlog-escape.patch): console into the firmware mailbox, cpus=1 keeps a core free for the escape.
+# qcom-usb-debug=1: QcomXnuUsbDebug's CDC-ACM log on port1 (1209:316d) in addition to the RAM log. qcom-usb-ctl (Mac
+# control commands, reboot) stays off: its reset is not qualified on this board (soc/Niobe.h QUD_PSCI_SMC_RESET 0).
+# rd=md0: root on the RAM disk. DarwinBoot copies the entry's initrd (--data-ramdisk) into the window and fills
+# /chosen/memory-map/RAMDisk; IOFindBSDRoot turns that into md0 (stock bsd/dev/memdev.c) and roots there. No storage driver
+# is linked, so md0 is the only block device XNU has.
+# Full OS over the UXBK bridge (tools/puck_usbdisk --part OS=visionOS 24N124 System :ro, DATA=seeded Data container):
+# root = the OS partition (root-matching on its GPT GUID, see [payload.adt]); Data = the Data APFS volume UUID at /private/var.
+# Display (GopFramebuffer, CPU presentation into the UEFI RAM GOP, 1920x1080 at scale 2; read with the USB screenshot
+# verb): offline-mobile-graphics-load loads IOMobileGraphicsFamily, offline-legacy-* publish NativeLegacyDisplay under
+# /arm-io (phase 4) and let it validate, copy and retire swaps on the CPU; vsync=60 runs its vsync timer. No -v: it keeps
+# the console in text mode and backboardd never presents (UniXNU dizi record). The USB log does not need it (serial=3).
+# niobe-log-kills=1 (niobe-log-kills.patch): print the sender of every SIGKILL ("niobe kill:").
+# panic_on_crash_disabled=1: with the N301 identity launchd spawns some daemons (realitycamerad, whose H13 ISP this board lacks) with
+# POSIX_SPAWN_PANIC_ON_EXIT, and their first exit panics the kernel (xnu52). The tunable leaves them to exit and restart.
+# Restore-ramdisk mode was: "rd=md0" without the niobe-bridge-* and qcom-usb-block-wait arguments, plus --data-ramdisk.
+kernel_args = ["rd=disk0s1", "dyld_flags=0x8", "debug=0x12014e", "serial=3", "cpus=1", "use_contiguous_hint=0", "kt_fixed_zones=120", "-no_slto_panic", "unixnu-ramlog=0xc1500000", "qcom-usb-debug=1", "qcom-usb-ctl=1", "niobe-panic-reset=1", "qcom-usb-block=1", "qcom-usb-block-selftest=1", "qcom-usb-block-wait=120", "niobe-bridge-root=1", "niobe-bridge-data=667213EC-7D8B-48B4-B15A-614B13BDE393", "niobe-bridge-overlays=1", "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "offline-legacy-unit-scale=2", "vsync=60", "niobe-log-kills=1", "panic_on_crash_disabled=1"]
+
+[payload.adt]
+# Identity of the OS profile's device (same values as the iPadOS 27 reference board).
+chip_id = "8142"
+unique_chip_id = "required"
+# XNU's memory window. The 256 MiB default cannot hold the kernel and a 232 MiB RAM root. 2 GiB fits only above 4 GiB
+# (HLOS_RAM_8 0x8c0000000, 5 GiB, is the first run that large); DarwinBoot picks the largest conventional run.
+owned_memory_size = "0x80000000"
+# Bridge root: the OS partition of tools/puck_usbdisk's composite disk (GPT partition GUID uuid5(NS, "partition\0OS\0size")
+# of the visionOS 24N124 System image). IOGUIDPartitionScheme publishes it as the "UUID" of disk0s1; APFS mounts the
+# container through it. Overrides the iPadOS profile's OS volume UUID.
+root_match_volume_uuid = "76B7DF37-9F0B-55F1-B546-8F04F1952AC3"
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"ipados-27.0.1-24A446" = "axrpuck_defconfig"
+
+# visionOS identity: Apple Vision Pro N301 (RealityDevice14,1), values from the 24N124 IPSW's DeviceTree.n301ap.im4p.
+# MobileGestalt (device_map.c) takes the product type from /product product-id (20 bytes) and its device map; without it,
+# MGGetProductType() is -1 and wakeboardd, the compositor, crashes ("Unsupported hmd type (-1)"). CoreUI reads the artwork
+# traits (kMGArtworkDisplayGamut) for RealitySimulation's boot logo. The iPadOS profile's root identity is replaced.
+[adt.root.string]
+model = "RealityDevice14,1"
+target-type = "N301"
+target-sub-type = "N301AP"
+compatible = "N301AP"
+
+[adt.product.string]
+model = "N301AP"
+product-name = "Apple Vision Pro"
+product-description = "Apple Vision Pro"
+unique-model = "N301AP"
+fdr-product-type = "RealityDevice14,1"
+sub-product-type = "RealityDevice14,1"
+compatible-app-variant = "RealityFamily22,1"
+compatible-device-fallback = "iPad13,4"
+artwork-device-idiom = "reality"
+artwork-display-gamut = "P3"
+graphics-featureset-class = "APPLE8"
+graphics-featureset-fallbacks = "APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
+app-macho-architecture = "arm64e"
+partition-style = "iOS"
+
+[adt.product.u32]
+artwork-device-subtype = 3648
+artwork-scale-factor = 2
+artwork-dynamic-displaymode = 0
+device-perf-memory-class = 16
+screen-capture-width = 1920
+screen-capture-height = 1080
+
+[adt.product.bytes]
+product-id = "be30559b613d3e7000f180c64a832516f4e5e782"
+
+[adt.defaults.u32]
+sleep-disabled = 1
+# No Apple PMGR or SEP: report a virtual platform, so AMFI does not wait for an ApplePMGRNub.
+vmm-present = 1
+
+[adt.chosen.u32]
+# niobe has no CTRR: kernel text stays writable by hardware, which XNU must be told (iBoot writes this on Apple SoCs).
+# Without it ml_unsafe_kernel_text() asserts (xnu4: machine_routines.c:3379 after "Failed to open swap file 2").
+kernel-ctrr-to-be-enabled = 0

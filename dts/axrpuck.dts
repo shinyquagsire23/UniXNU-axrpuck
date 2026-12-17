@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/dts-v1/;
+/include/ "niobe.dtsi"
+
+/ {
+    model = "XREAL Android XR Puck";
+    compatible = "xreal,axrpuck", "qcom,niobe-qxr", "qcom,niobe";
+
+    // The span of all the puck's DRAM (ABL FDT memory node: banks from 0x80000000 up to 0xa00000000 + 8 GiB), which XNU
+    // takes as /chosen dram-base/dram-size. XNU's own window is wherever DarwinBoot finds owned_memory_size free (the low
+    // 2 GiB holds the firmware carve-outs; the window has been in the 0x8c0000000 bank, e.g. the UXBK DMA pages at
+    // 0x8c8573000). The kernel's pmap treats a page outside dram-base/dram-size as device memory: a write-combined mapping
+    // of XNU's own RAM then became Device-GRE and memcpy's unaligned stores faulted (Adreno830 S4, xnu38). MMIO is all
+    // below 0x80000000 and stays device memory; pmap_first_pnum stays at 0x80000000.
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0 0x80000000 0xb 0x80000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        // ABL's splash region: Splash_Reserved + UEFI_Mailbox in the UEFI map. The mailbox (0xc1500000, last MiB)
+        // carries the UEFI log and must survive until Android reads it.
+        splash_region: framebuffer@b8000000 {
+            reg = <0 0xb8000000 0 0x9600000>;
+            no-map;
+        };
+    };
+};
+
+// Two frequency domains of identical A78C cores; cluster0 runs as E, cluster1 as P. Revisit with cpufreq data.
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu1 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "P"; };
+&cpu3 { unixnu,cluster-type = "P"; };
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };

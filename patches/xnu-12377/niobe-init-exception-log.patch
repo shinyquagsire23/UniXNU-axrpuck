@@ -1,0 +1,110 @@
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 29d7dbe..8a41c12 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -739,6 +739,95 @@ check_exc_receiver_dependency(
+  *	Returns:
+  *		KERN_SUCCESS if exception is handled by any of the handlers.
+  */
++#if defined(__arm64__) && (DEVELOPMENT || DEBUG)
++/* niobe-init-exception-log.patch: init (pid 1) has no crash reporter this early, so its first exceptions are
++ * printed here: thread state, the instruction words at pc, and the Mach-O image that contains pc, found by
++ * scanning back from pc for a 64-bit Mach-O header. Read-only (copyin from the faulting task). */
++#include <arm/thread.h>
++static uint32_t niobe_init_exception_count;
++static void
++niobe_init_image_for(const char *what, user_addr_t addr)
++{
++	user_addr_t page = addr & ~(user_addr_t)0x3fff;
++	for (unsigned int i = 0; i < 4096 && page != 0; i++, page -= 0x4000) {
++		uint32_t magic = 0;
++		if (copyin(page, &magic, sizeof(magic)) != 0) {
++			break;
++		}
++		if (magic != 0xfeedfacf) {
++			continue;
++		}
++		const size_t header_size = 0x2000;
++		uint8_t *header = kalloc_data(header_size, Z_WAITOK | Z_ZERO);
++		if (header == NULL || copyin(page, header, header_size) != 0) {
++			kfree_data(header, header_size);
++			printf("niobe init: %s 0x%llx in image @0x%llx (+0x%llx), header unreadable\n", what,
++			    (uint64_t)addr, (uint64_t)page, (uint64_t)(addr - page));
++			return;
++		}
++		uint32_t ncmds = *(uint32_t *)(header + 16);
++		uint32_t offset = 32;
++		const char *name = "(main executable)";
++		uint8_t uuid[16] = {0};
++		for (uint32_t c = 0; c < ncmds && offset + 8 <= header_size; c++) {
++			uint32_t cmd = *(uint32_t *)(header + offset), size = *(uint32_t *)(header + offset + 4);
++			if (size < 8 || offset + size > header_size) {
++				break;
++			}
++			if (cmd == 0xd || cmd == 0xf) {       /* LC_ID_DYLIB, LC_ID_DYLINKER */
++				uint32_t name_offset = *(uint32_t *)(header + offset + 8);
++				if (name_offset < size) {
++					header[offset + size - 1] = 0;
++					name = (const char *)(header + offset + name_offset);
++				}
++			} else if (cmd == 0x1b && size >= 24) { /* LC_UUID */
++				memcpy(uuid, header + offset + 8, 16);
++			}
++			offset += size;
++		}
++		printf("niobe init: %s 0x%llx = %s @0x%llx +0x%llx uuid %02x%02x%02x%02x-%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
++		    what, (uint64_t)addr, name, (uint64_t)page, (uint64_t)(addr - page), uuid[0], uuid[1], uuid[2], uuid[3],
++		    uuid[4], uuid[5], uuid[6], uuid[7], uuid[8], uuid[9], uuid[10], uuid[11], uuid[12], uuid[13], uuid[14], uuid[15]);
++		kfree_data(header, header_size);
++		return;
++	}
++	printf("niobe init: %s 0x%llx not inside a readable Mach-O image\n", what, (uint64_t)addr);
++}
++
++static void
++niobe_init_exception_log(exception_type_t exception, mach_exception_data_t code, mach_msg_type_number_t count,
++    thread_t thread)
++{
++	task_t task = get_threadtask(thread);
++	if (task == kernel_task || task_pid(task) != 1 || thread != current_thread() ||
++	    os_atomic_inc_orig(&niobe_init_exception_count, relaxed) >= 4) {
++		return;
++	}
++	arm_saved_state_t *state = get_user_regs(thread);
++	if (state == NULL || !is_saved_state64(state)) {
++		return;
++	}
++	printf("niobe init: exception %d code 0x%llx 0x%llx pc 0x%llx lr 0x%llx sp 0x%llx far 0x%llx esr 0x%x cpsr 0x%x\n",
++	    exception, count > 0 ? (uint64_t)code[0] : 0, count > 1 ? (uint64_t)code[1] : 0,
++	    (uint64_t)get_saved_state_pc(state), (uint64_t)get_saved_state_lr(state), (uint64_t)get_saved_state_sp(state),
++	    (uint64_t)get_saved_state_far(state), (uint32_t)get_saved_state_esr(state), (uint32_t)get_saved_state_cpsr(state));
++	for (int r = 0; r < 29; r += 4) {
++		printf("niobe init:   x%-2d 0x%016llx 0x%016llx 0x%016llx 0x%016llx\n", r,
++		    (uint64_t)get_saved_state_reg(state, r), r + 1 < 29 ? (uint64_t)get_saved_state_reg(state, r + 1) : 0,
++		    r + 2 < 29 ? (uint64_t)get_saved_state_reg(state, r + 2) : 0,
++		    r + 3 < 29 ? (uint64_t)get_saved_state_reg(state, r + 3) : 0);
++	}
++	uint32_t words[8] = {0};
++	user_addr_t pc = (user_addr_t)get_saved_state_pc(state);
++	if (pc >= 16 && copyin(pc - 16, words, sizeof(words)) == 0) {
++		printf("niobe init: pc-16: %08x %08x %08x %08x [%08x] %08x %08x %08x\n", words[0], words[1], words[2],
++		    words[3], words[4], words[5], words[6], words[7]);
++	}
++	niobe_init_image_for("pc", pc);
++	niobe_init_image_for("lr", (user_addr_t)get_saved_state_lr(state) & 0x0000007fffffffffULL);
++}
++#endif
++
+ kern_return_t
+ exception_triage_thread(
+ 	exception_type_t        exception,
+@@ -766,6 +852,9 @@ exception_triage_thread(
+ 	if (panic_on_exception_triage) {
+ 		panic("called exception_triage when it was forbidden by the boot environment");
+ 	}
++#if defined(__arm64__) && (DEVELOPMENT || DEBUG)
++	niobe_init_exception_log(exception, code, codeCnt, thread);
++#endif
+ 
+ 	/*
+ 	 * Try to raise the exception at the activation level.

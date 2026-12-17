@@ -1,0 +1,15 @@
+freedreno: Adreno 831 (KGSL chip id 0x44050100, niobe / XREAL Android XR Puck) in the A830 group.
+Upstream Mesa main lists 0x44050100 "Adreno (TM) 831" with the A830 entries (6 CCU, 3 slices, 12 MiB GMEM); KGSL's gen8_4_0
+has gen8_0_0's GMEM size, bus width and highest bank bit. Applies after turnip-a830-upstream.patch.
+
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1358,6 +1358,7 @@
+ add_gpus([
+         GPUId(chip_id=0xffff44050000, name="Adreno (TM) 830"),
+         GPUId(chip_id=0x44050001, name="Adreno (TM) 830"), # KGSL
++        GPUId(chip_id=0x44050100, name="Adreno (TM) 831"), # KGSL
+     ], A6xxGPUInfo(
+         CHIP.A8XX,
+         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1],

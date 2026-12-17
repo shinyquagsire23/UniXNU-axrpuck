@@ -1,0 +1,35 @@
+{
+  "_comment": "The puck's /vendor/firmware gen80000 images (Android, pulled with adb into the workspace's captures/firmware/gpu; never in a repository). build-axrpuck-gpu.py embeds them only after length and SHA-256 match; the driver checks the same pins in S0.",
+  "firmware": {
+    "directory": "captures/firmware/gpu",
+    "files": {
+      "gen80000_gmu.bin": {
+        "bytes": 89320,
+        "sha256": "2e8cd8877b6ddd2261bacc8a245058c6b99c87448a34a3a75a55cb03ff895c07",
+        "symbol": "native_adreno_firmware_image"
+      },
+      "gen80000_sqe.fw": {
+        "bytes": 116020,
+        "sha256": "fa73a4b0f0ff3182291adc4d55d6354cf838cc732613b99fbd4d122f76c1510f",
+        "symbol": "native_adreno_sqe_firmware_image"
+      },
+      "gen80000_aqe.fw": {
+        "bytes": 31840,
+        "sha256": "f533c7970b39c4c0c01821fb1e075da3aa5759fd3fd25769f02ac14da18077c6",
+        "symbol": "native_adreno_aqe_firmware_image"
+      },
+      "gen80000_zap.mbn": {
+        "bytes": 12088,
+        "sha256": "c16cb6996342584aafa7ca68ce7e7c28f21227677a883ba3a183deee7c6c2d84",
+        "symbol": "native_adreno_zap_image"
+      }
+    }
+  },
+  "dependencies": {
+    "_comment": "Adreno830 1a13210 was qualified against these (its docs/PROGRESS.md); the newer UniXNU components.toml pins do not build it.",
+    "ArmSmmu4K": "3ba9245",
+    "AdrenoPM4": "282606b",
+    "AdrenoMetal": "ce5e19e",
+    "Adreno830": "niobe branch"
+  }
+}

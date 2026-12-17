@@ -1,0 +1,79 @@
+# Drains the USB console before the RAM-log escape (debug.c), and mirrors the escape lines to USB (pe_serial.c), so the
+# result of the escape survives a reset that wipes DRAM.
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index 19ca8be..e1e2d47 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1409,6 +1409,11 @@ static void
+ kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
+ {
+ 	/* niobe: with the RAM log attached, hand the machine to the stock Linux kernel instead of a reset that loses RAM. */
++#if XNU_QCOM_USB_DEBUG
++	/* niobe: the RAM-log escape below hands the machine to Linux and does not
++	 * return, so the USB console drains here first (bounded, about 2 s). */
++	qcom_usb_debug_panic_drain();
++#endif
+ 	unixnu_ramlog_escape(type == kPEPanicRestartCPU ? "panic" : "restart");
+ 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
+ 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index e8731d3..b548653 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -803,9 +803,23 @@ ramlog_transmit_data(uint8_t c)
+ 	}
+ }
+ 
++#if XNU_QCOM_USB_DEBUG
++/* niobe-usb-debug-escape-drain.patch: the escape also reports over the USB console, which outlives a reset that wipes DRAM. */
++extern size_t qcom_usb_debug_write(const void *bytes, size_t count);
++extern void qcom_usb_debug_panic_drain(void);
++#define RAMLOG_USB(text)  ((void)qcom_usb_debug_write((text), __builtin_strlen(text)))
++#define RAMLOG_USB_DRAIN()  qcom_usb_debug_panic_drain()
++#else
++#define RAMLOG_USB(text)  ((void)0)
++#define RAMLOG_USB_DRAIN()  ((void)0)
++#endif
++
+ static void
+ ramlog_puts(const char *s)
+ {
++	if (ramlog_escaping) {
++		RAMLOG_USB(s);
++	}
+ 	while (*s) {
+ 		ramlog_transmit_data((uint8_t)*s++);
+ 	}
+@@ -910,6 +924,9 @@ unixnu_ramlog_escape(const char *why)
+ 	static const uint64_t targets[] = { 0x500, 0x400, 0x300, 0x200, 0x100, 0x000 };
+ 
+ 	if (ramlog == NULL || ramlog_linux == 0 || ramlog_escaping) {
++		RAMLOG_USB(ramlog == NULL ? "\n[xnu] escape: no RAM log attached\n" :
++		    ramlog_linux == 0 ? "\n[xnu] escape: no Linux image found\n" : "\n[xnu] escape: already escaping\n");
++		RAMLOG_USB_DRAIN();
+ 		return;
+ 	}
+ 	ramlog_escaping = true;
+@@ -925,6 +942,10 @@ unixnu_ramlog_escape(const char *why)
+ 		if (targets[i] == self) {
+ 			continue;
+ 		}
++		ramlog_puts("[xnu] escape: CPU_ON ");
++		ramlog_puthex(targets[i]);
++		ramlog_puts("\n");
++		RAMLOG_USB_DRAIN();
+ 		uint64_t status = ramlog_psci(PSCI_CPU_ON64, targets[i], ramlog_linux, ramlog_fdt);
+ 		ramlog->escape_target = targets[i];
+ 		ramlog->escape_status = status;
+@@ -938,7 +959,10 @@ unixnu_ramlog_escape(const char *why)
+ 			}
+ 		}
+ 	}
+-	ramlog_puts("[xnu] escape: no core could be started\n");
++	ramlog_puts("[xnu] escape: no core could be started, status ");
++	ramlog_puthex(ramlog->escape_status);
++	ramlog_puts("\n");
++	RAMLOG_USB_DRAIN();
+ 	ramlog_escaping = false;
+ }
+ 

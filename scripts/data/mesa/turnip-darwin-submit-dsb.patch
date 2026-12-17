@@ -1,0 +1,20 @@
+turnip darwin: darwin_submit_chunk() fences the submitting thread with DSB SY before the submit call, as the OnePlus 13T port's
+turnip-darwin-kmd.patch does; turnip-a830-fixes.patch fences tu_EndCommandBuffer and relies on this half.
+
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -2235,6 +2235,13 @@
+       }
+    }
+ 
++#if defined(__aarch64__)
++   /* The command streams are write-combined (Normal non-cacheable) and the kernel's barriers before it rings the GPU run on
++    * this core: complete this thread's stores to them first (the submission's own streams are written here, the command
++    * buffers' on the thread that ended them, which tu_EndCommandBuffer fences the same way). From the OnePlus 13T port's
++    * turnip-darwin-kmd.patch (data-a-live pandora_dsb.py: a two-cluster gen8 phone hung on a partly read CP_INDIRECT_BUFFER). */
++   __asm__ volatile("dsb sy" ::: "memory");
++#endif
+    for (;;) {
+       NativeAdrenoAbiSubmitReply reply = {};
+       const uint64_t began = tu_trace_clock_ns();

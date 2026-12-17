@@ -1,0 +1,77 @@
+# niobe: log the sender of every SIGKILL, its kernel path and user stack, with boot-arg niobe-log-kills=1 (DEBUG/DEVELOPMENT; psignal_internal).
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+index c25ed3f..02787fc 100644
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2047,6 +2047,61 @@ build_signal_reason(int signum, const char *procname)
+  *
+  * Other ignored signals are discarded immediately.
+  */
++#if DEBUG || DEVELOPMENT
++/*
++ * niobe: name who sends SIGKILL (boot-arg niobe-log-kills=1). On visionOS backboardd, SurfBoard, passd and others are
++ * SIGKILLed and respawned every few seconds, and launchd only reports "(2, 9, 9)". Every user-visible route (kill,
++ * killpg, proc_terminate, terminate_with_payload) ends in psignal_internal. No lookups here; the user stack walk (copyin)
++ * runs only with preemption enabled.
++ */
++#include <pexpert/pexpert.h>
++#include <kern/backtrace.h>
++
++static int niobe_log_kills_state = -1;
++
++static void
++niobe_log_kill(proc_t p, int signum, os_reason_t signal_reason)
++{
++	proc_t sender = current_proc();
++	int value = 0;
++
++	if (niobe_log_kills_state < 0) {
++		niobe_log_kills_state = PE_parse_boot_argn("niobe-log-kills", &value, sizeof(value)) && value == 1;
++	}
++	if (!niobe_log_kills_state || signum != SIGKILL || p == PROC_NULL) {
++		return;
++	}
++	printf("niobe kill: SIGKILL %s[%d] -> %s[%d] reason ns %d code 0x%llx\n",
++	    sender != PROC_NULL ? proc_best_name(sender) : "?", sender != PROC_NULL ? proc_pid(sender) : -1,
++	    proc_best_name(p), proc_pid(p),
++	    signal_reason != OS_REASON_NULL ? (int)signal_reason->osr_namespace : -1,
++	    signal_reason != OS_REASON_NULL ? signal_reason->osr_code : 0ULL);
++	/*
++	 * Where: the kernel path (unslid, against the built kernel) and, from a user thread, its user stack (the first entry is
++	 * the PC; the shared cache slide follows from a known stub such as __kill).
++	 */
++	{
++		uintptr_t frames[8];
++		unsigned int n = backtrace(frames, 8, NULL, NULL);
++
++		printf("niobe kill: kbt");
++		for (unsigned int i = 1; i < n; i++) {
++			printf(" 0x%lx", (unsigned long)VM_KERNEL_UNSLIDE(frames[i]));
++		}
++		printf("\n");
++		if (sender != PROC_NULL && sender == p && sender != kernproc && preemption_enabled()) {
++			struct backtrace_user_info info = BTUINFO_INIT;
++			n = backtrace_user(frames, 8, NULL, &info);
++			printf("niobe kill: ubt err %d", info.btui_error);
++			for (unsigned int i = 0; i < n; i++) {
++				printf(" 0x%lx", (unsigned long)frames[i]);
++			}
++			printf("\n");
++		}
++	}
++}
++#endif
++
+ static void
+ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum, os_reason_t signal_reason)
+ {
+@@ -2070,6 +2125,9 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+ 
+ 	mask = sigmask(signum);
+ 	prop = sigprop[signum];
++#if DEBUG || DEVELOPMENT
++	niobe_log_kill(p, signum, signal_reason);
++#endif
+ 
+ #if SIGNAL_DEBUG
+ 	if (rdebug_proc && (p != PROC_NULL) && (p == rdebug_proc)) {

@@ -1,0 +1,6 @@
+# niobe SoC support. Unpublished while the port is in bring-up: resolved from the sibling checkout.
+# Replace `local` with `git` + a reviewed 40-character `commit` when UniXNU-niobe-common is published.
+[[source]]
+name = "niobe"
+kind = "soc"
+local = "../UniXNU-niobe-common"

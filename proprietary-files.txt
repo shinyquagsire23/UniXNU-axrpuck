@@ -1,0 +1,2 @@
+# Required firmware inputs: relative path | source | SHA-256 | consumer
+# None. The firmware runs no stock Qualcomm DXEs and XNU loads no device firmware yet.

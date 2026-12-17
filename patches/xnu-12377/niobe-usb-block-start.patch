@@ -1,0 +1,29 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index d6adb88..eb1b167 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1298,6 +1298,11 @@ bsdinit_task(void)
+ 	lock_trace = 1;
+ }
+ 
++#if XNU_QCOM_USB_BLOCK
++/* drivers/QcomXnuUsbDebug/iokit/QcomUsbBlock.cpp, linked from libQcomUsbBlock.a. */
++extern void qcom_usb_block_runtime_start(void);
++#endif
++
+ #if XNU_QCOM_USB_DEBUG
+ /* Exactly the Mach-private prototypes the worker needs, spelled here because
+  * this translation unit does not define MACH_KERNEL_PRIVATE (checked in
+@@ -1524,6 +1529,12 @@ bsd_autoconf(void)
+ #if XNU_QCOM_USB_DEBUG
+ 	qcom_usb_start_worker_once();
+ #endif
++#if XNU_QCOM_USB_BLOCK
++	/* UXBK block bridge (boot-arg qcom-usb-block=1): a Mac-served disk image as an IOBlockStorageDevice.
++	 * After vfsinit and before setconf/vfs_mountroot, so qcom-usb-block-wait=N can hold the root
++	 * mount until the device is registered. Returns at once without the boot-arg; never panics. */
++	qcom_usb_block_runtime_start();
++#endif
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.

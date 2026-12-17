@@ -1,0 +1,55 @@
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index e1e2d47..79d6c4e 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1375,6 +1375,32 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 	__builtin_unreachable();
+ }
+ 
++#if XNU_QCOM_USB_DEBUG
++/* niobe-panic-psci-reset.patch: with niobe-panic-reset=1, a panic that cannot escape ends in PSCI SYSTEM_RESET
++ * (function 0x84000009 through SMC to Gunyah) after the USB console has drained, the same reset Android's reboot
++ * uses; ABL then boots its default (Android). Without it a nested panic parks in panic_spin_forever and the puck
++ * stays wedged until the power button is held (xnu10). DRAM is not retained; the USB log has already left. */
++extern size_t qcom_usb_debug_write(const void *bytes, size_t count);
++static void
++niobe_panic_psci_reset(const char *where)
++{
++	uint32_t enabled = 0;
++	if (!PE_parse_boot_argn("niobe-panic-reset", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	(void)qcom_usb_debug_write("[xnu] panic reset (", 19);
++	(void)qcom_usb_debug_write(where, __builtin_strlen(where));
++	(void)qcom_usb_debug_write("): PSCI SYSTEM_RESET\n", 21);
++	qcom_usb_debug_panic_drain();
++	register uint64_t x0 __asm__("x0") = 0x84000009ULL;
++	register uint64_t x1 __asm__("x1") = 0, x2 __asm__("x2") = 0, x3 __asm__("x3") = 0;
++	__asm__ volatile ("dsb sy\n\tsmc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : : "x4", "x5", "x6", "x7",
++	    "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++	(void)qcom_usb_debug_write("[xnu] panic reset returned\n", 27);
++	qcom_usb_debug_panic_drain();
++}
++#endif
++
+ /* We rely on this symbol being visible in the debugger for triage automation */
+ void __attribute__((noinline, optnone))
+ panic_spin_forever(void)
+@@ -1385,6 +1411,7 @@ panic_spin_forever(void)
+ 	 * The marker "QCOM PANIC END" appears only if both queues drained.
+ 	 */
+ 	qcom_usb_debug_panic_drain();
++	niobe_panic_psci_reset("spin");
+ #endif
+ 	for (;;) {
+ #if defined(__arm__) || defined(__arm64__)
+@@ -1415,6 +1442,9 @@ kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
+ 	qcom_usb_debug_panic_drain();
+ #endif
+ 	unixnu_ramlog_escape(type == kPEPanicRestartCPU ? "panic" : "restart");
++#if XNU_QCOM_USB_DEBUG
++	niobe_panic_psci_reset(type == kPEPanicRestartCPU ? "panic" : "restart");
++#endif
+ 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
+ 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
+ 	} else {

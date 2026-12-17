@@ -1,0 +1,204 @@
+# niobe: development root and volumes on the UXBK USB block bridge (niobe-bridge-root=1, niobe-bridge-systemos=UUID, niobe-bridge-data=UUID, niobe-bridge-overlays=1).
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index eb1b167..b1a565c 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1100,6 +1100,25 @@ bsd_init(void)
+ #endif
+ 				native_owner_root_checkpoint(autherr, owner, device);
+ 			}
++#endif
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++			/* niobe-bridge-root.patch: niobe-bridge-root=1 accepts a read-only root served by the Mac over the UXBK USB
++			 * block bridge without root authentication (development; the Mac's images are the developer's). */
++			if (autherr && !owner_authorized) {
++				extern int qcom_usb_block_media_on_bridge(dev_t);
++				uint32_t bridge_root = 0;
++				mount_t bridge_mount = vnode_mount(rootvnode);
++				vnode_t bridge_devvp = vfs_devvp(bridge_mount);
++				dev_t bridge_device = bridge_devvp ? vnode_specrdev(bridge_devvp) : NODEV;
++				if (bridge_devvp) {
++					vnode_put(bridge_devvp);
++				}
++				if (PE_parse_boot_argn("niobe-bridge-root", &bridge_root, sizeof(bridge_root)) && bridge_root == 1 &&
++				    (vfs_flags(bridge_mount) & MNT_RDONLY) && qcom_usb_block_media_on_bridge(bridge_device)) {
++					printf("niobe bridge: root on the USB bridge accepted without root authentication (autherr %d)\n", autherr);
++					owner_authorized = 1;
++				}
++			}
+ #endif
+ 			if (autherr && !owner_authorized) {
+ 				panic("rootvp not authenticated after mounting");
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 87a122f..0284aec 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9100,6 +9100,135 @@ static const char * init_programs[] = {
+  * 3		2		NA		/usr/appleinternal/sbin/launchd.development
+  * 4		3		1		/sbin/launchd
+  */
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++/*
++ * niobe-bridge-root.patch: volumes served by the Mac over the UXBK USB block bridge, mounted before launchd.
++ *   niobe-bridge-systemos=<UUID>  SystemOS cryptex union-mounted read-only over /, dyld no-ignition startup (bit 3)
++ *   niobe-bridge-data=<UUID>      Data mounted read-write at /private/var
++ * <UUID> is the "UUID" property of an IOMedia on the bridge: an APFS volume, or a GPT partition GUID (the APFS
++ * container is then mounted through its partition device, as the md0 ramdisk root is). The APFS user-mount payload
++ * is the one upstream's offline owner SystemOS/Data mounts qualified for this APFS.
++ */
++extern int qcom_usb_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size);
++extern void commpage_update_dyld_flags(uint64_t);
++extern uint64_t dyld_flags;
++static int
++niobe_bridge_mount(proc_t p, user_addr_t scratch, const char *arg, const char *where, int flags)
++{
++	char uuid[40] = {0};
++	if (!PE_parse_boot_argn(arg, uuid, sizeof(uuid))) {
++		return 0;
++	}
++	if (strlen(uuid) != 36) {
++		printf("niobe bridge: %s is not a UUID\n", arg);
++		return EINVAL;
++	}
++	dev_t device = NODEV;
++	char device_path[64] = {0};
++	for (int i = 0; i < 600 && !qcom_usb_block_volume_device(uuid, &device, device_path, sizeof(device_path)); i++) {
++		if (i % 100 == 0) {
++			printf("niobe bridge: waiting for %s %s on the USB bridge\n", arg, uuid);
++		}
++		delay(100 * 1000);
++	}
++	if (device == NODEV) {
++		printf("niobe bridge: %s %s not found on the USB bridge\n", arg, uuid);
++		return ENOENT;
++	}
++	user64_addr_t spec = scratch + 0x160;
++	uint8_t mount_data[0x150] = {0};
++	uint64_t mount_flags = (flags & MNT_RDONLY) ? MNT_RDONLY : 0;
++	uint16_t mount_mode = 1;
++	uint32_t anonymous_owner = 99;
++	struct mount_args request = {.type = scratch + 0x100, .path = scratch + 0x120, .flags = flags,
++	    .data = scratch + 0x200};
++	memcpy(mount_data, &spec, sizeof(spec));
++	memcpy(mount_data + 8, &mount_flags, sizeof(mount_flags));
++	memcpy(mount_data + 16, &mount_mode, sizeof(mount_mode));
++	memcpy(mount_data + 0x144, &anonymous_owner, sizeof(anonymous_owner));
++	memcpy(mount_data + 0x148, &anonymous_owner, sizeof(anonymous_owner));
++	int error;
++	if ((error = copyout("apfs", request.type, 5)) != 0 ||
++	    (error = copyout(where, request.path, strlen(where) + 1)) != 0 ||
++	    (error = copyout(device_path, spec, strlen(device_path) + 1)) != 0 ||
++	    (error = copyout(mount_data, request.data, sizeof(mount_data))) != 0) {
++		printf("niobe bridge: %s mount arguments: %d\n", arg, error);
++		return error;
++	}
++	int32_t result = 0;
++	error = mount(p, &request, &result);
++	printf("niobe bridge: %s %s (%s) on %s flags 0x%x: %d\n", arg, uuid, device_path, where, flags, error);
++	return error;
++}
++
++/*
++ * niobe-bridge-overlays=1: after Data, each /private/var/puck/overlay/<path> directory that exists is bindfs-unioned read-only over
++ * <path> (the board's own tools and settings on the Mac-seeded Data volume, e.g. tools/puck_logconsole as /usr/libexec/DumpPanic).
++ * native_bindfs_boot_mount (upstream bind_vfsops.c) admits the kernel's mount and reports the files as root:wheel.
++ */
++extern volatile int native_bindfs_boot_mount;
++/* An executable on one of these overlays (the only bindfs mounts of a bridge boot) runs despite a failed launch constraint check: the
++ * board's tools stand in for system jobs (launchd's cached com.apple.DumpPanic) but live on Data, not the authenticated system volume,
++ * so AMFI's system-service constraints cannot match them. Reported on the console every time. */
++static int
++niobe_bridge_overlay_vnode(vnode_t vp)
++{
++	uint32_t enabled = 0;
++	mount_t mp = vp ? vnode_mount(vp) : NULL;
++	return mp && PE_parse_boot_argn("niobe-bridge-overlays", &enabled, sizeof(enabled)) && enabled == 1 &&
++	       !strncmp(vfs_statfs(mp)->f_fstypename, "bindfs", MFSNAMELEN);
++}
++
++static void
++niobe_bridge_overlays(proc_t p, user_addr_t scratch)
++{
++	static const char *const points[] = {"/usr/libexec", "/usr/bin", "/usr/sbin", "/Library/Preferences/Logging",
++		                             "/System/Library/LaunchDaemons"};
++	uint32_t enabled = 0;
++	if (!PE_parse_boot_argn("niobe-bridge-overlays", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	for (unsigned i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
++		char source[128];
++		snprintf(source, sizeof(source), "/private/var/puck/overlay%s", points[i]);
++		vnode_t probe = NULLVP;
++		if (vnode_lookup(source, 0, &probe, vfs_context_current())) {
++			continue;
++		}
++		vnode_put(probe);
++		struct mount_args request = {.type = scratch + 0x400, .path = scratch + 0x420, .flags = MNT_RDONLY | MNT_UNION,
++			                     .data = scratch + 0x500};
++		int32_t result = 0;
++		int error;
++		if (!(error = copyout("bindfs", request.type, 7)) && !(error = copyout(points[i], request.path, strlen(points[i]) + 1)) &&
++		    !(error = copyout(source, request.data, strlen(source) + 1))) {
++			native_bindfs_boot_mount = 1;
++			error = mount(p, &request, &result);
++			native_bindfs_boot_mount = 0;
++		}
++		printf("niobe bridge: overlay %s over %s: %d\n", source, points[i], error);
++	}
++}
++
++static int
++niobe_bridge_volumes(proc_t p, user_addr_t scratch)
++{
++	int error = niobe_bridge_mount(p, scratch, "niobe-bridge-systemos", "/", MNT_RDONLY | MNT_UNION);
++	char probe[40];
++	if (!error && PE_parse_boot_argn("niobe-bridge-systemos", probe, sizeof(probe))) {
++		dyld_flags |= UINT64_C(8);
++		commpage_update_dyld_flags(dyld_flags);
++	}
++	if (!error) {
++		error = niobe_bridge_mount(p, scratch, "niobe-bridge-data", "/private/var", MNT_NOSUID | MNT_NODEV);
++	}
++	if (!error) {
++		niobe_bridge_overlays(p, scratch);
++	}
++	return error;
++}
++#endif
++
+ void
+ load_init_program(proc_t p)
+ {
+@@ -9137,6 +9266,12 @@ load_init_program(proc_t p)
+ 	boot_progress_stage("temporary watchdog launch policy ready");
+ #endif
+ #endif
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++	int bridge_error = niobe_bridge_volumes(p, (user_addr_t)scratch_addr);
++	if (bridge_error) {
++		panic("niobe bridge volume mount failed: %d", bridge_error);
++	}
++#endif
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
+@@ -9694,8 +9829,17 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	/* call the launch constraints hook */
+ 	os_reason_t launch_constraint_reason;
+ 	if ((error = mac_proc_check_launch_constraints(p, imgp, &launch_constraint_reason)) != 0) {
+-		signature_failure_reason = launch_constraint_reason;
+-		goto done;
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++		if (niobe_bridge_overlay_vnode(imgp->ip_vp)) {
++			printf("niobe bridge: launch constraint waived for overlay binary (pid %d, error %d)\n", proc_getpid(p), error);
++			os_reason_free(launch_constraint_reason);
++			error = 0;
++		} else
++#endif
++		{
++			signature_failure_reason = launch_constraint_reason;
++			goto done;
++		}
+ 	}
+ 
+ 	/*

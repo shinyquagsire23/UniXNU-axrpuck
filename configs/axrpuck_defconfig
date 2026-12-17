@@ -1,0 +1,32 @@
+# Kernel configuration: CONFIG_XNU_<NAME> becomes XNU_<NAME> for the kernel build script.
+# ARM DT platform, generic CPU support, root over the UXBK USB bridge, GOP display (CPU copy). No UFS, no GPU.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+# First XNU entry needs no root: no RAM block yet. Upstream's iPadOS 27 RAM root needs either source storage
+# (sheng's UFS + verified-root stack) or NativeAES with bindings recorded for another kernelcache (lab log 23).
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+# CONFIG_XNU_NATIVE_RAM_BLOCK is not set
+# CONFIG_XNU_NATIVE_UFS is not set
+# CONFIG_XNU_NATIVE_ADRENO is not set
+# GopFramebuffer's NativeLegacyDisplay (board.toml: component, build-axrpuck-legacy-display.py archive, offline-legacy-*).
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+# QcomXnuUsbDebug (drivers/QcomXnuUsbDebug, soc/Niobe.h): the CDC-ACM kernel log on port1 (usb30_sec, 0xa400000),
+# 1209:316d "QcomXnuUsbDebug". scripts/build-axrpuck-usb-debug.py builds the archive and copies the module's public
+# headers to build/qcom-usb-debug/include before the kernel pass. Its darwin26 patches (device series) guard every
+# addition behind #if XNU_QCOM_USB_DEBUG in six units; UniXNU's kernel script has no per-unit switch for it, so the
+# define and the include path ride in the global extra flags, which replace the script's default list: the first
+# seven flags are that default (scripts/build-xnu-4k-baseline.sh EXTRA_CFLAGS) and must follow it.
+# The XNU_QCOM_USB_DEBUG switch itself is informational for the script (it does not read it).
+CONFIG_XNU_QCOM_USB_DEBUG=y
+CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_QCOM_USB_DEBUG=1 -DXNU_QCOM_USB_BLOCK=1 -I{tree}/build/qcom-usb-debug/include"
+# UXBK block bridge (build flag): XNU_QCOM_USB_BLOCK=1 compiles the bsd_init call (niobe-usb-block-start.patch),
+# libQcomUsbBlock.a comes from the "build-axrpuck-usb-debug.py --usb-block" archives entry in board.toml. Both must
+# be dropped together. At run time it still does nothing without the boot-arg qcom-usb-block=1.
+CONFIG_XNU_QCOM_USB_BLOCK=y
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomXnuUsbDebug.a -Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomUsbBlock.a -Wl,-force_load,{tree}/build/adreno830/libAdreno830.a"

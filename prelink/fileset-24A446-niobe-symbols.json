@@ -1,0 +1,31 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "38e6d9fa5f789b8228f4617ef4c6d2a3fd8ab564abdc9b62920f1db53fc1780a",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffe000ad94128",
+      "original_size": 16,
+      "original_sha256": "486f0d0485670e933a6986389c215972ab15ae46a265bfa627f24f6f43ee3ab1",
+      "native_symbol": "_thread_tid",
+      "evidence": "BTI; CBZ x0 -> return 0; else return the 64-bit field at +0x4f0 (thread_id). Followed by thread_set_tag (LDSETH at +0x538) and thread_get_tag (LDRH +0x538), as in thread.c, after thread_set_cpulimit (paired at 0xfffffe000ad93f64). Callers: apfs, sandbox, IOAVFamily, IOHDCPFamily, AppleM2ScalerCSCDriver (TID logging). Source: osfmk/kern/thread.c thread_tid. Reviewed for the niobe (axrpuck) build, where the shape matcher left it unpaired."
+    },
+    {
+      "original": "0xfffffe000ad94e9c",
+      "original_size": 84,
+      "original_sha256": "15e9c81465efac6623f23e50ec9ccfe028aa75f4b8d009b2ad9962c2639727a8",
+      "native_symbol": "_thread_set_allocation_name",
+      "evidence": "BTI; current thread (TPIDR_EL1) -> PAC-signed kernel-state pointer at +0x150 (AUTDA, discriminator 0x6d42); old = kstate->allocation_name at +0xc0; stores new_name only when new_name is NULL or no name is set; returns old. Between thread_get_ipc_propagate_attr (0xfffffe000ad94e08) and ctid_get_thread_unsafe (0xfffffe000ad94ef0), as in thread.c. Caller: IOGPUFamily. Source: osfmk/kern/thread.c thread_set_allocation_name. Reviewed for the niobe (axrpuck) build."
+    }
+  ],
+  "data": [
+    {
+      "original": "0xfffffe0007e00ad8",
+      "native_symbol": "_PAGE_SHIFT_CONST",
+      "addend": 0,
+      "evidence": "arm_init stores 14 here (mov w8, #0xe; str w8, [x9, #0xad8] at 0xfffffe000b5a1d68), as osfmk/arm/arm_init.c PAGE_SHIFT_CONST = PAGE_MAX_SHIFT; initialize_screen loads it and compares with 12 (TEST_PAGE_SIZE_4K) before choosing the 0x3fff mask (0xfffffe000ae93bf8). APFS reads it as the page shift for UPL indices. reference-data had bound it to _cons_ops_index, a static that no kext can import; with that binding APFS read shift 0 and upl_page_present faulted on index 0x7fff while exec'ing launchd (xnu8). Reviewed for the niobe (axrpuck) build."
+    }
+  ],
+  "sites": []
+}

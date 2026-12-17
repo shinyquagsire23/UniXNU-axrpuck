@@ -1,0 +1,20 @@
+niobe: start the board's late services from bsd_init (axrpuck: the PolarisSystemTransition stand-in, package/AxrpuckPst.cpp).
+DEVELOPMENT/DEBUG only: the RELEASE fileset reference kernel does not link the board archive.
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1260,6 +1260,13 @@
+ 	check_for_failure_injection(XNU_STAGE_BSD_INIT_END);
+ #endif
+ 
++#if (DEVELOPMENT || DEBUG) && defined(__arm64__)
++	{
++		extern void axrpuck_pst_start(void);
++		axrpuck_pst_start();
++	}
++#endif
++
+ #if (DEVELOPMENT || DEBUG) && defined(__arm64__)
+ 	{
+ 		extern void niobe_stacks_start(void);

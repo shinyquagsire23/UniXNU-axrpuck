@@ -1,0 +1,34 @@
+# niobe: match the 27.x _posix_spawnattr layout (two fields before psa_crash_count); fixes daemons SIGKILLed by the kqworkloop hard limit.
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index e9c7160..01f4023 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4452,6 +4452,8 @@ posix_spawn(proc_t ap, struct posix_spawn_args *uap, int32_t *retval)
+ 			if ((error = copyin(px_args.attrp, &px_sa, px_sa_offset)) != 0) {
+ 				goto bad;
+ 			}
++			/* niobe: uninitialised padding in the 27.x layout (spawn_internal.h); no task_sec hardware anyway. */
++			px_sa.psa_sec_flags = 0;
+ 
+ 			imgp->ip_px_sa = &px_sa;
+ 		}
+diff --git a/bsd/sys/spawn_internal.h b/bsd/sys/spawn_internal.h
+index 4586f29..a50ddfc 100644
+--- a/bsd/sys/spawn_internal.h
++++ b/bsd/sys/spawn_internal.h
+@@ -251,6 +251,15 @@ typedef struct _posix_spawnattr {
+ 	uint64_t        psa_crash_behavior_deadline; /* crash behavior deadline */
+ 	uint8_t         psa_launch_type;         /* type of launch for launch constraint enforcement */
+ 	uint16_t        psa_sec_flags;           /* flags for task_sec */
++	/*
++	 * niobe: the 27.x libsystem_kernel (visionOS 24N124, iPadOS 24A446) puts two fields here and moves everything below
++	 * by 8 bytes (posix_spawnattr_set_kqworklooplimit_ext stores at 0xbc, set_crash_count_np at 0xb4, init mallocs 0x100).
++	 * With the 12377 layout the kernel took launchd's throttle timeout as the kqworkloop hard limit and every daemon that
++	 * made a few workloops was SIGKILLed through its fatal port. psa_sec_flags (0xaa) is padding there that init does not
++	 * clear; kern_exec.c zeroes it after copyin.
++	 */
++	uint32_t        psa_task_security_policy; /* 27.x: posix_spawnattr_set_task_security_policy_np; unused here */
++	bool            psa_use_sanitizers;       /* 27.x: posix_spawnattr_set_use_sanitizers_np; unused here */
+ 
+ 	/* For exponential backoff */
+ 	uint32_t        psa_crash_count;

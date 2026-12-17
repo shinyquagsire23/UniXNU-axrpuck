@@ -1,0 +1,195 @@
+niobe: niobe-stacks=name[,name...] prints the user stacks of every thread of the named processes on a timer
+(niobe-stacks-at, -every, -count), for processes that stall without logging. DEVELOPMENT/DEBUG, arm64 only.
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1260,6 +1260,13 @@
+ 	check_for_failure_injection(XNU_STAGE_BSD_INIT_END);
+ #endif
+ 
++#if (DEVELOPMENT || DEBUG) && defined(__arm64__)
++	{
++		extern void niobe_stacks_start(void);
++		niobe_stacks_start();
++	}
++#endif
++
+ 	bsd_init_kprintf("done\n");
+ }
+ 
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2058,7 +2058,80 @@
+ #include <kern/backtrace.h>
+ 
+ static int niobe_log_kills_state = -1;
++
++#if defined(__arm64__)
++/*
++ * niobe: where a process is stuck (boot-arg niobe-stacks=name[,name...], up to 63 characters, matched against
++ * proc_best_name). A kernel thread prints every thread's user stack of each named process niobe-stacks-at seconds after
++ * bsd_init (default 600), then every niobe-stacks-every seconds (default 120), niobe-stacks-count times (default 3).
++ */
++extern void niobe_dump_task_threads(task_t task, const char *name, int pid);
++static char niobe_stacks_names[64];
++
++static int
++niobe_stacks_callout(proc_t p, __unused void *arg)
++{
++	const char *name = proc_best_name(p);
++	size_t length = strlen(name);
++	const char *cursor = niobe_stacks_names;
++
++	while (*cursor != '\0') {
++		const char *end = strchr(cursor, ',');
++		size_t item = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+ 
++		if (item == length && strncmp(cursor, name, length) == 0) {
++			task_t task = proc_task(p);
++
++			if (task != TASK_NULL) {
++				task_reference(task);
++				niobe_dump_task_threads(task, name, proc_pid(p));
++				task_deallocate(task);
++			}
++			break;
++		}
++		if (end == NULL) {
++			break;
++		}
++		cursor = end + 1;
++	}
++	return PROC_RETURNED;
++}
++
++static void
++niobe_stacks_thread(__unused void *arg, __unused wait_result_t result)
++{
++	uint32_t at = 600, every = 120, count = 3;
++	uint64_t deadline;
++
++	PE_parse_boot_argn("niobe-stacks-at", &at, sizeof(at));
++	PE_parse_boot_argn("niobe-stacks-every", &every, sizeof(every));
++	PE_parse_boot_argn("niobe-stacks-count", &count, sizeof(count));
++	clock_interval_to_deadline(at, NSEC_PER_SEC, &deadline);
++	for (uint32_t sample = 0; sample < count; sample++) {
++		assert_wait_deadline((event_t)&niobe_stacks_names, THREAD_UNINT, deadline);
++		thread_block(THREAD_CONTINUE_NULL);
++		printf("niobe stacks: sample %u of %u for %s\n", sample + 1, count, niobe_stacks_names);
++		proc_iterate(PROC_ALLPROCLIST, niobe_stacks_callout, NULL, NULL, NULL);
++		clock_interval_to_deadline(every, NSEC_PER_SEC, &deadline);
++	}
++}
++
++void niobe_stacks_start(void);
++void
++niobe_stacks_start(void)
++{
++	thread_t thread;
++
++	if (!PE_parse_boot_arg_str("niobe-stacks", niobe_stacks_names, sizeof(niobe_stacks_names)) ||
++	    niobe_stacks_names[0] == '\0') {
++		return;
++	}
++	if (kernel_thread_start(niobe_stacks_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++#endif
++
+ static void
+ niobe_log_kill(proc_t p, int signum, os_reason_t signal_reason)
+ {
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -154,6 +154,9 @@
+ #include <vm/pmap.h>
+ #include <vm/vm_map_lock_internal.h>
+ #include <vm/vm_map_xnu.h>
++#if (DEVELOPMENT || DEBUG) && defined(__arm64__)
++#include <arm/thread.h>
++#endif
+ #include <vm/vm_kern_xnu.h>         /* for kernel_map, ipc_kernel_map */
+ #include <vm/vm_pageout_xnu.h>
+ #include <vm/vm_protos.h>
+@@ -10881,3 +10884,77 @@
+ 
+ 	task_unlock(task);
+ }
++
++#if (DEVELOPMENT || DEBUG) && defined(__arm64__)
++/*
++ * niobe: user stacks of every thread of one task (niobe-stacks=, bsd/kern/kern_sig.c). One console line per thread: thread id,
++ * state, the wait event (unslid), the saved user pc/lr, then the frame-pointer chain's return addresses read from the task's
++ * map. PAC bits are cleared to the 47-bit user VA. With the task's shared cache slide, `ipsw dyld a2s` names the frames.
++ */
++void niobe_dump_task_threads(task_t task, const char *name, int pid);
++void
++niobe_dump_task_threads(task_t task, const char *name, int pid)
++{
++	enum { NIOBE_MAX_THREADS = 96, NIOBE_DEPTH = 28 };
++	const uint64_t user_mask = (1ULL << 47) - 1;
++	thread_t *list = kalloc_type(thread_t, NIOBE_MAX_THREADS, Z_WAITOK | Z_ZERO);
++	char *line = kalloc_data(640, Z_WAITOK);
++	unsigned int count = 0;
++	int total;
++	thread_t thread;
++	vm_map_t map;
++
++	if (list == NULL || line == NULL) {
++		goto out;
++	}
++	task_lock(task);
++	queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		if (count >= NIOBE_MAX_THREADS) {
++			break;
++		}
++		thread_reference(thread);
++		list[count++] = thread;
++	}
++	total = task->thread_count;
++	task_unlock(task);
++	map = get_task_map_reference(task);
++	printf("niobe stacks: %s[%d] threads %d shown %u slide 0x%x\n", name, pid, total, count, task->task_shared_region_slide);
++	for (unsigned int i = 0; i < count; i++) {
++		struct arm_saved_state *state = get_user_regs(list[i]);
++		uint64_t pc = 0, lr = 0, fp = 0;
++		int used;
++
++		if (state != NULL) {
++			pc = get_saved_state_pc(state) & user_mask;
++			lr = get_saved_state_lr(state) & user_mask;
++			fp = get_saved_state_fp(state) & user_mask;
++		}
++		used = snprintf(line, 640, "niobe stacks: %s[%d] t%llu st 0x%x ev 0x%lx pc 0x%llx lr 0x%llx:", name, pid,
++		    thread_tid(list[i]), list[i]->state, (unsigned long)VM_KERNEL_UNSLIDE_OR_PERM(list[i]->wait_event), pc, lr);
++		for (int depth = 0; map != VM_MAP_NULL && fp != 0 && depth < NIOBE_DEPTH && used < 620; depth++) {
++			uint64_t frame[2];
++
++			if (vm_map_read_user(map, (vm_map_address_t)fp, frame, sizeof(frame)) != KERN_SUCCESS) {
++				break;
++			}
++			used += snprintf(line + used, 640 - used, " 0x%llx", frame[1] & user_mask);
++			if ((frame[0] & user_mask) <= fp) {
++				break;
++			}
++			fp = frame[0] & user_mask;
++		}
++		printf("%s\n", line);
++		thread_deallocate(list[i]);
++	}
++	if (map != VM_MAP_NULL) {
++		vm_map_deallocate(map);
++	}
++out:
++	if (line != NULL) {
++		kfree_data(line, 640);
++	}
++	if (list != NULL) {
++		kfree_type(thread_t, NIOBE_MAX_THREADS, list);
++	}
++}
++#endif
