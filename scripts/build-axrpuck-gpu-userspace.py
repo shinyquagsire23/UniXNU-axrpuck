@@ -43,6 +43,8 @@ parser.add_argument('--unixnu', type=Path, default=DEVICE.parent / 'UniXNU')
 parser.add_argument('--step', choices=('tree', 'turnip', 'plugin', 'xros', 'all'), default='all')
 parser.add_argument('--target', default='ios27', choices=('ios27',))
 parser.add_argument('--reuse-bridge', action='store_true', help='relink the plugin against the matching Rust archive')
+parser.add_argument('--os-root', type=Path,
+                    help='the mounted visionOS 24N124 OS volume: --step xros puts default-vxtc.bin (its two nominal VXTC records) in the bundle')
 args = parser.parse_args()
 UNIXNU = args.unixnu.resolve()
 TREE = UNIXNU / 'out/axrpuck/gpu-userspace'
@@ -154,6 +156,26 @@ def retag(path):
     assert 'platform VISIONOS' in shown, shown
 
 
+# wakeboardd with hmd.services.cvcalibration = NO (wb-no-hw=1) loads n301-vdlc-left.bin, n301-vdlc-right.bin and default-vxtc.bin from
+# /usr/share/wakeboardd.bundle, which the release image does not ship. The plugin points the two VDLCs at CVCalibration's nominal ones
+# (NominalBlob/VDLCL.bin, VDLCR.bin) and default-vxtc.bin at this file: wakeboardd reads two VXTC records from it, one per eye, so it
+# is NominalBlob/VXTCL.bin followed by VXTCR.bin. Apple data: made from the OS volume at build time, never committed.
+NOMINAL_VXTC = (('VXTCL.bin', '58634bf78063f18237b60ac99f36ef7c4ec69d6479b983b41772de2a262ea03f'),
+                ('VXTCR.bin', 'd764600cf17ca38e763235f114cca94beb7002546667aa04ebdc83f58bc57f52'))
+
+
+def wakeboard_vxtc(os_root, bundle):
+    import hashlib
+    nominal = os_root / 'System/Library/PrivateFrameworks/CVCalibration.framework/NominalBlob'
+    data = b''
+    for name, digest in NOMINAL_VXTC:
+        record = (nominal / name).read_bytes()
+        if hashlib.sha256(record).hexdigest() != digest:
+            sys.exit(f'{nominal / name} is not the pinned 24N124 record')
+        data += record
+    (bundle / 'default-vxtc.bin').write_bytes(data)
+
+
 def xros():
     source = TREE / 'build/adreno-metal-plugin27'
     out = TREE / 'build/adreno-metal-plugin27-xros'
@@ -165,6 +187,10 @@ def xros():
     turnip, exe, daemon = bundle / 'libvulkan_freedreno.dylib', bundle / 'NativeAdrenoMetal', out / 'adrenoprobed'
     for path in (turnip, exe, daemon):
         retag(path)
+    if args.os_root:
+        wakeboard_vxtc(args.os_root, bundle)
+    else:
+        print('note: no --os-root, so no default-vxtc.bin in the bundle (wakeboardd with wb-no-hw=1 needs it)')
     trust = json.loads((out / 'trust.json').read_text())
     trust['turnip_cdhash'] = signed(turnip, 'org.blu-sharky.turnip')
     trust['cdhash'] = signed(bundle, 'org.blu-sharky.NativeAdrenoMetal')
