@@ -178,7 +178,10 @@ def main():
     # The streaming codec's AppleDashboard register page (package/AxrpuckDashboard.cpp).
     dashboard = OUT / 'AxrpuckDashboard.o'
     compile_board(record, DEVICE / 'package/AxrpuckDashboard.cpp', dashboard)
-    objects += [pst, dispfw, msg, dashboard]
+    # The streaming codec services SCodecHost and SCodecRemote (package/AxrpuckScodec.cpp).
+    scodec = OUT / 'AxrpuckScodec.o'
+    compile_board(record, DEVICE / 'package/AxrpuckScodec.cpp', scodec)
+    objects += [pst, dispfw, msg, dashboard, scodec]
     if not args.no_firmware:
         directory = Path(os.environ.get('AXRPUCK_GPU_FIRMWARE', WORKSPACE / pins['firmware']['directory']))
         assembly, embedded = firmware_assembly(pins, directory)
@@ -198,8 +201,9 @@ def main():
         problems.append('_axrpuck_dispfw_start must be a strong definition')
     if defined.get('_axrpuck_msg_start') != 'strong':
         problems.append('_axrpuck_msg_start must be a strong definition')
-    if defined.get('_axrpuck_dashboard_start') != 'strong':
-        problems.append('_axrpuck_dashboard_start must be a strong definition')
+    for name in ('_axrpuck_dashboard_start', '_axrpuck_dashboard_stream', '_axrpuck_scodec_start'):
+        if defined.get(name) != 'strong':
+            problems.append(f'{name} must be a strong definition')
     for name in ('_boot_progress_trace', '_boot_progress_trace_enabled', '_boot_progress_gpu_rows',
                  '_boot_progress_display_status'):
         if defined.get(name) != 'strong':

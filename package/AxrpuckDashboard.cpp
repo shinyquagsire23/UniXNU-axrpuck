@@ -13,9 +13,16 @@
 //   mapped write(i, v): u64 i of the write table = v; i * 8 below write bytes
 //   unmapped read(i) = IOConnectTrap2(1, i, &out)   and   unmapped write(i, v) = IOConnectTrap2(2, i, v)
 //   subscribe: IOConnectMapMemory / IOConnectSetNotificationPort (an IODataQueue); wakeboardd does not subscribe.
-// wakeboardd reads one entry ("Frame Status": frame, active and next slot, which must read 0 until the codec starts) and writes
-// one ("CPU": the slot it committed). Its entry indices come from VirtualDisplay's VDStream getDashBoardEntryForKey:. Both tables
-// start zeroed and nothing here plays the codec yet. Boot argument niobe-dashboard=0 leaves the service out.
+// wakeboardd reads one entry ("Frame Status") and writes one ("CPU": the slot it committed, as slot << 32). The indices come from
+// the codec's InitSession replies (AxrpuckScodec.cpp: entry 1 + stream id in both tables).
+//
+// The codec model (wakeboardd rt_bora_display_reserve_frame / commit_frame, tmp/vdk-re.md): a frame status is
+// {u16 frame, u16 active slot, u16 next slot, u8 repeats, bit 56}. It must read 0 until the stream starts (os_crash "streaming codec
+// is not running but its status is not set to 0"); once started, reserve takes slot `next` unless next == active, and commit writes
+// that slot to the CPU entry. Here a started stream's status becomes {0, active 1, next 0}; while any stream runs, a 2 ms poll of
+// the write table takes each newly committed slot as displayed: active = slot, next = the other of the two buffers (Display-N301
+// gives graphics-stereo 2), frame + 1, for every started stream. Stop zeroes the stream's status. No hardware is touched.
+// Boot argument niobe-dashboard=0 leaves the service out.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -23,15 +30,65 @@
 #include <IOKit/IOUserClient.h>
 #include <libkern/libkern.h>
 #include <sys/proc.h>
+#include <kern/thread_call.h>
 #include <pexpert/pexpert.h>
 
 extern "C" void axrpuck_dashboard_start(void);
+extern "C" void axrpuck_dashboard_stream(uint32_t stream, bool started);   // AxrpuckScodec.cpp, on Start and Stop
 
 namespace {
 constexpr uint32_t kTableBytes = 16384;   // a 16 KiB page each: 1024 read entries, 2048 write entries
 enum : uint32_t {kTrapRead = 1, kTrapWrite = 2, kTrapMap = 3};
 IOBufferMemoryDescriptor *gRead, *gWrite;   // shared by every client, as the hardware page is
 uint32_t gTrapCalls[4];
+
+// The codec model.
+constexpr uint32_t kStreams = 256;            // stream ids are one byte
+constexpr uint64_t kPollNs = 2 * 1000 * 1000;
+IOLock *gCodecLock;
+thread_call_t gPoll;
+uint32_t gStarted[kStreams / 32];             // bitmap of started streams
+uint32_t gRunning;                            // how many
+uint64_t gLastWrite[kStreams + 1];            // the write table as last seen (entries 0..kStreams)
+uint16_t gFrame;
+uint32_t gCommits;
+
+uint64_t *readEntry(uint32_t index) {return (uint64_t *)gRead->getBytesNoCopy() + 2 * index;}
+uint64_t *writeEntry(uint32_t index) {return (uint64_t *)gWrite->getBytesNoCopy() + index;}
+uint64_t status(uint16_t frame, uint16_t active, uint16_t next) {return frame | (uint64_t)active << 16 | (uint64_t)next << 32;}
+
+void setStatus(uint32_t stream, uint64_t value)
+{
+    __atomic_store_n(readEntry(1 + stream), value, __ATOMIC_RELEASE);
+}
+
+void armPoll()
+{
+    uint64_t deadline;
+    nanoseconds_to_absolutetime(kPollNs, &deadline);
+    thread_call_enter_delayed(gPoll, mach_absolute_time() + deadline);
+}
+
+void poll(thread_call_param_t, thread_call_param_t)
+{
+    IOLockLock(gCodecLock);
+    if (!gRunning) {
+        IOLockUnlock(gCodecLock);
+        return;
+    }
+    for (uint32_t i = 0; i <= kStreams; i++) {
+        const uint64_t value = __atomic_load_n(writeEntry(i), __ATOMIC_ACQUIRE);
+        if (value == gLastWrite[i]) continue;
+        gLastWrite[i] = value;
+        const uint16_t slot = (uint16_t)(value >> 32) & 1;
+        gFrame++;
+        if (gCommits++ < 3) printf("axrpuck dashboard: entry %u committed slot %u, frame %u\n", i, slot, gFrame);
+        for (uint32_t s = 0; s < kStreams; s++)
+            if (gStarted[s / 32] & (1u << (s % 32))) setStatus(s, status(gFrame, slot, slot ^ 1));
+    }
+    IOLockUnlock(gCodecLock);
+    armPoll();
+}
 
 struct ReadOutput {
     uint64_t value, meta;
@@ -152,6 +209,28 @@ void AppleDashboardUserClient::free()
     IOUserClient::free();
 }
 
+extern "C" void axrpuck_dashboard_stream(uint32_t stream, bool started)
+{
+    if (!gCodecLock || stream >= kStreams) return;
+    IOLockLock(gCodecLock);
+    const uint32_t bit = 1u << (stream % 32);
+    const bool was = gStarted[stream / 32] & bit;
+    if (started && !was) {
+        gStarted[stream / 32] |= bit;
+        if (!gRunning++) {
+            for (uint32_t i = 0; i <= kStreams; i++) gLastWrite[i] = __atomic_load_n(writeEntry(i), __ATOMIC_ACQUIRE);
+            armPoll();
+        }
+        setStatus(stream, status(gFrame, 1, 0));
+    } else if (!started && was) {
+        gStarted[stream / 32] &= ~bit;
+        gRunning--;
+        setStatus(stream, 0);
+    }
+    IOLockUnlock(gCodecLock);
+    printf("axrpuck dashboard: stream %u %s (%u running)\n", stream, started ? "started" : "stopped", gRunning);
+}
+
 // From axrpuck_pst_start (bsd_init, after IOKit and the root file system are up), with the compositor's other stand-ins.
 extern "C" void axrpuck_dashboard_start(void)
 {
@@ -171,6 +250,8 @@ extern "C" void axrpuck_dashboard_start(void)
     }
     bzero(gRead->getBytesNoCopy(), kTableBytes);
     bzero(gWrite->getBytesNoCopy(), kTableBytes);
+    gCodecLock = IOLockAlloc();
+    gPoll = thread_call_allocate(poll, nullptr);
     service->setName("dashboard");
     service->registerService();
     printf("axrpuck dashboard: AppleDashboard registered\n");
