@@ -181,7 +181,10 @@ def main():
     # The streaming codec services SCodecHost and SCodecRemote (package/AxrpuckScodec.cpp).
     scodec = OUT / 'AxrpuckScodec.o'
     compile_board(record, DEVICE / 'package/AxrpuckScodec.cpp', scodec)
-    objects += [pst, dispfw, msg, dashboard, scodec]
+    # CoreComposite's CCDRMService, which wakeboardd's +[CCContext setProtectedProcess] opens (package/AxrpuckCcdrm.cpp).
+    ccdrm = OUT / 'AxrpuckCcdrm.o'
+    compile_board(record, DEVICE / 'package/AxrpuckCcdrm.cpp', ccdrm)
+    objects += [pst, dispfw, msg, dashboard, scodec, ccdrm]
     if not args.no_firmware:
         directory = Path(os.environ.get('AXRPUCK_GPU_FIRMWARE', WORKSPACE / pins['firmware']['directory']))
         assembly, embedded = firmware_assembly(pins, directory)

@@ -1,0 +1,53 @@
+# niobe: map VM_WIMG_RT (IOKit kIOMapRealTimeCache) on DRAM as Normal non-cacheable, the virtual platform's choice, instead of
+# Device-GRE. wakeboardd memcpys into its RT codec frames and Device memory faults on unaligned stores (SIGBUS in memcpy, xnu71).
+diff --git a/osfmk/arm/memory_types.h b/osfmk/arm/memory_types.h
+--- a/osfmk/arm/memory_types.h
++++ b/osfmk/arm/memory_types.h
+@@ -41,7 +41,12 @@
+ #define VM_WIMG_POSTED                    (VM_MEM_COHERENT | VM_MEM_NOT_CACHEABLE | VM_MEM_GUARDED | VM_MEM_EARLY_ACK) // 0x27
+ #define VM_WIMG_WTHRU                     (VM_MEM_WRITE_THROUGH | VM_MEM_COHERENT | VM_MEM_GUARDED) // 0xb
+ #define VM_WIMG_WCOMB                     (VM_MEM_NOT_CACHEABLE | VM_MEM_COHERENT) // 0x6
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#ifndef NIOBE_RT_NORMAL_NC
++/* niobe: VM_WIMG_RT on DRAM is Normal non-cacheable (as on the virtual platform), not Device-GRE: Apple's userspace memcpys into
++ * real-time mappings (wakeboardd's codec frames, IOSurface CacheMode 0x700) and Device memory faults on unaligned stores (SIGBUS). */
++#define NIOBE_RT_NORMAL_NC 1
++#endif
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || NIOBE_RT_NORMAL_NC
+ #define VM_WIMG_RT                        (VM_WIMG_WCOMB | VM_MEM_RT) // 0x16
+ #else
+ #define VM_WIMG_RT                        (VM_WIMG_IO | VM_MEM_RT) // 0x17
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -1799,7 +1799,12 @@
+ 
+ #endif /* HAS_FEAT_XS */
+ 
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#ifndef NIOBE_RT_NORMAL_NC
++/* niobe: VM_WIMG_RT on DRAM is Normal non-cacheable (as on the virtual platform), not Device-GRE: Apple's userspace memcpys into
++ * real-time mappings (wakeboardd's codec frames, IOSurface CacheMode 0x700) and Device memory faults on unaligned stores (SIGBUS). */
++#define NIOBE_RT_NORMAL_NC 1
++#endif
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || NIOBE_RT_NORMAL_NC
+ #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_WRITECOMB
+ #else
+ #define CACHE_ATTRINDX_RT CACHE_ATTRINDX_POSTED_COMBINED_REORDERED
+diff --git a/osfmk/arm64/loose_ends.c b/osfmk/arm64/loose_ends.c
+--- a/osfmk/arm64/loose_ends.c
++++ b/osfmk/arm64/loose_ends.c
+@@ -377,7 +377,12 @@
+ 		case VM_WIMG_WCOMB:
+ 		case VM_WIMG_INNERWBACK:
+ 		case VM_WIMG_WTHRU:
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#ifndef NIOBE_RT_NORMAL_NC
++/* niobe: VM_WIMG_RT on DRAM is Normal non-cacheable (as on the virtual platform), not Device-GRE: Apple's userspace memcpys into
++ * real-time mappings (wakeboardd's codec frames, IOSurface CacheMode 0x700) and Device memory faults on unaligned stores (SIGBUS). */
++#define NIOBE_RT_NORMAL_NC 1
++#endif
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || NIOBE_RT_NORMAL_NC
+ 		case VM_WIMG_RT:
+ #endif
+ #if HAS_MTE
