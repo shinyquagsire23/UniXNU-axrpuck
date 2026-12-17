@@ -28,3 +28,5 @@ niobe-bridge-gpu-addon.patch
 niobe-thread-stacks.patch
 # The board's late services (axrpuck_pst_start: package/AxrpuckPst.cpp, the PSTDriverServer visionOS's wakeboardd opens).
 niobe-board-late-start.patch
+# 4 KiB signature digests of the shared cache from the payload (scripts/add-native4k-pack.py) instead of a 5.6 GiB read per boot.
+niobe-native4k-pack.patch

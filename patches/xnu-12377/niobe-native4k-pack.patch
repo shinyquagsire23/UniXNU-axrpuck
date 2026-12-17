@@ -1,0 +1,126 @@
+niobe-native4k-pack.patch: take the 4 KiB code-signature digests of large files (the dyld shared cache) from the payload's GPU addon
+instead of reading the whole file at signature-add time (native-4k-signature-hash-cache.patch), and keep those addon entries out of
+the Data install. Tables: scripts/add-native4k-pack.py. Boot-arg native4k-pack=0 restores the full read.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8398,6 +8398,14 @@
+ 		at += 24;
+ 		const char *name = (const char *)(addon + at);
+ 		at += (name_bytes + 7) & ~7ULL;
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++		/* niobe-native4k-pack.patch: code-signature tables the kernel reads in place, stored rather than zlib, never files. */
++		if (!strncmp(name, "native4k/", 9)) {
++			at += (packed + 7) & ~7ULL;
++			native_gpu_addon_same++;
++			continue;
++		}
++#endif
+ 		snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
+ 		uint8_t *data = kalloc_data(size ? size : 1, Z_WAITOK);
+ 		int error = data ? native_gpu_addon_inflate(addon + at, packed, data, size) : ENOMEM;
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -5876,6 +5876,80 @@
+  * uncached: through the page cache they left almost no free memory when the first daemons started. */
+ #define CS_NATIVE4K_CHUNK       (1024 * 1024)
+ #define CS_NATIVE4K_UNCACHED    (32 * 1024 * 1024)
++
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++/* niobe-native4k-pack.patch: the 4 KiB digests below, precomputed on the Mac from the same file by UniXNU-axrpuck's
++ * scripts/add-native4k-pack.py after it checked every 16 KiB hash against this code directory, travel in the boot payload's GPU
++ * addon as stored entries "native4k/<CDHash hex>". The payload also carries the trust cache that admits the CDHash, so a table
++ * is trusted as far as the CDHash is, and every page is still hashed against it at fault time. It spares reading the whole file
++ * here: the visionOS shared cache is 5.6 GiB, about 4 minutes over the USB block bridge. Boot-arg native4k-pack=0 turns it off. */
++extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
++extern boolean_t PE_parse_boot_argn(const char *, void *, int);
++unsigned long cs_native4k_pack_hits = 0, cs_native4k_pack_misses = 0;
++
++static int
++cs_native4k_from_pack(const struct cs_blob *blob, uint8_t *storage, uint64_t want_bytes, uint64_t limit)
++{
++	static const char digits[] = "0123456789abcdef";
++	const uint8_t *addon = NULL;
++	uint64_t size = 0, total = 0, at = 24;
++	uint32_t count = 0, enabled = 1;
++	char want[9 + 2 * CS_CDHASH_LEN + 1];
++
++	if (PE_parse_boot_argn("native4k-pack", &enabled, sizeof(enabled)) && !enabled) {
++		return ENOENT;
++	}
++	if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &size) || size < 24 ||
++	    memcmp(addon, "NGPUADD2", 8)) {
++		return ENOENT;
++	}
++	memcpy(&count, addon + 8, 4);
++	memcpy(&total, addon + 16, 8);
++	if (total != size || count > 4096) {
++		return ENOENT;
++	}
++	memcpy(want, "native4k/", 9);
++	for (int i = 0; i < CS_CDHASH_LEN; i++) {
++		want[9 + 2 * i] = digits[blob->csb_cdhash[i] >> 4];
++		want[10 + 2 * i] = digits[blob->csb_cdhash[i] & 15];
++	}
++	want[sizeof(want) - 1] = 0;
++	for (uint32_t i = 0; i < count; i++) {
++		uint32_t name_bytes = 0, mode = 0;
++		uint64_t file_size = 0, packed = 0;
++		if (size - at < 24) {
++			return ENOENT;
++		}
++		memcpy(&name_bytes, addon + at, 4);
++		memcpy(&mode, addon + at + 4, 4);
++		memcpy(&file_size, addon + at + 8, 8);
++		memcpy(&packed, addon + at + 16, 8);
++		at += 24;
++		const uint64_t name_padded = ((uint64_t)name_bytes + 7) & ~7ULL;
++		if (name_bytes > 160 || packed > size || name_padded > size - at || ((packed + 7) & ~7ULL) > size - at - name_padded) {
++			return ENOENT;
++		}
++		if (name_bytes == sizeof(want) && !memcmp(addon + at, want, sizeof(want))) {
++			if (file_size != want_bytes || packed != want_bytes) {
++				printf("native4k pack: %s holds %llu bytes, the code directory needs %llu; reading the file\n", want,
++				    file_size, want_bytes);
++				break;
++			}
++			memcpy(storage, addon + at + name_padded, want_bytes);
++			if (os_atomic_inc_orig(&cs_native4k_pack_hits, relaxed) < 2 || limit > CS_NATIVE4K_UNCACHED) {
++				printf("native4k pack: %s, %llu MiB signed, no read\n", want + 9, limit >> 20);
++			}
++			return 0;
++		}
++		at += name_padded + ((packed + 7) & ~7ULL);
++	}
++	os_atomic_inc(&cs_native4k_pack_misses, relaxed);
++	if (limit > CS_NATIVE4K_UNCACHED) {
++		printf("native4k pack: no table for %s (%llu MiB signed); reading the whole file\n", want + 9, limit >> 20);
++	}
++	return ENOENT;
++}
++#endif
+ 
+ __attribute__((noinline))
+ static int
+@@ -5916,6 +5990,11 @@
+ 	if (kr != KERN_SUCCESS) {
+ 		return ENOMEM;
+ 	}
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++	if (cs_native4k_from_pack(blob, (uint8_t *)storage, (uint64_t)count * md->cs_size, limit) == 0) {
++		goto publish;
++	}
++#endif
+ 	buffer = kalloc_data(CS_NATIVE4K_CHUNK, Z_WAITOK);
+ 	if (buffer == NULL) {
+ 		error = ENOMEM;
+@@ -5976,6 +6055,9 @@
+ 		}
+ 		os_atomic_add(&cs_native4k_hash_ticks, mach_absolute_time() - hash_start, relaxed);
+ 	}
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++publish:
++#endif
+ 	kr = mach_vm_protect(kernel_map, storage, allocation, FALSE, VM_PROT_READ);
+ 	if (kr != KERN_SUCCESS) {
+ 		error = EPERM;
