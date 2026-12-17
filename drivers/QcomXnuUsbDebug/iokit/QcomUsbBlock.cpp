@@ -29,6 +29,7 @@
 #include <kern/cpu_number.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
 #include <sys/types.h>
 #include <sys/conf.h>
@@ -86,6 +87,20 @@ uint64_t nowNs()
   uint64_t ns = 0;
   absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
   return ns;
+}
+
+// A blocking wait of `us` microseconds (a timer, not a spin: the controller is served from the only CPU), urgent so timer
+// coalescing does not stretch it to a millisecond. Short requests are answered within a few hundred microseconds.
+char waitEvent;  // nothing wakes it; the deadline ends the wait
+uint32_t pollMicroseconds = 50;  // boot-arg qcom-usb-block-poll-us; 0: 1 ms sleeps from the fifth poll on (the old policy)
+
+void waitMicroseconds(uint32_t us)
+{
+  uint64_t interval = 0;
+  nanoseconds_to_absolutetime(uint64_t(us) * 1000ull, &interval);
+  if (assert_wait_deadline_with_leeway(reinterpret_cast<event_t>(&waitEvent), THREAD_UNINT,
+                                       TIMEOUT_URGENCY_SYS_CRITICAL, mach_absolute_time() + interval, 0) == THREAD_WAITING)
+    thread_block(THREAD_CONTINUE_NULL);
 }
 
 uint32_t crc32Update(uint32_t crc, const uint8_t *p, size_t n)
@@ -191,6 +206,7 @@ Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes
     IOSleep(1);
   }
   bool answered = false;
+  const uint64_t posted = nowNs();
   for (unsigned polls = 0;; polls++) {
     r = qcom_usb_block_progress(&progress);
     if (r == 0 && progress.generation != generation) return kAborted;  // reset/reconfigured: transfers are gone
@@ -233,8 +249,14 @@ Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes
       if (!abortExchange()) return kBroken;
       return r == QCOM_USB_BLOCK_EDOWN ? kDown : kTimedOut;
     }
-    // A short request usually completes within a millisecond of being read; poll a few times before sleeping.
-    if (polls >= 4) IOSleep(1);
+    // A short request usually completes within a millisecond of being read: poll a few times, then wait 50 us at a time for
+    // the first 3 ms (a 4 KiB exchange took about 1.5 ms with 1 ms sleeps), then 1 ms at a time.
+    if (polls >= 4) {
+      if (pollMicroseconds && nowNs() - posted < 3000000ull)
+        waitMicroseconds(pollMicroseconds);
+      else
+        IOSleep(1);
+    }
   }
 }
 
@@ -361,6 +383,15 @@ void selfTest()
   }
   const uint64_t ms = (nowNs() - start) / 1000000ull;
   printf("QCOM USB BLOCK selftest: read %u sectors crc32=%08x in %llu ms\n", want, crc, ms);
+  // Latency of the small reads that dominate after early boot: 256 single 4 KiB reads spread over the first 1 MiB.
+  const uint64_t smallStart = nowNs();
+  unsigned small = 0;
+  for (; small < 256 && total >= 2048; small++) {
+    if (exchange(UXBK_OP_READ, 0, (small * 8u * 37u) % 2048u, 8, kIoTimeoutMs, kAttempts, &status) || status) break;
+  }
+  if (small)
+    printf("QCOM USB BLOCK selftest: %u reads of 4 KiB, %llu us each (poll %u us)\n", small,
+           (nowNs() - smallStart) / 1000ull / small, pollMicroseconds);
   if (bridge.info.flags & UXBK_INFO_READ_ONLY) return;
   uint8_t *sector = static_cast<uint8_t *>(IOMalloc(UXBK_SECTOR_BYTES));
   if (!sector) return;
@@ -606,6 +637,7 @@ extern "C" const OSMetaClass *qcom_usb_block_storage_parent(void)
 // bsd_init.c (niobe-usb-block-start.patch) calls this once, after vfsinit and the USB worker start.
 extern "C" void qcom_usb_block_runtime_start(void)
 {
+  (void)PE_parse_boot_argn("qcom-usb-block-poll-us", &pollMicroseconds, sizeof(pollMicroseconds));
   uint32_t enabled = 0, wait = 0;
   if (!PE_parse_boot_argn("qcom-usb-block", &enabled, sizeof(enabled)) || enabled != 1) return;
   if (state() != kOff) return;
