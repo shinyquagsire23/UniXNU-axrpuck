@@ -81,6 +81,10 @@ dram_size = "0xb80000000"
 # panic_on_crash_disabled=1: with the N301 identity launchd spawns some daemons (realitycamerad, whose H13 ISP this board lacks) with
 # POSIX_SPAWN_PANIC_ON_EXIT, and their first exit panics the kernel (xnu52). The tunable leaves them to exit and restart.
 # Restore-ramdisk mode was: "rd=md0" without the niobe-bridge-* and qcom-usb-block-wait arguments, plus --data-ramdisk.
+# visionOS 24N124's sandbox profile collections (builtin and Protobox) in place of iPadOS 24A446's, in the payload's copy of the
+# kernel (scripts/patch-sandbox-collections.py; the kernelcache comes from the visionOS IPSW, outside Git). Without them
+# visionOS daemons run under iPadOS rules: Protobox kept polarisd from AppleMSG and it crash-looped (lab log 42).
+kernel_patch_tools = [["scripts/patch-sandbox-collections.py", "--vision-kernelcache", "{root}/out/ipsw/24N124/kernelcache.release.RealityDevice14,1"]]
 kernel_args = ["rd=disk0s1", "dyld_flags=0x8", "debug=0x12014e", "serial=3", "cpus=1", "use_contiguous_hint=0", "kt_fixed_zones=120", "-no_slto_panic", "unixnu-ramlog=0xc1500000", "qcom-usb-debug=1", "qcom-usb-ctl=1", "niobe-panic-reset=1", "qcom-usb-block=1", "qcom-usb-block-selftest=1", "qcom-usb-block-wait=120", "niobe-bridge-root=1", "niobe-bridge-data=667213EC-7D8B-48B4-B15A-614B13BDE393", "niobe-bridge-overlays=1", "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "offline-legacy-unit-scale=2", "vsync=60", "niobe-log-kills=1", "panic_on_crash_disabled=1"]
 
 [payload.adt]

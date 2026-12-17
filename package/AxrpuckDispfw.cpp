@@ -55,6 +55,18 @@ public:
 };
 OSDefineMetaClassAndStructors(AFKEndpointInterface, IOService)
 
+// The class the endpoints are made as. Clients match on AFKEndpointInterface; the visionOS sandbox profiles name the subclasses
+// (Protobox refused wakeboardd and makod `iokit-open-service AFKEndpointInterface`), and the sandbox walks a service's superclasses.
+class AFKEPInterfaceKextV2 : public AFKEndpointInterface {
+    OSDeclareDefaultStructors(AFKEPInterfaceKextV2)
+};
+OSDefineMetaClassAndStructors(AFKEPInterfaceKextV2, AFKEndpointInterface)
+
+class AFKMailboxEndpointInterface : public AFKEPInterfaceKextV2 {
+    OSDeclareDefaultStructors(AFKMailboxEndpointInterface)
+};
+OSDefineMetaClassAndStructors(AFKMailboxEndpointInterface, AFKEPInterfaceKextV2)
+
 class AFKEndpointInterfaceUserClient : public IOUserClient {
     OSDeclareDefaultStructors(AFKEndpointInterfaceUserClient)
     IOSharedDataQueue *queue_ = nullptr;
@@ -329,7 +341,7 @@ extern "C" void axrpuck_dispfw_start(void)
     // PrimaryLeft opens bora-dcpr and PrimaryRight bora-dcpl (DispFW swaps them); bora-dcps is the secondary panel backboardd asks for.
     static const char *const roles[] = {"bora-dcpr", "bora-dcpl", "bora-dcps"};
     for (const char *role : roles) {
-        AFKEndpointInterface *endpoint = new AFKEndpointInterface;
+        AFKEndpointInterface *endpoint = new AFKMailboxEndpointInterface;
         if (!endpoint || !endpoint->init() || !endpoint->attach(platform)) {
             printf("axrpuck dispfw: %s setup failed\n", role);
             if (endpoint) endpoint->release();
