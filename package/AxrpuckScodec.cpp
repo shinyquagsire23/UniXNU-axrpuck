@@ -10,13 +10,14 @@
 //                    dash0 is the stream's AppleDashboard write entry (wakeboardd's GPU and CPU entries), status0 its read entry
 //                    (Frame Status); dash0 valid is required on every send-side stream. flags bit 0 skips a follow-up UpdateSession.
 //   1 DeinitSession  in 4
-//   2 UpdateSession  in 0xa9 {u32 stream, u32 op, ...}: SetProperty (the IOSurface list: u32 ids[32] at +8, count at +0xa0; rects),
+//   2 UpdateSession  in 0xa9 {u32 stream, u32 op, ...}: SetProperty (the IOSurface list: u32 ids at +8, count at +0x88 (seen on
+//                    24N124; not +0xa0); the rect {+0x8c 1, +0x90 x, +0x98 width, +0x9c height}),
 //                    Start (op 1, the rest 0) and Stop (op 0, the rest 0)
 //   8, 0xb, 0xc      not on the compositor's path; answered 0
 // Both services hand out entry 1 + stream id in both tables (AxrpuckDashboard.cpp, whose codec model Start and Stop drive). Nothing
 // here touches hardware. Boot argument niobe-scodec=0 leaves both out.
 //
-// The display mirror's tap: the send side keeps each stream's IOSurface list (the last SetProperty with 1..32 ids), and SCodecHost
+// The display mirror's tap: the send side keeps each stream's IOSurface list (the last SetProperty with 1..32 ids; ids at +8, count at +0x88), and SCodecHost
 // answers the property AxrpuckStreams, built when it is read: one dictionary per stream with surfaces {stream, surfaces (ids in slot
 // order), slot (the one last committed, from the dashboard), commits}. AdrenoMetal's DisplayMirror.h reads it.
 #include <IOKit/IOLib.h>
@@ -35,7 +36,7 @@ constexpr uint32_t kInitOut = 0x16, kUpdateIn = 0xa9;   // InitSession sends 0x6
 uint32_t gCalls[2][16];
 
 // The send side's surface lists, by stream id (one byte).
-constexpr uint32_t kStreams = 256, kMaxSurfaces = 32, kIdsAt = 8, kCountAt = 0xa0;
+constexpr uint32_t kStreams = 256, kMaxSurfaces = 32, kIdsAt = 8, kCountAt = 0x88;
 IOLock *gSurfaceLock;
 uint32_t gSurfaces[kStreams][4];   // the mirror needs the first few slots only
 uint8_t gSurfaceCount[kStreams];
@@ -185,8 +186,19 @@ IOReturn AxrpuckSCodecUserClient::externalMethod(uint32_t selector, IOExternalMe
             const uint32_t op = *(const uint32_t *)(in + 4);
             if (op <= 1) axrpuck_dashboard_stream(*(const uint32_t *)in, op == 1);
         } else if (!remote_ && in && inSize >= kUpdateIn && gSurfaceLock) {
-            // A surface list: ids at +8, their count at +0xa0.
+            // A surface list: ids at +8, their count at +0x88.
             const uint32_t stream = *(const uint32_t *)in, op = *(const uint32_t *)(in + 4);
+            static uint32_t dumped;
+            if (dumped++ < 24) {   // the layout is only partly known: the non-zero words, and the last byte
+                char line[400];
+                int at = snprintf(line, sizeof line, "axrpuck scodec host: update %u op %u:", stream, op);
+                for (uint32_t off = 8; off + 4 <= kUpdateIn && at < (int)sizeof line - 24; off += 4) {
+                    uint32_t word;
+                    memcpy(&word, in + off, sizeof word);
+                    if (word) at += snprintf(line + at, sizeof line - at, " %x=%x", off, word);
+                }
+                printf("%s b%x=%x\n", line, kUpdateIn - 1, in[kUpdateIn - 1]);
+            }
             uint32_t count, ids[4] = {};
             memcpy(&count, in + kCountAt, sizeof count);
             if (stream < kStreams && count >= 1 && count <= kMaxSurfaces) {
