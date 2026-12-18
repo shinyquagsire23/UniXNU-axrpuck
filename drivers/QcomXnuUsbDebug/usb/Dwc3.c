@@ -40,7 +40,8 @@ struct dwc3 {
     uint8_t tx[TX_BYTES], rx[DWC3_RX_BYTES], line_coding[7], control_reply[256];
     uint16_t control_length;
     uint8_t control_state, control_three_stage, configured, dtr;
-    uint8_t zlp_pending, running, initialized, full_speed, usb31;
+    uint8_t zlp_pending, running, initialized, full_speed, usb31, force_full_speed;
+    uint32_t link_events[4]; /* USB reset, connect done, disconnect, last connect speed (dwc3_link_events) */
     int failed;
     uint32_t events, commands, last_event;
     uint64_t dropped;
@@ -457,6 +458,9 @@ static int device_event(struct dwc3 *d, unsigned event)
 {
     unsigned i, speed;
     trace(d, DWC3_TRACE_DEVICE_EVENT, event, rd(d, DWC3_DSTS));
+    if (event == DWC3_DEVT_USBRST) d->link_events[0]++;
+    else if (event == DWC3_DEVT_CONNECTDONE) d->link_events[1]++;
+    else if (event == DWC3_DEVT_DISCONN) d->link_events[2]++;
     if (event == DWC3_DEVT_USBRST || event == DWC3_DEVT_DISCONN) {
         d->configured = d->dtr = d->zlp_pending = 0;
         rx_reset(d);
@@ -475,6 +479,7 @@ static int device_event(struct dwc3 *d, unsigned event)
     }
     if (event == DWC3_DEVT_CONNECTDONE) {
         speed = rd(d, DWC3_DSTS) & DWC3_DSTS_CONNECTSPD;
+        d->link_events[3] = speed;
         if (speed != DWC3_DSTS_HIGHSPEED && speed != DWC3_DSTS_FULLSPEED1 &&
             speed != DWC3_DSTS_FULLSPEED2) return -6;
         d->full_speed = speed != DWC3_DSTS_HIGHSPEED;
@@ -582,7 +587,7 @@ static int program(struct dwc3 *d, unsigned interrupts)
     wr(d, DWC3_GCTL, (rd(d, DWC3_GCTL) & ~(DWC3_GCTL_PRTCAPDIR(3) |
          DWC3_GCTL_GBLHIBERNATIONEN)) | DWC3_GCTL_PRTCAPDIR(DWC3_GCTL_PRTCAP_DEVICE));
     wr(d, DWC3_DCFG, (rd(d, DWC3_DCFG) & ~(DWC3_DCFG_SPEED_MASK | DWC3_DCFG_DEVADDR_MASK |
-         DWC3_DCFG_LPM_CAP)) | DWC3_DCFG_HIGHSPEED);
+         DWC3_DCFG_LPM_CAP)) | (d->force_full_speed ? DWC3_DCFG_FULLSPEED1 : DWC3_DCFG_HIGHSPEED));
     wr(d, DWC3_GEVNTADRLO(0), (uint32_t)d->dma_device);
     wr(d, DWC3_GEVNTADRHI(0), (uint32_t)(d->dma_device >> 32));
     /* Mask the event IRQ; status still accumulates for polling. */
@@ -757,8 +762,9 @@ int dwc3_soft_disconnect(struct dwc3 *d)
     return ret;
 }
 /* Link recovery after the PHY was reset under the controller: the core soft reset and the whole of dwc3_init_ex's
- * programming again, with the software state of a fresh device. The caller restarts it with dwc3_start. */
-int dwc3_reinit(struct dwc3 *d)
+ * programming again, with the software state of a fresh device. full_speed limits the device to full speed from now
+ * on (no high-speed chirp). The caller restarts it with dwc3_start. */
+int dwc3_reinit(struct dwc3 *d, int full_speed)
 {
     unsigned ep, interrupts;
     int ret;
@@ -772,9 +778,15 @@ int dwc3_reinit(struct dwc3 *d)
     d->control_state = CTRL_SETUP;
     d->event_offset = 0;
     d->running = 0;
+    d->force_full_speed = full_speed != 0;
     ret = program(d, interrupts);
     d->failed = ret;
     return ret;
+}
+void dwc3_link_events(const struct dwc3 *d, uint32_t out[4])
+{
+    unsigned i;
+    for (i = 0; i < 4; i++) out[i] = d ? d->link_events[i] : 0;
 }
 int dwc3_configured(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured; }
 /* DSTS.SOFFN (bits 17:3): the host's (micro)frame number, which only advances while a host drives the bus. */

@@ -1069,7 +1069,8 @@ static int poll_owned(void) { return poll_owned_budget(1); }
  * never came back. Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops,
  * for LINK_STALL_SECONDS is reconnected in escalating stages: 1 a soft reconnect, 2 that plus the board's repeater
  * re-init, 3 that plus a repeater enable toggle, 4 that plus the board's PHY block reset and bring-up, 5 (and every
- * later attempt) that plus a controller core reset and full re-programming (dwc3_reinit). The board hook (weak here; a board archive may define it) gets the stage
+ * attempt) that plus a controller core reset and full re-programming (dwc3_reinit), 6 (every later attempt) the same at
+ * full speed only. The board hook (weak here; a board archive may define it) gets the stage
  * and reports its registers; stage 0 asks for a read-only report. Each attempt leaves a line in the backlog, which
  * drains once the host is back. */
 #define LINK_STALL_SECONDS 2u
@@ -1101,7 +1102,8 @@ static char *append_signed(char *to, int value)
 static void link_recover_owned(unsigned int attempt)
 {
     char board[320], line[520], *p;
-    const unsigned int stage = attempt < 5u ? attempt : 5u;
+    const unsigned int stage = attempt < 6u ? attempt : 6u;
+    uint32_t events[4];
     QUSB_U32 dsts = 0, dctl = 0, phycfg = 0, vbus = 0, vbus_after = 0;
     int off, rc, on;
     unsigned int i;
@@ -1118,9 +1120,11 @@ static void link_recover_owned(unsigned int attempt)
     /* Hold the pull-up off long enough for the host to see the disconnect. */
     for (i = 0; i < 5u; i++) delay_us(0, 10000u);
     native.status.io_failed = 0;
-    /* Stage 5: the PHY was reset under the controller, so the core is reset and programmed again as at init. */
+    dwc3_link_events(native.core, events);
+    /* Stage 5: the PHY was reset under the controller, so the core is reset and programmed again as at init. Stage 6
+     * does the same limited to full speed, which skips the high-speed chirp. */
     if (stage >= 5u) {
-        on = dwc3_reinit(native.core);
+        on = dwc3_reinit(native.core, stage >= 6u);
         if (!on) on = dwc3_start(native.core);
     } else {
         on = dwc3_recover(native.core);
@@ -1132,6 +1136,10 @@ static void link_recover_owned(unsigned int attempt)
     p = append_text(p, " dsts 0x"); p = append_hex(p, dsts);
     p = append_text(p, " dctl 0x"); p = append_hex(p, dctl);
     p = append_text(p, " phycfg 0x"); p = append_hex(p, phycfg);
+    p = append_text(p, " ev rst "); p = append_decimal(p, events[0]);
+    p = append_text(p, " done "); p = append_decimal(p, events[1]);
+    p = append_text(p, " disc "); p = append_decimal(p, events[2]);
+    p = append_text(p, " spd "); p = append_decimal(p, events[3]);
     p = append_text(p, " vbus 0x"); p = append_hex(p, vbus);
     p = append_text(p, "->0x"); p = append_hex(p, vbus_after);
     p = append_text(p, " off "); p = append_signed(p, off);
