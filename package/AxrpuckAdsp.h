@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Clients of the audio DSP (AxrpuckAdsp.cpp; the API of UniXNU-sheng's ShengAdsp.h). A client registers a GLINK channel by name at any
+ * time, before or after the DSP is up. It gets the channel's state and messages through callbacks that run on the DSP thread, and these
+ * must not block. Sends are queued and go out from the DSP thread, so a caller never waits for the DSP. */
+#ifndef AXRPUCK_ADSP_H
+#define AXRPUCK_ADSP_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define AXRPUCK_ADSP_MAX_MESSAGE 560u
+
+typedef struct AxrpuckAdspChannel AxrpuckAdspChannel;
+typedef struct {
+    void (*state)(void *context, int up);
+    void (*receive)(void *context, const uint8_t *data, uint32_t length);
+} AxrpuckAdspClient;
+
+/* Registers the channel. intent_size and intent_count are the receive buffers offered to the DSP. initiator: we open the channel;
+ * otherwise we answer the DSP's open. Returns null when out of slots or memory. */
+AxrpuckAdspChannel *axrpuck_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
+                                         const AxrpuckAdspClient *client, void *context);
+/* Queues one message of at most AXRPUCK_ADSP_MAX_MESSAGE bytes: 0 queued, -1 queue full or too big, -2 bad arguments. */
+int axrpuck_adsp_send(AxrpuckAdspChannel *channel, const void *data, uint32_t length);
+
+/* The IPC router link and its service locator (AxrpuckQrtr.c), and the USB-C alternate mode client (AxrpuckAltmode.c). Both register
+ * their channels before the DSP starts. */
+void axrpuck_qrtr_start(void);
+void axrpuck_altmode_start(void);
+/* Prints the altmode state when it changed since the last call (DSP thread). */
+void axrpuck_altmode_report(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,18 @@
+{
+  "_comment": "The puck's audio DSP images: /vendor/firmware_mnt/image adsp.mdt + adsp.b00..b38 and adsp_dtb.mdt + .b00..b02 (Android, pulled with adb into the workspace's captures/firmware/adsp; never in a repository), squashed into one ELF each with the segments at their file offsets (pil-squasher). build-axrpuck-gpu.py embeds them only after length and SHA-256 match. AxrpuckAdsp.cpp loads them with adsp=2.",
+  "firmware": {
+    "directory": "captures/firmware/adsp",
+    "files": {
+      "adsp.mbn": {
+        "bytes": 18580984,
+        "sha256": "661a7ce7f5ce8a2a99cf3148b8a9e5b43fedea046d7d9c6f2f508748b25f062c",
+        "symbol": "native_adsp_image"
+      },
+      "adsp_dtb.mbn": {
+        "bytes": 110392,
+        "sha256": "d9dc458376a7026db66dbb575c51706f795501dd73f1c76403e2bba7cbd2b877",
+        "symbol": "native_adsp_dtb_image"
+      }
+    }
+  }
+}

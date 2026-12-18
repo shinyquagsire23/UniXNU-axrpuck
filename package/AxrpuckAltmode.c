@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* The USB-C alternate mode client of the audio DSP's PMIC GLINK service (channel "PMIC_RTR_ADSP_APPS"). The USB-C port manager runs
+ * in the DSP's charger_pd protection domain. It negotiates DisplayPort alternate mode with the sink by itself. The application
+ * processor asks for notifications once (ALTMODE_PAN_EN) and acknowledges each one (ALTMODE_PAN_ACK with the port). Every
+ * notification carries the port, the plug orientation, the mux state (USB only, DP 4 lanes, USB + DP) and, for the DisplayPort SVID,
+ * the pin assignment, HPD level and HPD IRQ. The redriver orientation, the PHY mode and the DP controller's hot plug all follow from
+ * that.
+ *
+ * The message layout is that of Linux drivers/soc/qcom/pmic_glink_altmode.c (a reference only): a 12-byte header {owner, type,
+ * opcode}, owner 32780 (USBC_PAN), type 1 (request/response). A request is USBC_CMD_WRITE_REQ (0x15) {cmd, arg, reserved}, and the DSP
+ * answers with the same opcode. A notification is USBC_NOTIFY_IND (0x16) with the SVID in opcode bits 31:16 and a 32-byte body: port,
+ * orientation, mux, reserved, vid (le16), svid (le16), 8 bytes of extended data (DP: pin_assignment bits 5:0, hpd_state bit 6,
+ * hpd_irq bit 7), reserved. Older firmware sends USBC_SC8180X_NOTIFY_IND (0x13) with one packed word instead.
+ *
+ * Everything runs in the DSP thread's callbacks (AxrpuckAdsp.cpp): the state is recorded and any answer is queued with
+ * axrpuck_adsp_send, so nothing here waits. axrpuck_altmode_report prints what changed (console printf reaches the USB log). */
+#include <stddef.h>
+#include <stdint.h>
+#include "AxrpuckAdsp.h"
+
+extern int printf(const char *, ...);
+extern uint64_t mach_absolute_time(void);
+extern void absolutetime_to_nanoseconds(uint64_t, uint64_t *);
+
+#define OWNER_USBC_PAN 32780u
+#define TYPE_REQ_RESP 1u
+#define USBC_SC8180X_NOTIFY_IND 0x13u
+#define USBC_CMD_WRITE_REQ 0x15u
+#define USBC_NOTIFY_IND 0x16u
+#define ALTMODE_PAN_EN 0x10u
+#define ALTMODE_PAN_ACK 0x11u
+#define DP_SVID 0xff01u
+
+/* [0] channel ups, [1] messages in, [2] messages of other owners, [3] write acks, [4] notifications, [5] PAN_EN sent, [6] PAN_ACK
+ * sent, [7] sends refused, [8] last port, [9] orientation, [10] mux, [11] svid, [12] DP byte (pin | hpd << 6 | irq << 7),
+ * [13] the last 0x13 word, [14] the last other owner, [15] its opcode */
+volatile int32_t native_altmode_stats[16];
+/* the last notification's bytes in hex */
+char native_altmode_text[72];
+
+static AxrpuckAdspChannel *gChannel;
+static int gUp, gEnabled, gChanged;
+static uint64_t gEnableSentAt;
+static int32_t gReported[16];
+
+static uint32_t le32(const uint8_t *p) {return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;}
+static void put32(uint8_t *p, uint32_t v) {p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);}
+
+static void request(uint32_t cmd, uint32_t arg)
+{
+    uint8_t m[24] = {0};
+    put32(m + 0, OWNER_USBC_PAN);
+    put32(m + 4, TYPE_REQ_RESP);
+    put32(m + 8, USBC_CMD_WRITE_REQ);
+    put32(m + 12, cmd);
+    put32(m + 16, arg);
+    if (axrpuck_adsp_send(gChannel, m, sizeof m)) {native_altmode_stats[7]++; return;}
+    if (cmd == ALTMODE_PAN_EN) {native_altmode_stats[5]++; gEnableSentAt = mach_absolute_time();}
+    else native_altmode_stats[6]++;
+}
+
+static void hexdump(const uint8_t *data, uint32_t length)
+{
+    static const char digits[] = "0123456789abcdef";
+    unsigned at = 0;
+    for (uint32_t i = 0; i < length && at + 3 < sizeof native_altmode_text; ++i) {
+        native_altmode_text[at++] = digits[data[i] >> 4];
+        native_altmode_text[at++] = digits[data[i] & 15];
+    }
+    native_altmode_text[at] = 0;
+}
+
+static void state(void *context, int up)
+{
+    (void)context;
+    gUp = up;
+    gEnabled = 0;
+    if (up) {
+        native_altmode_stats[0]++;
+        request(ALTMODE_PAN_EN, 0);
+    }
+    gChanged = 1;
+}
+
+static void receive(void *context, const uint8_t *data, uint32_t length)
+{
+    (void)context;
+    native_altmode_stats[1]++;
+    if (length < 12) return;
+    const uint32_t owner = le32(data), opcode = le32(data + 8);
+    if (owner != OWNER_USBC_PAN) {
+        native_altmode_stats[2]++;
+        native_altmode_stats[14] = (int32_t)owner;
+        native_altmode_stats[15] = (int32_t)opcode;
+        return;
+    }
+    switch (opcode & 0xff) {
+    case USBC_CMD_WRITE_REQ:
+        native_altmode_stats[3]++;
+        gEnabled = 1;
+        break;
+    case USBC_NOTIFY_IND:
+        native_altmode_stats[4]++;
+        hexdump(data + 12, length - 12);
+        if (length >= 32) {
+            native_altmode_stats[8] = data[12];
+            native_altmode_stats[9] = data[13];
+            native_altmode_stats[10] = data[14];
+            native_altmode_stats[11] = (int32_t)(opcode >> 16);
+            native_altmode_stats[12] = (opcode >> 16) == DP_SVID ? data[20] : -1;
+            request(ALTMODE_PAN_ACK, data[12]);
+        }
+        break;
+    case USBC_SC8180X_NOTIFY_IND:
+        native_altmode_stats[4]++;
+        hexdump(data + 12, length - 12);
+        if (length >= 16) {
+            const uint32_t word = le32(data + 12);
+            native_altmode_stats[13] = (int32_t)word;
+            request(ALTMODE_PAN_ACK, word & 0xff);
+        }
+        break;
+    default:
+        native_altmode_stats[14] = (int32_t)owner;
+        native_altmode_stats[15] = (int32_t)opcode;
+        break;
+    }
+    gChanged = 1;
+}
+
+void axrpuck_altmode_start(void)
+{
+    static const AxrpuckAdspClient client = {state, receive};
+    native_altmode_stats[8] = native_altmode_stats[9] = native_altmode_stats[10] = native_altmode_stats[12] = -1;
+    gChannel = axrpuck_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, NULL);
+    printf("axrpuck altmode: channel %s\n", gChannel ? "registered" : "refused");
+}
+
+void axrpuck_altmode_report(void)
+{
+    /* The charger domain may come up after the channel: ask again every 5 s until the DSP answers the enable (Linux waits for the
+     * domain's service-registry "up" instead). */
+    if (gUp && !gEnabled && gEnableSentAt) {
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time() - gEnableSentAt, &ns);
+        if (ns > 5000000000ull && native_altmode_stats[5] < 24) request(ALTMODE_PAN_EN, 0);
+    }
+    if (!gChanged) return;
+    gChanged = 0;
+    int same = 1;
+    for (unsigned i = 0; i < 16; ++i) same &= gReported[i] == native_altmode_stats[i];
+    if (same) return;
+    volatile int32_t *s = native_altmode_stats;
+    printf("axrpuck altmode: up %d enabled %d in %d other %d (owner %d op %#x) acks %d notify %d en %d ack %d refused %d; port %d "
+           "orientation %d mux %d svid %#x dp %#x word %#x [%s]\n",
+           gUp, gEnabled, s[1], s[2], s[14], (unsigned)s[15], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], (unsigned)s[11],
+           (unsigned)s[12], (unsigned)s[13], native_altmode_text);
+    for (unsigned i = 0; i < 16; ++i) gReported[i] = native_altmode_stats[i];
+}

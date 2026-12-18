@@ -631,11 +631,14 @@ void displayReport(void *, wait_result_t) {
 // The Adreno830 board glue (AxrpuckGpuBoard.cpp, linked with build/adreno830/libAdreno830.a) replaces this default; it starts
 // the GPU driver on its own thread when niobe-gpu=1. Images without the GPU archive keep the no-op.
 extern "C" __attribute__((weak)) void axrpuck_gpu_start(void) {}
+// The audio DSP (AxrpuckAdsp.cpp, in the same archive): the USB-C port manager behind DisplayPort alternate mode. Only with adsp=1 or 2.
+extern "C" __attribute__((weak)) void axrpuck_adsp_start(void) {}
 
 void native_legacy_display_late_probe(void) {
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     axrpuck_gpu_start();
+    axrpuck_adsp_start();
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     // The IOSurface root service: iOS and iPadOS name it IOCoreSurfaceRoot; macOS leaves it unnamed, so its name is its class,

@@ -35,6 +35,10 @@ WORKSPACE = DEVICE.parents[1]
 DRIVER = Path(os.environ.get('AXRPUCK_ADRENO830', WORKSPACE / 'ports/UniXNU-niobe-common/drivers/Adreno830'))
 DEPS = Path(os.environ.get('AXRPUCK_GPU_DEPS', WORKSPACE / '.cache/community'))
 PINS = DEVICE / 'scripts/data/niobe-gpu-firmware.json'
+C_RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
+BSD_RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o.json'
+# The audio DSP bring-up (package/AxrpuckAdsp.cpp) and its C protocol cores (from UniXNU-sheng).
+ADSP_C_SOURCES = ('QcomGlink', 'QcomSmem', 'QcomSmp2p', 'QcomMdt', 'QcomQrtr', 'AxrpuckQrtr', 'AxrpuckAltmode')
 RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 OUT = ROOT / 'build/axrpuck-gpu'
 ARCHIVE = ROOT / 'build/adreno830/libAdreno830.a'
@@ -134,6 +138,34 @@ def compile_board(record, source, obj):
         fail(f'{source}:\n{output[-4000:]}')
 
 
+def compile_c(source, obj, recipe=C_RECORD):
+    """A C board core with the flags of one kernel C file (osfmk startup.c; bsd kern_exec.c for the VFS reader), as sheng builds
+    its ADSP cores."""
+    record = json.loads(recipe.read_text().strip().rstrip(','))
+    arguments, command, i = record['arguments'], [], 0
+    while i < len(arguments):
+        value = arguments[i]
+        if value == record['file']:
+            command.append(str(source))
+        elif value == '-o':
+            command += ['-o', str(obj)]
+            i += 1
+        elif value in ('-MF', '-MJ', '-MT', '-MQ'):
+            i += 1
+        elif value == '-Xclang' and i + 1 < len(arguments) and arguments[i + 1].startswith('-W'):
+            i += 1
+        elif not value.startswith('-W') and value not in ('-MD', '-MP', '-MMD'):
+            command.append(value)
+        i += 1
+    command += ['-Wall', '-Wextra', '-Werror', '-mgeneral-regs-only', '-I', str(DEVICE / 'package'),
+                '-I', str(ROOT / '.cache/xnu-work/osfmk')]
+    obj.unlink(missing_ok=True)
+    result = subprocess.run(command, cwd=record['directory'], capture_output=True, text=True)
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode or 'warning:' in output:
+        fail(f'{source}:\n{output[-4000:]}')
+
+
 def symbols(path):
     output = subprocess.run(['xcrun', 'nm', '-m', str(path)], check=True, capture_output=True, text=True).stdout
     defined = {}
@@ -185,6 +217,16 @@ def main():
     ccdrm = OUT / 'AxrpuckCcdrm.o'
     compile_board(record, DEVICE / 'package/AxrpuckCcdrm.cpp', ccdrm)
     objects += [pst, dispfw, msg, dashboard, scodec, ccdrm]
+    # The audio DSP (USB-C port manager, DisplayPort alternate mode): package/AxrpuckAdsp.cpp and its C cores.
+    adsp = OUT / 'AxrpuckAdsp.o'
+    compile_board(record, DEVICE / 'package/AxrpuckAdsp.cpp', adsp)
+    objects.append(adsp)
+    for stem in ADSP_C_SOURCES:
+        compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
+        objects.append(OUT / (stem + '.o'))
+    # The images are files of the GPU add-on (add-adsp-firmware.py), read through the VFS: too large for the kernel's segments.
+    compile_c(DEVICE / 'package/AxrpuckAdspFirmware.c', OUT / 'AxrpuckAdspFirmware.o', BSD_RECORD)
+    objects.append(OUT / 'AxrpuckAdspFirmware.o')
     if not args.no_firmware:
         directory = Path(os.environ.get('AXRPUCK_GPU_FIRMWARE', WORKSPACE / pins['firmware']['directory']))
         assembly, embedded = firmware_assembly(pins, directory)
@@ -211,6 +253,8 @@ def main():
                  '_boot_progress_display_status'):
         if defined.get(name) != 'strong':
             problems.append(f'{name} is {defined.get(name, "undefined")}, expected the board\'s strong console sink')
+    if defined.get('_axrpuck_adsp_start') != 'strong':
+        problems.append('_axrpuck_adsp_start must be a strong definition')
     for entry in pins['firmware']['files'].values():
         for name in ('_' + entry['symbol'], '_' + entry['symbol'] + '_size'):
             wanted = 'weak' if args.no_firmware else 'strong'
