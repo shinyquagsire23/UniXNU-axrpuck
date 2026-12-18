@@ -22,7 +22,8 @@
 // that slot to the CPU entry. Here a started stream's status becomes {0, active 1, next 0}; while any stream runs, a 2 ms poll of
 // the write table takes each newly committed slot as displayed: active = slot, next = the other of the two buffers (Display-N301
 // gives graphics-stereo 2), frame + 1, for every started stream. Stop zeroes the stream's status. No hardware is touched.
-// Boot argument niobe-dashboard=0 leaves the service out.
+// The last committed slot and the commit count of each stream are kept for the display mirror (axrpuck_dashboard_committed, read
+// through SCodecHost's AxrpuckStreams property). Boot argument niobe-dashboard=0 leaves the service out.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -35,6 +36,7 @@
 
 extern "C" void axrpuck_dashboard_start(void);
 extern "C" void axrpuck_dashboard_stream(uint32_t stream, bool started);   // AxrpuckScodec.cpp, on Start and Stop
+extern "C" bool axrpuck_dashboard_committed(uint32_t stream, uint32_t *slot, uint32_t *commits);
 
 namespace {
 constexpr uint32_t kTableBytes = 16384;   // a 16 KiB page each: 1024 read entries, 2048 write entries
@@ -52,6 +54,8 @@ uint32_t gRunning;                            // how many
 uint64_t gLastWrite[kStreams + 1];            // the write table as last seen (entries 0..kStreams)
 uint16_t gFrame;
 uint32_t gCommits;
+uint8_t gSlot[kStreams + 1];                  // per write entry: the slot it last committed
+uint32_t gEntryCommits[kStreams + 1];         // and how many commits it made
 
 uint64_t *readEntry(uint32_t index) {return (uint64_t *)gRead->getBytesNoCopy() + 2 * index;}
 uint64_t *writeEntry(uint32_t index) {return (uint64_t *)gWrite->getBytesNoCopy() + index;}
@@ -81,6 +85,8 @@ void poll(thread_call_param_t, thread_call_param_t)
         if (value == gLastWrite[i]) continue;
         gLastWrite[i] = value;
         const uint16_t slot = (uint16_t)(value >> 32) & 1;
+        gSlot[i] = (uint8_t)slot;
+        gEntryCommits[i]++;
         gFrame++;
         if (gCommits++ < 3) printf("axrpuck dashboard: entry %u committed slot %u, frame %u\n", i, slot, gFrame);
         for (uint32_t s = 0; s < kStreams; s++)
@@ -229,6 +235,17 @@ extern "C" void axrpuck_dashboard_stream(uint32_t stream, bool started)
     }
     IOLockUnlock(gCodecLock);
     printf("axrpuck dashboard: stream %u %s (%u running)\n", stream, started ? "started" : "stopped", gRunning);
+}
+
+// Stream `stream`'s CPU entry (1 + stream): the slot it last committed and its commit count; false before the service exists.
+extern "C" bool axrpuck_dashboard_committed(uint32_t stream, uint32_t *slot, uint32_t *commits)
+{
+    if (!gCodecLock || stream >= kStreams) return false;
+    IOLockLock(gCodecLock);
+    *slot = gSlot[1 + stream];
+    *commits = gEntryCommits[1 + stream];
+    IOLockUnlock(gCodecLock);
+    return true;
 }
 
 // From axrpuck_pst_start (bsd_init, after IOKit and the root file system are up), with the compositor's other stand-ins.

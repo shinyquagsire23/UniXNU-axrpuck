@@ -15,6 +15,10 @@
 //   8, 0xb, 0xc      not on the compositor's path; answered 0
 // Both services hand out entry 1 + stream id in both tables (AxrpuckDashboard.cpp, whose codec model Start and Stop drive). Nothing
 // here touches hardware. Boot argument niobe-scodec=0 leaves both out.
+//
+// The display mirror's tap: the send side keeps each stream's IOSurface list (the last SetProperty with 1..32 ids), and SCodecHost
+// answers the property AxrpuckStreams, built when it is read: one dictionary per stream with surfaces {stream, surfaces (ids in slot
+// order), slot (the one last committed, from the dashboard), commits}. AdrenoMetal's DisplayMirror.h reads it.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
@@ -23,11 +27,19 @@
 
 extern "C" void axrpuck_scodec_start(void);
 extern "C" void axrpuck_dashboard_stream(uint32_t stream, bool started);   // AxrpuckDashboard.cpp
+extern "C" bool axrpuck_dashboard_committed(uint32_t stream, uint32_t *slot, uint32_t *commits);
 
 namespace {
 enum : uint32_t {kInitSession = 0, kDeinitSession = 1, kUpdateSession = 2};
 constexpr uint32_t kInitOut = 0x16, kUpdateIn = 0xa9;   // InitSession sends 0x66 bytes; only byte 0 is read
 uint32_t gCalls[2][16];
+
+// The send side's surface lists, by stream id (one byte).
+constexpr uint32_t kStreams = 256, kMaxSurfaces = 32, kIdsAt = 8, kCountAt = 0xa0;
+IOLock *gSurfaceLock;
+uint32_t gSurfaces[kStreams][4];   // the mirror needs the first few slots only
+uint8_t gSurfaceCount[kStreams];
+uint32_t gSurfaceUpdates;
 
 struct __attribute__((packed)) InitReply {
     uint32_t dash0, dash1, status0, status1;
@@ -46,6 +58,8 @@ bool allZero(const uint8_t *bytes, uint32_t from, uint32_t to)
 class AxrpuckSCodecService : public IOService {
     OSDeclareDefaultStructors(AxrpuckSCodecService)
 public:
+    using IOService::copyProperty;
+    OSObject *copyProperty(const char *key) const APPLE_KEXT_OVERRIDE;
     virtual bool remote() const {return false;}
     IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties,
                            IOUserClient **handler) APPLE_KEXT_OVERRIDE;
@@ -108,6 +122,41 @@ IOReturn AxrpuckSCodecService::newUserClient(task_t owningTask, void *securityID
     return kIOReturnSuccess;
 }
 
+// AxrpuckStreams on SCodecHost (see the top); every other key as stored.
+OSObject *AxrpuckSCodecService::copyProperty(const char *key) const
+{
+    if (remote() || !key || strcmp(key, "AxrpuckStreams") || !gSurfaceLock) return IOService::copyProperty(key);
+    OSArray *streams = OSArray::withCapacity(16);
+    if (!streams) return nullptr;
+    for (uint32_t stream = 0; stream < kStreams; stream++) {
+        IOLockLock(gSurfaceLock);
+        const uint32_t count = gSurfaceCount[stream] < 4 ? gSurfaceCount[stream] : 4;
+        uint32_t ids[4];
+        memcpy(ids, gSurfaces[stream], sizeof ids);
+        IOLockUnlock(gSurfaceLock);
+        if (!count) continue;
+        uint32_t slot = 0, commits = 0;
+        axrpuck_dashboard_committed(stream, &slot, &commits);
+        OSDictionary *entry = OSDictionary::withCapacity(4);
+        OSArray *surfaces = OSArray::withCapacity(count);
+        if (entry && surfaces) {
+            for (uint32_t i = 0; i < count; i++) {
+                OSNumber *id = OSNumber::withNumber(ids[i], 32);
+                if (id) {surfaces->setObject(id); id->release();}
+            }
+            OSNumber *values[3] = {OSNumber::withNumber(stream, 32), OSNumber::withNumber(slot, 32), OSNumber::withNumber(commits, 32)};
+            const char *names[3] = {"stream", "slot", "commits"};
+            for (unsigned i = 0; i < 3; i++)
+                if (values[i]) {entry->setObject(names[i], values[i]); values[i]->release();}
+            entry->setObject("surfaces", surfaces);
+            streams->setObject(entry);
+        }
+        OSSafeReleaseNULL(surfaces);
+        OSSafeReleaseNULL(entry);
+    }
+    return streams;
+}
+
 IOReturn AxrpuckSCodecUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *arguments, IOExternalMethodDispatch *,
                                                  OSObject *, void *)
 {
@@ -135,6 +184,20 @@ IOReturn AxrpuckSCodecUserClient::externalMethod(uint32_t selector, IOExternalMe
         if (!remote_ && in && inSize >= kUpdateIn && allZero(in, 8, kUpdateIn)) {
             const uint32_t op = *(const uint32_t *)(in + 4);
             if (op <= 1) axrpuck_dashboard_stream(*(const uint32_t *)in, op == 1);
+        } else if (!remote_ && in && inSize >= kUpdateIn && gSurfaceLock) {
+            // A surface list: ids at +8, their count at +0xa0.
+            const uint32_t stream = *(const uint32_t *)in, op = *(const uint32_t *)(in + 4);
+            uint32_t count, ids[4] = {};
+            memcpy(&count, in + kCountAt, sizeof count);
+            if (stream < kStreams && count >= 1 && count <= kMaxSurfaces) {
+                memcpy(ids, in + kIdsAt, sizeof ids);
+                IOLockLock(gSurfaceLock);
+                memcpy(gSurfaces[stream], ids, sizeof ids);
+                gSurfaceCount[stream] = (uint8_t)count;
+                IOLockUnlock(gSurfaceLock);
+                if (gSurfaceUpdates++ < 20)
+                    printf("axrpuck scodec host: stream %u op %u surfaces %u: %#x %#x %#x\n", stream, op, count, ids[0], ids[1], ids[2]);
+            }
         }
         return kIOReturnSuccess;
     case kDeinitSession:
@@ -156,6 +219,7 @@ extern "C" void axrpuck_scodec_start(void)
     uint32_t enabled = 1;
     PE_parse_boot_argn("niobe-scodec", &enabled, sizeof enabled);
     if (!enabled) return;
+    gSurfaceLock = IOLockAlloc();
     AxrpuckSCodecService *services[] = {new SCodecHost, new SCodecRemote};
     const char *names[] = {"scodec-host", "scodec-remote"};
     for (unsigned i = 0; i < 2; i++) {
