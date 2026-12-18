@@ -6,14 +6,13 @@ index 1fcb048..27b5098 100644
      * (annibale, hackios-xnu-userland 94e4c97), so A8XX always gets the CCHE
      * invalidate a flush asks for.
      */
-+   /* A831 (gen8_4_0, XREAL Android XR Puck): a CCHE invalidate right behind
-+    * a UCHE CACHE_INVALIDATE event in the same flush hangs the CP. The WFI
-+    * before CP_CCHE_INVALIDATE does not wait for the event's invalidate, UCHE
-+    * stays busy, and BR raises ILLEGALINSTRUCTION at the next CP_WAIT_FOR_ME
-+    * (rbbm cc0405; deterministic in wakeboardd's first command buffers).
-+    * The flush therefore keeps upstream's rule (no CCHE invalidate when it
-+    * already invalidates UCHE) unless TU_A8XX_CCHE_WITH_UCHE=1 restores the
-+    * A830 one above.
++   /* A831 (gen8_4_0, XREAL Android XR Puck): upstream's rule (no CCHE
++    * invalidate when the flush already invalidates UCHE) unless
++    * TU_A8XX_CCHE_WITH_UCHE=1 restores the A830 one above. This was a
++    * suspect for the CP hang of wakeboardd's first command buffers (BR
++    * ILLEGALINSTRUCTION at CP_WAIT_FOR_ME with UCHE busy), but the hang
++    * persists without the extra CCHE invalidate (lab log 50); the rule
++    * stays only because it is upstream's.
 +    */
 +   static const bool a8xx_cche_with_ucche = [] {
 +      const char *value = getenv("TU_A8XX_CCHE_WITH_UCHE");
