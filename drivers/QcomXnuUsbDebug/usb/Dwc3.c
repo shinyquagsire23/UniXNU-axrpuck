@@ -558,13 +558,58 @@ int dwc3_init(void *context, size_t context_bytes,
 {
     return dwc3_init_ex(context, context_bytes, platform, identity, dma_cpu, dma_device, dma_bytes, 0);
 }
+/* The controller programming dwc3_init_ex and dwc3_reinit share: halt, core soft reset, the event buffer, device mode
+ * at high speed, the device events and every endpoint's configuration. */
+static int program(struct dwc3 *d, unsigned interrupts)
+{
+    unsigned ep;
+    uint32_t params;
+    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
+    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_CSFTRST);
+    if (wait_mask(d, DWC3_DCTL, DWC3_DCTL_CSFTRST, 0)) return -3;
+    wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
+    /* A previous USB owner may have left other interrupters and unacknowledged
+     * event counts. Halt precedes replacing any event-DMA mapping. */
+    for (ep = 0; ep < interrupts; ep++) {
+        wr(d, DWC3_GEVNTSIZ(ep), 1u << 31);
+        params = rd(d, DWC3_GEVNTCOUNT(ep)) & DWC3_GEVNTCOUNT_MASK;
+        wr(d, DWC3_GEVNTCOUNT(ep), params);
+        wr(d, DWC3_GEVNTADRLO(ep), 0); wr(d, DWC3_GEVNTADRHI(ep), 0);
+    }
+    zero(d->dma_cpu, DWC3_DMA_BYTES);
+    sync(d, d->dma_cpu, DWC3_DMA_BYTES, DWC3_TO_DEVICE);
+    wr(d, DWC3_GCTL, (rd(d, DWC3_GCTL) & ~(DWC3_GCTL_PRTCAPDIR(3) |
+         DWC3_GCTL_GBLHIBERNATIONEN)) | DWC3_GCTL_PRTCAPDIR(DWC3_GCTL_PRTCAP_DEVICE));
+    wr(d, DWC3_DCFG, (rd(d, DWC3_DCFG) & ~(DWC3_DCFG_SPEED_MASK | DWC3_DCFG_DEVADDR_MASK |
+         DWC3_DCFG_LPM_CAP)) | DWC3_DCFG_HIGHSPEED);
+    wr(d, DWC3_GEVNTADRLO(0), (uint32_t)d->dma_device);
+    wr(d, DWC3_GEVNTADRHI(0), (uint32_t)(d->dma_device >> 32));
+    /* Mask the event IRQ; status still accumulates for polling. */
+    wr(d, DWC3_GEVNTSIZ(0), EVENT_BYTES | (1u << 31));
+    wr(d, DWC3_GEVNTCOUNT(0), 0);
+    wr(d, DWC3_DEVTEN, DWC3_DEVTEN_DISCONNEVTEN | DWC3_DEVTEN_USBRSTEN |
+         DWC3_DEVTEN_CONNECTDONEEN | DWC3_DEVTEN_EVNTOVERFLOWEN | DWC3_DEVTEN_ERRTICERREN);
+    if (ep_command(d, 0, DWC3_DEPCMD_DEPSTARTCFG, 0, 0, 0)) goto fail;
+    for (ep = 0; ep < d->ep_limit; ep++) {
+        if (ep == 2) continue;
+        unsigned type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
+                        ep == EP_NOTIFY ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
+        unsigned mps = ep < 2 ? 64 : ep == EP_NOTIFY ? 16 : 512;
+        if (configure_ep(d, ep, type, mps, 0)) goto fail;
+    }
+    wr(d, DWC3_DALEPENA, 3);
+    return 0;
+fail:
+    wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0); return -4;
+}
 int dwc3_init_ex(void *context, size_t context_bytes,
                  const struct dwc3_platform *platform,
                  const struct dwc3_identity *identity,
                  void *dma_cpu, uint64_t dma_device, size_t dma_bytes, unsigned features)
 {
     struct dwc3 *d = context;
-    unsigned ep, interrupts, total_eps, in_eps;
+    unsigned interrupts, total_eps, in_eps;
     uint32_t id, params, fifo = 0;
     size_t manufacturer_chars, product_chars, serial_chars;
     if (!context || ((uintptr_t)context & 7u) || context_bytes < sizeof(*d) ||
@@ -620,45 +665,8 @@ int dwc3_init_ex(void *context, size_t context_bytes,
     }
     interrupts = (rd(d, DWC3_GHWPARAMS1) >> 15) & 63u;
     if (!interrupts || interrupts > 32) return -2;
-    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
-    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
-    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_CSFTRST);
-    if (wait_mask(d, DWC3_DCTL, DWC3_DCTL_CSFTRST, 0)) return -3;
-    wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
-    /* A previous USB owner may have left other interrupters and unacknowledged
-     * event counts. Halt precedes replacing any event-DMA mapping. */
-    for (ep = 0; ep < interrupts; ep++) {
-        wr(d, DWC3_GEVNTSIZ(ep), 1u << 31);
-        params = rd(d, DWC3_GEVNTCOUNT(ep)) & DWC3_GEVNTCOUNT_MASK;
-        wr(d, DWC3_GEVNTCOUNT(ep), params);
-        wr(d, DWC3_GEVNTADRLO(ep), 0); wr(d, DWC3_GEVNTADRHI(ep), 0);
-    }
-    zero(dma_cpu, DWC3_DMA_BYTES);
-    sync(d, dma_cpu, DWC3_DMA_BYTES, DWC3_TO_DEVICE);
-    wr(d, DWC3_GCTL, (rd(d, DWC3_GCTL) & ~(DWC3_GCTL_PRTCAPDIR(3) |
-         DWC3_GCTL_GBLHIBERNATIONEN)) | DWC3_GCTL_PRTCAPDIR(DWC3_GCTL_PRTCAP_DEVICE));
-    wr(d, DWC3_DCFG, (rd(d, DWC3_DCFG) & ~(DWC3_DCFG_SPEED_MASK | DWC3_DCFG_DEVADDR_MASK |
-         DWC3_DCFG_LPM_CAP)) | DWC3_DCFG_HIGHSPEED);
-    wr(d, DWC3_GEVNTADRLO(0), (uint32_t)dma_device);
-    wr(d, DWC3_GEVNTADRHI(0), (uint32_t)(dma_device >> 32));
-    /* Mask the event IRQ; status still accumulates for polling. */
-    wr(d, DWC3_GEVNTSIZ(0), EVENT_BYTES | (1u << 31));
-    wr(d, DWC3_GEVNTCOUNT(0), 0);
-    wr(d, DWC3_DEVTEN, DWC3_DEVTEN_DISCONNEVTEN | DWC3_DEVTEN_USBRSTEN |
-         DWC3_DEVTEN_CONNECTDONEEN | DWC3_DEVTEN_EVNTOVERFLOWEN | DWC3_DEVTEN_ERRTICERREN);
-    if (ep_command(d, 0, DWC3_DEPCMD_DEPSTARTCFG, 0, 0, 0)) goto fail;
-    for (ep = 0; ep < d->ep_limit; ep++) {
-        if (ep == 2) continue;
-        unsigned type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
-                        ep == EP_NOTIFY ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-        unsigned mps = ep < 2 ? 64 : ep == EP_NOTIFY ? 16 : 512;
-        if (configure_ep(d, ep, type, mps, 0)) goto fail;
-    }
-    wr(d, DWC3_DALEPENA, 3);
-    d->initialized = 1;
-    return 0;
-fail:
-    wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0); return -4;
+    d->initialized = program(d, interrupts) == 0;
+    return d->initialized ? 0 : -4;
 }
 int dwc3_start(struct dwc3 *d)
 {
@@ -746,6 +754,26 @@ int dwc3_soft_disconnect(struct dwc3 *d)
     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
     if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT) && !ret) ret = -3;
     d->running = 0;
+    return ret;
+}
+/* Link recovery after the PHY was reset under the controller: the core soft reset and the whole of dwc3_init_ex's
+ * programming again, with the software state of a fresh device. The caller restarts it with dwc3_start. */
+int dwc3_reinit(struct dwc3 *d)
+{
+    unsigned ep, interrupts;
+    int ret;
+    if (!d || !d->initialized) return -1;
+    interrupts = (rd(d, DWC3_GHWPARAMS1) >> 15) & 63u;
+    if (!interrupts || interrupts > 32) return -2;
+    d->configured = d->dtr = d->zlp_pending = 0;
+    rx_reset(d);
+    if (d->vendor) vendor_reset(d);
+    for (ep = 0; ep < EP_COUNT; ep++) d->active[ep] = 0;
+    d->control_state = CTRL_SETUP;
+    d->event_offset = 0;
+    d->running = 0;
+    ret = program(d, interrupts);
+    d->failed = ret;
     return ret;
 }
 int dwc3_configured(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured; }

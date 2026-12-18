@@ -21,11 +21,16 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <libkern/libkern.h>
+#include <pexpert/pexpert.h>
+#include <kern/debug.h>
 #include "AxrpuckAdsp.h"
 
 namespace {
 constexpr uint64_t kSpmiCore = 0xc400000, kSpmiCoreBytes = 0x3000, kSpmiCnfg = 0xc42d000, kSpmiCnfgBytes = 0x4000;
 constexpr uint64_t kSpmiObs = 0xc440000, kSpmiChn = 0xc500000, kPhy = 0x88e9000;
+// GCC_QUSB2PHY_SEC_BCR (vendor gcc-niobe.c gcc_niobe_resets[], index 28 = the DT's resets <&gcc 0x1c> of hsphy@88e9000):
+// GCC 0x100000 + 0x12004, bit 0 BLK_ARES.
+constexpr uint64_t kPhyBcrPage = 0x112000, kPhyBcr = 0x004;
 constexpr uint32_t kEe = 0, kPpid = 0x8fd;
 constexpr uint32_t kObsEeStride = 0x8000, kObsApidStride = 0x20, kChnApidStride = 0x1000, kApidMap = 0x2000;
 constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kWdata0 = 0x10, kRdata0 = 0x18;
@@ -34,8 +39,10 @@ constexpr uint32_t kOpWrite = 0, kOpRead = 1;
 constexpr uint8_t kRptrStatus = 0x08, kRptrOk = 0x80, kInfraStatus = 0x09, kDropout = 0x0a, kModeCtl = 0x40, kHizCtl = 0x41,
                   kEnCtl1 = 0x46, kRptrEn = 0x80, kTuneCrossover = 0x50, kOverride50 = 0x03, kForceEn5 = 0xe8,
                   kForceVal5 = 0xed, kClk19p2 = 0x40, kType = 0x04, kSubtype = 0x05;
-// eUSB2 PHY registers (phy-msm-snps-eusb2.c), read only.
-constexpr uint32_t kPhyUtmiCtrl0 = 0x3c, kPhyUtmiCtrl5 = 0x50, kPhyCommon0 = 0x54, kPhyCtrl2 = 0x64, kPhyCfg0 = 0x94;
+// eUSB2 PHY registers (phy-msm-snps-eusb2.c).
+constexpr uint32_t kPhyUtmiCtrl0 = 0x3c, kPhyUtmiCtrl5 = 0x50, kPhyCommon0 = 0x54, kPhyCfgCtrl1 = 0x58, kPhyCfgCtrl2 = 0x5c,
+                   kPhyCfgCtrl3 = 0x60, kPhyCtrl2 = 0x64, kPhyCfgCtrl4 = 0x68, kPhyCfgCtrl5 = 0x6c, kPhyCfgCtrl6 = 0x70,
+                   kPhyCfg0 = 0x94, kPhyCmnCtrl0 = 0x98, kPhyFselSel = 0xb8, kPhyApbCmd = 0x130;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
@@ -55,7 +62,7 @@ void spin(uint32_t us) {
 }
 
 struct {
-    Window phy;
+    Window phy, gcc;
     volatile uint8_t *obs, *chn;  // this APID's observer (read) and read/write channels
     uint32_t version, apids, owner;
     int apid;
@@ -64,6 +71,10 @@ struct {
     char why[48];
 } gR;
 volatile uint32_t gBusy;
+constexpr unsigned kNotes = 8, kNoteBytes = 520;
+char *gNotes;                         // kNotes x kNoteBytes, from prepare
+uint32_t gNoteHead, gNoteTail, gNoteAttempts, gNoteBack;  // head/attempts/back: written by the hook, read atomically
+uint32_t gLostPanic;
 
 bool lock() {uint32_t expected = 0; return __atomic_compare_exchange_n(&gBusy, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);}
 void unlock() {__atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);}
@@ -130,11 +141,53 @@ int reinit(bool toggle) {
     }
     return 60;
 }
+// Linux's msm_eusb2_phy_init after the repeater init (device mode, no parameter override: hsphy@88e9000 has none): the GCC
+// block reset, then the init writes. The 38.4 MHz reference is the board's: COMMON0.FSEL
+// reads 4 at the baseline. The gadget holds the controller halted (soft disconnect) around this. MMIO of the APPS PHY only.
+void phyUpdate(uint32_t at, uint32_t mask, uint32_t value) {
+    wr(gR.phy.va + at, (rd(gR.phy.va + at) & ~mask) | value);
+}
+int phyInit() {
+    if (!gR.phy.va || !gR.gcc.va || !gR.verified) return 70;
+    // msm_eusb2_phy_reset: assert the block reset, 100-150 us, deassert (before the init writes, after the repeater init).
+    wr(gR.gcc.va + kPhyBcr, rd(gR.gcc.va + kPhyBcr) | 1u);
+    spin(120);
+    wr(gR.gcc.va + kPhyBcr, rd(gR.gcc.va + kPhyBcr) & ~1u);
+    spin(10);
+    phyUpdate(kPhyCfg0, 1u << 1, 1u << 1);                       // CMN_CTRL_OVERRIDE_EN
+    phyUpdate(kPhyUtmiCtrl5, 1u << 1, 1u << 1);                  // POR
+    spin(10);
+    phyUpdate(kPhyCommon0, (1u << 0) | (1u << 3), (1u << 0) | (1u << 3));  // PHY_ENABLE | RETENABLEN
+    phyUpdate(kPhyApbCmd, 1u << 2, 1u << 2);                     // APB_LOGIC_RESET
+    phyUpdate(kPhyCmnCtrl0, 1u << 6, 0);                         // TESTBURNIN off
+    phyUpdate(kPhyFselSel, 1u << 0, 1u << 0);                    // FSEL_SEL
+    phyUpdate(kPhyCommon0, 0x7u << 4, 0x4u << 4);                // FSEL 38.4 MHz
+    phyUpdate(kPhyCfgCtrl2, 0xffu, 0xc8u);                       // PLL_FB_DIV_7_0
+    phyUpdate(kPhyCfgCtrl3, 0xfu, 0x0u);                         // PLL_FB_DIV_11_8
+    phyUpdate(kPhyCfgCtrl3, 0xfu << 4, 0);                       // PLL_REF_DIV
+    phyUpdate(kPhyCfgCtrl1, 0xfeu, 0x1u << 1);                   // PLL_CPBIAS_CNTRL
+    phyUpdate(kPhyCfgCtrl4, 0xfcu, 0x8u << 2);                   // PLL_INT_CNTRL
+    phyUpdate(kPhyCfgCtrl4, 0x3u, 0x1u);                         // PLL_GMP_CNTRL
+    phyUpdate(kPhyCfgCtrl5, 0x1fu, 0x10u);                       // PLL_PROP_CNTRL
+    phyUpdate(kPhyCfgCtrl6, 0x7u, 0x0u);                         // PLL_VCO_CNTRL
+    phyUpdate(kPhyCfgCtrl5, 0x3u << 6, 0x1u << 6);               // PLL_VREF_TUNE
+    phyUpdate(kPhyCtrl2, 1u << 4, 1u << 4);                      // VBUS_DET_EXT_SEL
+    phyUpdate(kPhyCtrl2, (1u << 3) | (1u << 2), (1u << 3) | (1u << 2));  // USB2_SUSPEND_N_SEL | USB2_SUSPEND_N
+    phyUpdate(kPhyUtmiCtrl0, 1u << 0, 1u << 0);                  // SLEEPM
+    phyUpdate(kPhyCommon0, 1u << 1, 1u << 1);                    // SIDDQ_SEL
+    phyUpdate(kPhyCommon0, 1u << 2, 0);                          // SIDDQ off
+    phyUpdate(kPhyUtmiCtrl5, 1u << 1, 0);                        // POR off
+    phyUpdate(kPhyCtrl2, 1u << 3, 0);                            // USB2_SUSPEND_N_SEL off
+    phyUpdate(kPhyCfg0, 1u << 1, 0);                             // CMN_CTRL_OVERRIDE_EN off
+    return 0;
+}
 }  // namespace
 
 // Thread context: maps the arbiter, finds and qualifies the repeater's APID, and records the baseline. Read-only.
 extern "C" void axrpuck_usb_repeater_prepare(void) {
     if (gR.prepared) return;
+    if (!PE_parse_boot_argn("usb-lost-panic", &gLostPanic, sizeof gLostPanic)) gLostPanic = 0;
+    gNotes = static_cast<char *>(IOMallocZero(kNotes * kNoteBytes));
     Window core = {}, cnfg = {}, obs = {}, chn = {};
     gR.apid = -1;
     if (!mapWindow(core, kSpmiCore, kSpmiCoreBytes) || !mapWindow(cnfg, kSpmiCnfg, kSpmiCnfgBytes)) {
@@ -163,6 +216,7 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
         } else snprintf(gR.why, sizeof gR.why, "channel map");
     }
     (void)mapWindow(gR.phy, kPhy, 0x1000);
+    (void)mapWindow(gR.gcc, kPhyBcrPage, 0x1000);
     // The core and cnfg windows were only for discovery; the channel windows stay mapped for the hook.
     if (core.map) core.map->release();
     if (cnfg.map) cnfg.map->release();
@@ -185,6 +239,35 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
            gR.owner, type, subtype, gR.verified ? "verified" : "refused: ", gR.verified ? "" : gR.why, text, phy);
 }
 
+// The gadget's link lines (QcomXnuUsbDebug.c), kept for the DSP thread to print: while the link is down the console's only
+// other sink is the RAM log (unixnu-ramlog), which a panic's escape to Linux preserves. Boot-arg usb-lost-panic=N panics after
+// N recovery attempts without the link coming back, so the boot ends in that escape (DRAM kept) rather than a later reset.
+
+extern "C" void qcom_usb_debug_board_link_note(const char *line, size_t length) {
+    if (!gNotes) return;
+    const uint32_t head = __atomic_load_n(&gNoteHead, __ATOMIC_RELAXED);
+    if (head - __atomic_load_n(&gNoteTail, __ATOMIC_ACQUIRE) >= kNotes) return;  // the printer is behind; keep the oldest
+    char *slot = gNotes + (head % kNotes) * kNoteBytes;
+    size_t n = length < kNoteBytes - 1 ? length : kNoteBytes - 1;
+    for (size_t i = 0; i < n; ++i) slot[i] = line[i];
+    slot[n] = 0;
+    if (n > 24 && line[14] == 'b') __atomic_fetch_add(&gNoteBack, 1u, __ATOMIC_RELAXED);  // "QCOM USB LINK back after ..."
+    else __atomic_fetch_add(&gNoteAttempts, 1u, __ATOMIC_RELAXED);
+    __atomic_store_n(&gNoteHead, head + 1, __ATOMIC_RELEASE);
+}
+
+// DSP thread: prints new link lines, and ends the boot if the link stays lost (usb-lost-panic).
+extern "C" void axrpuck_usb_link_service(void) {
+    if (!gNotes) return;
+    while (gNoteTail != __atomic_load_n(&gNoteHead, __ATOMIC_ACQUIRE)) {
+        printf("axrpuck usb link: %s", gNotes + (gNoteTail % kNotes) * kNoteBytes);
+        __atomic_store_n(&gNoteTail, gNoteTail + 1, __ATOMIC_RELEASE);
+    }
+    const uint32_t attempts = __atomic_load_n(&gNoteAttempts, __ATOMIC_RELAXED);
+    if (gLostPanic && !__atomic_load_n(&gNoteBack, __ATOMIC_RELAXED) && attempts >= gLostPanic)
+        panic("axrpuck: USB debug link lost, %u recovery attempts without the host (usb-lost-panic)", attempts);
+}
+
 // Thread context, read-only: the repeater and PHY state now (e.g. after the DSP has started).
 extern "C" void axrpuck_usb_repeater_report(const char *when) {
     if (!gR.obs) return;
@@ -196,7 +279,8 @@ extern "C" void axrpuck_usb_repeater_report(const char *when) {
     printf("axrpuck usb repeater %s: %s%s\n", when, text, phy);
 }
 
-// The gadget's link-recovery hook (QcomXnuUsbDebug.c). Stage 0 and 1 report only; 2 re-inits; 3 holds in reset first.
+// The gadget's link-recovery hook (QcomXnuUsbDebug.c). Stage 0 and 1 report only; 2 re-inits; 3 holds in reset first;
+// 4 and later also reset and bring up the eUSB2 PHY (the gadget then reprograms the controller at 5).
 extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text, size_t capacity) {
     if (!capacity) return -1;
     text[0] = 0;
@@ -209,7 +293,11 @@ extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text,
         if (!gR.verified) rc = -3;
         else {
             rc = reinit(stage >= 3);
-            if (at < capacity) at += size_t(snprintf(text + at, capacity - at, " %s rc %d -> ", stage >= 3 ? "toggle+init" : "init", rc));
+            const int phy = stage >= 4 ? phyInit() : 0;
+            if (at < capacity)
+                at += size_t(snprintf(text + at, capacity - at, " %s rc %d%s%d -> ", stage >= 3 ? "toggle+init" : "init", rc,
+                                      stage >= 4 ? " phy " : "", stage >= 4 ? phy : 0));
+            if (!rc) rc = phy;
             if (at < capacity) at += describe(text + at, capacity - at);
         }
     }

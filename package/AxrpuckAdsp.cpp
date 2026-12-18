@@ -428,6 +428,7 @@ void service(uint32_t bits) {
     if (bits & (kEvSmp2p | kEvGlink)) serviceSmp2p();
     if (bits & (kEvGlink | kEvSend)) {applyClients(); serviceGlink();}
     axrpuck_altmode_report();
+    axrpuck_usb_link_service();
 }
 // Runs events until done() holds or ms pass; returns done().
 template <typename F> bool waitUntil(uint32_t ms, F done) {

@@ -89,6 +89,7 @@ int dwc3_recover(struct dwc3 *dev);
 /* Link recovery: soft disconnect (dwc3_recover reconnects), the configured state without the CDC DTR, and the
  * SOF frame number. */
 int dwc3_soft_disconnect(struct dwc3 *dev);
+int dwc3_reinit(struct dwc3 *dev);
 int dwc3_configured(const struct dwc3 *dev);
 uint32_t dwc3_frame(struct dwc3 *dev);
 

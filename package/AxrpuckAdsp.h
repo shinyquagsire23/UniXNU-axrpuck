@@ -33,6 +33,8 @@ void axrpuck_altmode_report(void);
 /* AxrpuckUsbRepeater.cpp: the data port's eUSB2 repeater for the USB debug gadget's link recovery. Thread context. */
 void axrpuck_usb_repeater_prepare(void);
 void axrpuck_usb_repeater_report(const char *when);
+/* Prints the gadget's link-recovery lines and applies usb-lost-panic (DSP thread). */
+void axrpuck_usb_link_service(void);
 
 #ifdef __cplusplus
 }

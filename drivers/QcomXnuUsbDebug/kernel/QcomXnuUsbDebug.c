@@ -331,6 +331,9 @@ static void loss_notice_owned(void)
  * that survives is the frame buffer overlay. BootProgress reads these four. */
 volatile uint32_t qcom_usb_diag_phase, qcom_usb_diag_failed, qcom_usb_diag_recoveries, qcom_usb_diag_dropped;
 static uint32_t usb_recoveries;
+static uint32_t usb_poll_errors;
+static int usb_poll_last_error;
+static uint64_t usb_recover_at;
 static void usb_diag_update(void)
 {
     qcom_usb_diag_phase = (uint32_t)native.status.phase;
@@ -1033,8 +1036,20 @@ static int poll_owned_budget(unsigned int budget)
          * t=5 s, 35 s and 110 s in different boots while the system kept running). Bringing the
          * controller back here keeps the phase ACTIVE, so the worker never sees the failure.
          * The budget stops a genuinely dead controller from spinning forever. */
-        if (usb_recoveries < 64u && dwc3_recover(native.core) == 0) {
+        /* A detach and re-attach (the audio DSP's USB-C stack resets the port when it starts) can fail polls faster
+         * than any fixed budget: 64 recoveries used to last well under a second, then the worker exited and the
+         * device stayed on the bus with nothing to answer EP0 (the host logged SET_ADDRESS transaction errors until
+         * "persistent enumeration failures"). After the first 64, recover at most every 250 ms, without end. */
+        usb_poll_errors++;
+        usb_poll_last_error = ret;
+        if (usb_recoveries >= 64u && native.status.counter_frequency &&
+            counter() - usb_recover_at < native.status.counter_frequency / 4u) {
+            native.status.io_failed = 0;
+            return 1;
+        }
+        if (dwc3_recover(native.core) == 0) {
             usb_recoveries++;
+            usb_recover_at = counter();
             native.status.io_failed = 0;
             native.status.core_result = 0;
             native.status.error = 0;
@@ -1053,7 +1068,8 @@ static int poll_owned(void) { return poll_owned_budget(1); }
  * host loses the device. The PHY and eUSB2 repeater bring-up is the boot chain's, so nothing here redid it and the link
  * never came back. Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops,
  * for LINK_STALL_SECONDS is reconnected in escalating stages: 1 a soft reconnect, 2 that plus the board's repeater
- * re-init, 3 that plus a repeater enable toggle. The board hook (weak here; a board archive may define it) gets the stage
+ * re-init, 3 that plus a repeater enable toggle, 4 that plus the board's PHY block reset and bring-up, 5 (and every
+ * later attempt) that plus a controller core reset and full re-programming (dwc3_reinit). The board hook (weak here; a board archive may define it) gets the stage
  * and reports its registers; stage 0 asks for a read-only report. Each attempt leaves a line in the backlog, which
  * drains once the host is back. */
 #define LINK_STALL_SECONDS 2u
@@ -1064,6 +1080,12 @@ __attribute__((weak)) int qcom_usb_debug_board_link_recover(unsigned int stage, 
     (void)stage;
     if (capacity) text[0] = 0;
     return -1;
+}
+/* Each link line also goes to the board (weak no-op here), which can print it from thread context once the console's
+ * other sinks (a RAM log) are all that is left. Interrupts are masked: copy only. */
+__attribute__((weak)) void qcom_usb_debug_board_link_note(const char *line, size_t length)
+{
+    (void)line; (void)length;
 }
 static struct {
     uint64_t stall_since, last_attempt;
@@ -1079,7 +1101,7 @@ static char *append_signed(char *to, int value)
 static void link_recover_owned(unsigned int attempt)
 {
     char board[320], line[520], *p;
-    const unsigned int stage = attempt < 2u ? 1u : attempt < 4u ? 2u : 3u;
+    const unsigned int stage = attempt < 5u ? attempt : 5u;
     QUSB_U32 dsts = 0, dctl = 0, phycfg = 0, vbus = 0, vbus_after = 0;
     int off, rc, on;
     unsigned int i;
@@ -1096,7 +1118,13 @@ static void link_recover_owned(unsigned int attempt)
     /* Hold the pull-up off long enough for the host to see the disconnect. */
     for (i = 0; i < 5u; i++) delay_us(0, 10000u);
     native.status.io_failed = 0;
-    on = dwc3_recover(native.core);
+    /* Stage 5: the PHY was reset under the controller, so the core is reset and programmed again as at init. */
+    if (stage >= 5u) {
+        on = dwc3_reinit(native.core);
+        if (!on) on = dwc3_start(native.core);
+    } else {
+        on = dwc3_recover(native.core);
+    }
     p = append_text(line, "QCOM USB LINK lost attempt ");
     p = append_decimal(p, attempt);
     p = append_text(p, " stage ");
@@ -1108,11 +1136,15 @@ static void link_recover_owned(unsigned int attempt)
     p = append_text(p, "->0x"); p = append_hex(p, vbus_after);
     p = append_text(p, " off "); p = append_signed(p, off);
     p = append_text(p, " on "); p = append_signed(p, on);
+    p = append_text(p, " pollerr "); p = append_decimal(p, usb_poll_errors);
+    p = append_text(p, " last "); p = append_signed(p, usb_poll_last_error);
+    p = append_text(p, " recov "); p = append_decimal(p, usb_recoveries);
     p = append_text(p, " board "); p = append_signed(p, rc);
     *p++ = ' ';
     for (i = 0; board[i] && p < line + sizeof(line) - 2; i++) *p++ = board[i];
     *p++ = '\n';
     (void)backlog_write(line, (size_t)(p - line));
+    qcom_usb_debug_board_link_note(line, (size_t)(p - line));
 }
 static void link_watch_owned(void)
 {
@@ -1127,14 +1159,17 @@ static void link_watch_owned(void)
     link.frame = frame;
     if (ok) {
         if (link.attempts) {
-            char line[96], *p;
+            char line[160], *p;
             link.recoveries++;
             p = append_text(line, "QCOM USB LINK back after attempt ");
             p = append_decimal(p, link.attempts);
+            p = append_text(p, " pollerr "); p = append_decimal(p, usb_poll_errors);
+            p = append_text(p, " last "); p = append_signed(p, usb_poll_last_error);
             p = append_text(p, " recoveries ");
             p = append_decimal(p, link.recoveries);
             *p++ = '\n';
             (void)backlog_write(line, (size_t)(p - line));
+            qcom_usb_debug_board_link_note(line, (size_t)(p - line));
         }
         link.seen = 1;
         link.stall_since = 0;
