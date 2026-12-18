@@ -439,6 +439,28 @@ void native_legacy_client_observed(IOReturn status,IOUserClient *client) {
     if(client)strlcpy(native_legacy_client_class,client->getMetaClass()->getClassName(),sizeof(native_legacy_client_class));
     native_legacy_client_checkpoint();
 }
+// The USB debug channel's SCREENSHOT verb (QcomXnuUsbDebug, scripts/screenshot.py) reads the GOP framebuffer: the RAM scanout
+// NativeLegacyDisplay presents into, which nothing on this board sends to a display yet. Declarations as in the module's
+// include/QcomUsbScreenshot.h (this unit is built without the module's headers). Niobe.h keeps the module's static snapshot at
+// one page, so a full RGB888 frame of storage is allocated here, once, before the provider registers; both last until reset.
+extern "C" {
+enum qcom_usb_framebuffer_format {QCOM_USB_BGRA8888=1,QCOM_USB_RGBA8888=2};
+struct qcom_usb_framebuffer {const volatile uint8_t *pixels;size_t bytes;uint32_t width,height,stride;enum qcom_usb_framebuffer_format format;};
+int qcom_usb_debug_set_screenshot_buffer(uint8_t *buffer,size_t bytes);
+int qcom_usb_debug_register_framebuffer(const struct qcom_usb_framebuffer *framebuffer);
+}
+static void registerGopScreenshot(IOMemoryMap *mapping,uint32_t width,uint32_t height,uint32_t stride) {
+    static bool registered;
+    if(registered || !mapping->getVirtualAddress() || stride<width*4u)return;
+    const size_t bytes=(size_t)width*height*3u;
+    uint8_t *storage=static_cast<uint8_t *>(IOMallocData(bytes));
+    if(!storage)return;
+    if(!qcom_usb_debug_set_screenshot_buffer(storage,bytes)){IOFreeData(storage,bytes);return;}
+    const qcom_usb_framebuffer framebuffer={reinterpret_cast<const volatile uint8_t *>(mapping->getVirtualAddress()),
+                                            (size_t)mapping->getLength(),width,height,stride,QCOM_USB_BGRA8888};
+    registered=qcom_usb_debug_register_framebuffer(&framebuffer)!=0;
+    printf("axrpuck: GOP %ux%u stride %u %s the USB screenshot\n",width,height,stride,registered?"registered for":"refused by");
+}
 __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *object,IOMemoryMap *mapping,uint32_t width,uint32_t height) {
     if((uintptr_t)object!=native_legacy_object)panic("NativeLegacyDisplay: wrong mapping owner");
     native_legacy_gop_map=(uintptr_t)mapping;native_legacy_gop_virtual=mapping->getVirtualAddress();
@@ -457,6 +479,12 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
         }
     }
     native_legacy_gop_mapping_checkpoint();
+    {
+        PE_Video video={};
+        if(!PE_current_console(&video) && video.v_depth==32 && video.v_width==width && video.v_height==height &&
+           video.v_baseAddr==mapping->getPhysicalAddress())
+            registerGopScreenshot(mapping,width,height,(uint32_t)video.v_rowBytes);
+    }
     unsigned enabled=0;PE_parse_boot_argn("offline-legacy-unit-scale",&enabled,sizeof(enabled));
     if(!enabled)return true;
     native_legacy_unit_scale_calls=native_legacy_unit_scale_calls+1;native_legacy_unit_scale_status=1;
@@ -531,6 +559,7 @@ void native_legacy_display_late_probe(void);
 // name, busy count, and whether the service's own matching has finished.
 // [0] the latest busy set, [1..3] matching threads that are not idle, for the diagnostic page (BootLog.c).
 extern "C" {char native_iokit_busy_text[4][192];}
+extern "C" volatile uint32_t native_legacy_swapstat[16];
 namespace {
 // IOKit's matching threads, once, when the same busy set has stayed for two rounds: which thread holds a service's matching and where.
 // Needs sheng's boot_kthread_report_nth (its BootLog.c); the kernel link takes no undefined weak reference.
@@ -581,6 +610,22 @@ void busyReport(void *, wait_result_t) {
     }
     thread_terminate(current_thread());
 }
+
+// The display's progress every 20 s while it changes (console printf; IOLog does not reach the USB log): swaps validated, kicks,
+// swaps that took the copy path, flips, retires (native_legacy_swapstat, NativeLegacyDisplay.cpp), copies and their last status,
+// GPU-copy fallbacks and their last status. A screenshot of an all-black GOP means nothing on this line moved, or copies failed.
+void displayReport(void *, wait_result_t) {
+    char last[200] = "";
+    for (;;) {
+        IOSleep(20000);
+        volatile uint32_t *s = native_legacy_swapstat;
+        char line[200];
+        snprintf(line, sizeof line, "axrpuck display: validated %u kicks %u copy %u flips %u retires %u blank %u; transfers %u status %08x; gpu fallbacks %u status %d",
+                 s[0], s[1], s[7], s[9], s[11], s[8], native_legacy_transfer_calls, (unsigned)native_legacy_transfer_status,
+                 native_legacy_gpu_fallbacks, (int)native_legacy_gpu_last_status);
+        if (strcmp(line, last)) {printf("%s\n", line); strlcpy(last, line, sizeof last);}
+    }
+}
 }  // namespace
 
 // The Adreno830 board glue (AxrpuckGpuBoard.cpp, linked with build/adreno830/libAdreno830.a) replaces this default; it starts
@@ -589,6 +634,7 @@ extern "C" __attribute__((weak)) void axrpuck_gpu_start(void) {}
 
 void native_legacy_display_late_probe(void) {
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
+    {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     axrpuck_gpu_start();
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
