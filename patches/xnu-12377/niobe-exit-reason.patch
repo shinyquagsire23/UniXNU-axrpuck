@@ -1,0 +1,31 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2053,6 +2053,27 @@
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
+ 
++#if (DEVELOPMENT || DEBUG)
++	/* niobe: why a process ended, when not a plain exit(): the signal and the exit reason (namespace, code, flags, description),
++	 * which crash reports also carry but which reach the host log long before the data volume is synced. */
++	if (WIFSIGNALED(rv) || (p->p_exit_reason != OS_REASON_NULL && p->p_exit_reason->osr_namespace != OS_REASON_EXEC)) {
++		const char *desc = exit_reason_get_string_desc(p->p_exit_reason);
++		printf("niobe exit: %s[%d] signal %d status %d reason %u 0x%llx flags 0x%llx %s\n", p->p_name, proc_getpid(p),
++		    WIFSIGNALED(rv) ? WTERMSIG(rv) : 0, WIFEXITED(rv) ? WEXITSTATUS(rv) : -1,
++		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0, p->p_exit_reason ? p->p_exit_reason->osr_code : 0ULL,
++		    p->p_exit_reason ? (unsigned long long)p->p_exit_reason->osr_flags : 0ULL, desc ? desc : "-");
++#if defined(__arm64__)
++		/* A core-dumping signal (a trap, a fault, an abort): the user stacks of the task's threads, the exiting one named, in
++		 * the niobe-stacks format (tools: sym.py), for crashes that log nothing and whose report is not yet on disk. */
++		if (WIFSIGNALED(rv) && hassigprop(WTERMSIG(rv), SA_CORE) && task != TASK_NULL) {
++			extern void niobe_dump_task_threads(task_t task, const char *name, int pid);
++			printf("niobe exit: %s[%d] exiting thread t%llu\n", p->p_name, proc_getpid(p), thread_tid(self));
++			niobe_dump_task_threads(task, p->p_name, proc_getpid(p));
++		}
++#endif
++	}
++#endif
++
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}

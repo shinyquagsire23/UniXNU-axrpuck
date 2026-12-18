@@ -38,3 +38,5 @@ niobe-launchd-disable.patch
 zzwc-native-adreno-sandbox-grant-all.patch
 # niobe-top=N: the threads that used the most CPU between stacks samples.
 niobe-thread-top.patch
+# niobe exit: the signal and exit reason of every process that did not simply exit().
+niobe-exit-reason.patch
