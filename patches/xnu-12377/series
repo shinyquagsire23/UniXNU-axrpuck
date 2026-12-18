@@ -34,3 +34,5 @@ niobe-native4k-pack.patch
 niobe-rt-normal-nc.patch
 # niobe-launchd-disable=<label,...>: launchd job disable overrides written into Data before launchd (realitycamerad without an ISP).
 niobe-launchd-disable.patch
+# Adreno830's NativeSandboxGrantAll honoured on open (UniXNU-Pagani_SM8750's patch): visionOS apps' container profile names no class of this driver.
+zzwc-native-adreno-sandbox-grant-all.patch
