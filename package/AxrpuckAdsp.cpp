@@ -559,6 +559,7 @@ bool start() {
     }
     printf("axrpuck adsp: ready after %d ms\n", native_adsp_stats[8]);
     stage(StReady);
+    axrpuck_usb_repeater_report("at ready");
     return true;
 }
 
@@ -644,6 +645,8 @@ extern "C" int axrpuck_adsp_send(AxrpuckAdspChannel *c, const void *data, uint32
 extern "C" void axrpuck_adsp_start(void) {
     unsigned mode = 0;
     if (!PE_parse_boot_argn("adsp", &mode, sizeof mode) || !mode || native_adsp_stats[0] || gH) return;
+    // The data port's repeater baseline, before the DSP's USB-C stack can touch the port (gadget link recovery).
+    axrpuck_usb_repeater_prepare();
     gH = IOMallocType(Heavy);
     gClientLock = gH ? IOLockAlloc() : nullptr;
     if (gClientLock && mode >= 2) {

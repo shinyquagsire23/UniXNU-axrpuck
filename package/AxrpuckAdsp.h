@@ -30,6 +30,9 @@ void axrpuck_qrtr_start(void);
 void axrpuck_altmode_start(void);
 /* Prints the altmode state when it changed since the last call (DSP thread). */
 void axrpuck_altmode_report(void);
+/* AxrpuckUsbRepeater.cpp: the data port's eUSB2 repeater for the USB debug gadget's link recovery. Thread context. */
+void axrpuck_usb_repeater_prepare(void);
+void axrpuck_usb_repeater_report(const char *when);
 
 #ifdef __cplusplus
 }

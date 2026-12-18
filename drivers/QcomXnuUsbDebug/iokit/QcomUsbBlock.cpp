@@ -52,6 +52,7 @@ volatile uint32_t qcom_usb_block_state;          // see BridgeState
 volatile uint64_t qcom_usb_block_reads, qcom_usb_block_writes, qcom_usb_block_flushes;
 volatile uint64_t qcom_usb_block_read_bytes, qcom_usb_block_write_bytes;
 volatile uint64_t qcom_usb_block_retries, qcom_usb_block_timeouts, qcom_usb_block_stale, qcom_usb_block_failures;
+volatile uint64_t qcom_usb_block_down_waits;  // 100 ms waits for a dropped link (exchange)
 }
 
 namespace {
@@ -71,6 +72,7 @@ constexpr uint32_t kAttempts = 3;            // per request, same tag
 constexpr uint32_t kIoTimeoutMs = 5000;      // per attempt: host disk + 128 KiB at full speed fit easily
 constexpr uint32_t kProbeTimeoutMs = 1000;   // INFO while waiting for the host
 constexpr uint32_t kLostProbeTimeoutMs = 500;
+constexpr uint32_t kDownBudgetMs = 60000;    // per request: how long I/O waits for a dropped link to come back
 
 struct Pending {
   Pending *next;
@@ -269,6 +271,10 @@ int exchange(uint32_t op, uint32_t flags, uint64_t lba, uint32_t count, uint32_t
   const uint32_t tag = ++bridge.tag;
   const uint32_t requestBytes = uxbk_request_encode(requestBuffer(), op, tag, flags, lba, count);
   if (!requestBytes) return -1;
+  // A real I/O request rides out a link that is down (not configured) for up to kDownBudgetMs without spending its attempts:
+  // the port can drop for seconds when the audio DSP's USB-C stack takes it over, and the console's link watchdog
+  // (QcomXnuUsbDebug.c) brings it back. Probes keep their short budget.
+  uint32_t downMs = 0;
   for (uint32_t n = 0; n < attempts; n++) {
     uint32_t responseBytes = 0;
     if (n) __atomic_fetch_add(&qcom_usb_block_retries, 1, __ATOMIC_RELAXED);
@@ -276,7 +282,14 @@ int exchange(uint32_t op, uint32_t flags, uint64_t lba, uint32_t count, uint32_t
     if (outcome == kAnswered) return 0;
     if (outcome == kBroken) return -1;
     if (outcome == kTimedOut) __atomic_fetch_add(&qcom_usb_block_timeouts, 1, __ATOMIC_RELAXED);
-    if (outcome == kDown) IOSleep(timeoutMs < 100 ? timeoutMs : 100);  // not configured: give the host a moment
+    if (outcome == kDown) {
+      IOSleep(timeoutMs < 100 ? timeoutMs : 100);  // not configured: give the host a moment
+      if (timeoutMs >= kIoTimeoutMs && downMs < kDownBudgetMs) {
+        downMs += 100;
+        __atomic_fetch_add(&qcom_usb_block_down_waits, 1, __ATOMIC_RELAXED);
+        n--;  // the attempt never reached the host
+      }
+    }
   }
   return -1;
 }

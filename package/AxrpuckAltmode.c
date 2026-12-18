@@ -21,6 +21,7 @@
 extern int printf(const char *, ...);
 extern uint64_t mach_absolute_time(void);
 extern void absolutetime_to_nanoseconds(uint64_t, uint64_t *);
+extern int PE_parse_boot_argn(const char *, void *, int);
 
 #define OWNER_USBC_PAN 32780u
 #define TYPE_REQ_RESP 1u
@@ -41,6 +42,10 @@ char native_altmode_text[72];
 static AxrpuckAdspChannel *gChannel;
 static int gUp, gEnabled, gChanged;
 static uint64_t gEnableSentAt;
+/* Boot-arg altmode-delay=N: send the first ALTMODE_PAN_EN N seconds after the channel comes up (-1: never). Both adsp=2 boots lost
+ * the data port's USB link right after the DSP acknowledged PAN_EN; the delay separates the DSP's start from the enable. */
+static int32_t gDelaySeconds;
+static uint64_t gUpAt, gBeatAt;
 static int32_t gReported[16];
 
 static uint32_t le32(const uint8_t *p) {return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;}
@@ -77,7 +82,8 @@ static void state(void *context, int up)
     gEnabled = 0;
     if (up) {
         native_altmode_stats[0]++;
-        request(ALTMODE_PAN_EN, 0);
+        gUpAt = gBeatAt = mach_absolute_time();
+        if (!gDelaySeconds) request(ALTMODE_PAN_EN, 0);
     }
     gChanged = 1;
 }
@@ -132,6 +138,8 @@ void axrpuck_altmode_start(void)
 {
     static const AxrpuckAdspClient client = {state, receive};
     native_altmode_stats[8] = native_altmode_stats[9] = native_altmode_stats[10] = native_altmode_stats[12] = -1;
+    if (!PE_parse_boot_argn("altmode-delay", &gDelaySeconds, sizeof gDelaySeconds)) gDelaySeconds = 0;
+    if (gDelaySeconds) printf("axrpuck altmode: PAN_EN %s%d s after channel up\n", gDelaySeconds < 0 ? "never; " : "", gDelaySeconds);
     gChannel = axrpuck_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, NULL);
     printf("axrpuck altmode: channel %s\n", gChannel ? "registered" : "refused");
 }
@@ -140,6 +148,18 @@ void axrpuck_altmode_report(void)
 {
     /* The charger domain may come up after the channel: ask again every 5 s until the DSP answers the enable (Linux waits for the
      * domain's service-registry "up" instead). */
+    if (gUp && !gEnableSentAt && gDelaySeconds) {
+        uint64_t ns = 0, beat = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time() - gUpAt, &ns);
+        absolutetime_to_nanoseconds(mach_absolute_time() - gBeatAt, &beat);
+        if (gDelaySeconds > 0 && ns >= (uint64_t)gDelaySeconds * 1000000000ull) {
+            printf("axrpuck altmode: sending PAN_EN %llu ms after channel up\n", ns / 1000000ull);
+            request(ALTMODE_PAN_EN, 0);
+        } else if (beat >= 10000000000ull) {
+            gBeatAt = mach_absolute_time();
+            printf("axrpuck altmode: holding PAN_EN, DSP up %llu s\n", ns / 1000000000ull);
+        }
+    }
     if (gUp && !gEnabled && gEnableSentAt) {
         uint64_t ns = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - gEnableSentAt, &ns);

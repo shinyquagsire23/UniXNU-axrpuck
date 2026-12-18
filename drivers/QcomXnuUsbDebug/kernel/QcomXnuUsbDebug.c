@@ -1049,6 +1049,106 @@ static int poll_owned_budget(unsigned int budget)
     return 1;
 }
 static int poll_owned(void) { return poll_owned_budget(1); }
+/* Link watchdog. When the audio DSP's USB-C stack starts (UniXNU-axrpuck adsp=2) it takes the data port over and the
+ * host loses the device. The PHY and eUSB2 repeater bring-up is the boot chain's, so nothing here redid it and the link
+ * never came back. Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops,
+ * for LINK_STALL_SECONDS is reconnected in escalating stages: 1 a soft reconnect, 2 that plus the board's repeater
+ * re-init, 3 that plus a repeater enable toggle. The board hook (weak here; a board archive may define it) gets the stage
+ * and reports its registers; stage 0 asks for a read-only report. Each attempt leaves a line in the backlog, which
+ * drains once the host is back. */
+#define LINK_STALL_SECONDS 2u
+#define LINK_RETRY_SECONDS 4u
+#define LINK_ATTEMPTS 40u
+__attribute__((weak)) int qcom_usb_debug_board_link_recover(unsigned int stage, char *text, size_t capacity)
+{
+    (void)stage;
+    if (capacity) text[0] = 0;
+    return -1;
+}
+static struct {
+    uint64_t stall_since, last_attempt;
+    uint32_t frame;
+    unsigned int seen, attempts, recoveries;
+} link;
+static char *append_signed(char *to, int value)
+{
+    if (value < 0) *to++ = '-';
+    /* Unsigned arithmetic: the build allows no sanitizer overflow imports. */
+    return append_decimal(to, value < 0 ? (uint64_t)0 - (uint64_t)(int64_t)value : (uint64_t)value);
+}
+static void link_recover_owned(unsigned int attempt)
+{
+    char board[320], line[520], *p;
+    const unsigned int stage = attempt < 2u ? 1u : attempt < 4u ? 2u : 3u;
+    QUSB_U32 dsts = 0, dctl = 0, phycfg = 0, vbus = 0, vbus_after = 0;
+    int off, rc, on;
+    unsigned int i;
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &dctl);
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_GUSB2PHYCFG, &phycfg);
+    off = dwc3_soft_disconnect(native.core);
+    rc = qcom_usb_debug_board_link_recover(stage, board, sizeof(board));
+    /* The QSCRATCH software VBUS/session-valid bits the device mode depends on (acquire_vbus). */
+    if (physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus) &&
+        (vbus & USB_SW_VBUS_MASK) != USB_SW_VBUS_MASK)
+        (void)physical_write(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, vbus | USB_SW_VBUS_MASK);
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus_after);
+    /* Hold the pull-up off long enough for the host to see the disconnect. */
+    for (i = 0; i < 5u; i++) delay_us(0, 10000u);
+    native.status.io_failed = 0;
+    on = dwc3_recover(native.core);
+    p = append_text(line, "QCOM USB LINK lost attempt ");
+    p = append_decimal(p, attempt);
+    p = append_text(p, " stage ");
+    p = append_decimal(p, stage);
+    p = append_text(p, " dsts 0x"); p = append_hex(p, dsts);
+    p = append_text(p, " dctl 0x"); p = append_hex(p, dctl);
+    p = append_text(p, " phycfg 0x"); p = append_hex(p, phycfg);
+    p = append_text(p, " vbus 0x"); p = append_hex(p, vbus);
+    p = append_text(p, "->0x"); p = append_hex(p, vbus_after);
+    p = append_text(p, " off "); p = append_signed(p, off);
+    p = append_text(p, " on "); p = append_signed(p, on);
+    p = append_text(p, " board "); p = append_signed(p, rc);
+    *p++ = ' ';
+    for (i = 0; board[i] && p < line + sizeof(line) - 2; i++) *p++ = board[i];
+    *p++ = '\n';
+    (void)backlog_write(line, (size_t)(p - line));
+}
+static void link_watch_owned(void)
+{
+    const uint64_t frequency = native.status.counter_frequency;
+    uint64_t now;
+    uint32_t frame;
+    int ok;
+    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !frequency || !native.core) return;
+    now = counter();
+    frame = dwc3_frame(native.core);
+    ok = dwc3_configured(native.core) && frame != link.frame;
+    link.frame = frame;
+    if (ok) {
+        if (link.attempts) {
+            char line[96], *p;
+            link.recoveries++;
+            p = append_text(line, "QCOM USB LINK back after attempt ");
+            p = append_decimal(p, link.attempts);
+            p = append_text(p, " recoveries ");
+            p = append_decimal(p, link.recoveries);
+            *p++ = '\n';
+            (void)backlog_write(line, (size_t)(p - line));
+        }
+        link.seen = 1;
+        link.stall_since = 0;
+        link.attempts = 0;
+        return;
+    }
+    if (!link.seen) return;
+    if (!link.stall_since) { link.stall_since = now; return; }
+    if (now - link.stall_since < frequency * LINK_STALL_SECONDS) return;
+    if (link.attempts >= LINK_ATTEMPTS) return;
+    if (link.attempts && now - link.last_attempt < frequency * LINK_RETRY_SECONDS) return;
+    link_recover_owned(++link.attempts);
+    link.last_attempt = counter();
+}
 static uint64_t control_mix(uint64_t value)
 {
     value ^= value >> 30;
@@ -1485,6 +1585,7 @@ void qcom_usb_debug_poll(void)
     int observed = 0;
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
     (void)poll_owned();
+    link_watch_owned();
     if (__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) &&
         native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
         buffer_status_owned();

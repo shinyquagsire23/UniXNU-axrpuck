@@ -736,6 +736,21 @@ int dwc3_recover(struct dwc3 *d)
     d->failed = 0;
     return 0;
 }
+/* Link recovery: drops the device off the bus as a DISCONN event would (ends transfers, resets the control and
+ * configuration state), clears RUN_STOP and waits for the halt. dwc3_recover puts it back on the bus. */
+int dwc3_soft_disconnect(struct dwc3 *d)
+{
+    int ret;
+    if (!d || !d->initialized) return -1;
+    ret = device_event(d, DWC3_DEVT_DISCONN);
+    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT) && !ret) ret = -3;
+    d->running = 0;
+    return ret;
+}
+int dwc3_configured(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured; }
+/* DSTS.SOFFN (bits 17:3): the host's (micro)frame number, which only advances while a host drives the bus. */
+uint32_t dwc3_frame(struct dwc3 *d) { return d && d->initialized ? (rd(d, DWC3_DSTS) >> 3) & 0x3fffu : 0; }
 size_t dwc3_queue(struct dwc3 *d, const void *bytes, size_t count)
 {
     const uint8_t *p = bytes;

@@ -221,6 +221,10 @@ def main():
     adsp = OUT / 'AxrpuckAdsp.o'
     compile_board(record, DEVICE / 'package/AxrpuckAdsp.cpp', adsp)
     objects.append(adsp)
+    # The data port's eUSB2 repeater: the USB debug gadget's link-recovery hook (strong over the driver's weak default).
+    repeater = OUT / 'AxrpuckUsbRepeater.o'
+    compile_board(record, DEVICE / 'package/AxrpuckUsbRepeater.cpp', repeater)
+    objects.append(repeater)
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
@@ -240,6 +244,8 @@ def main():
 
     defined = symbols(ARCHIVE)
     problems = [] if defined.get('_axrpuck_gpu_start') == 'strong' else ['_axrpuck_gpu_start must be a strong definition']
+    if defined.get('_qcom_usb_debug_board_link_recover') != 'strong':
+        problems.append('_qcom_usb_debug_board_link_recover must be a strong definition')
     if defined.get('_axrpuck_pst_start') != 'strong':
         problems.append('_axrpuck_pst_start must be a strong definition')
     if defined.get('_axrpuck_dispfw_start') != 'strong':
