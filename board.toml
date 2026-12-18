@@ -139,8 +139,11 @@ device-perf-memory-class = 16
 screen-capture-width = 1920
 screen-capture-height = 1080
 
+# product-id: MobileGestalt's virtual RealityDevice14,1 entry (0x90532c43, flags 1), as vphone-cli uses it, in place of N301's
+# be30559b613d3e7000f180c64a832516f4e5e782. wakeboardd then makes its V201 HMD: no cameras, no Polaris camera graph (N301's Run
+# waits on realitycamerad and matted), and it presents through the board's IOMobileFramebuffer (lab log 52).
 [adt.product.bytes]
-product-id = "be30559b613d3e7000f180c64a832516f4e5e782"
+product-id = "67fecda6c216272cccefab6ac0ca56d2df04a7a1"
 
 [adt.defaults.u32]
 sleep-disabled = 1
