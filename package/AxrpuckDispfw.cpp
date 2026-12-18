@@ -14,7 +14,7 @@
 //     input structure; scalars out {timestamp, reply length}. The reply goes straight to the caller's buffer, usually the request's own.
 //   dispfwbics: IOServiceOpen type 0, method 0 with an 8-byte structure in and out (the PrimaryRight power assertion).
 // Every panel is answered as present and obedient: power follows the requests, properties are accepted, region uploads go nowhere,
-// every region is 256 KiB. Nothing here touches hardware. Boot argument niobe-dispfw=0 leaves the services out.
+// every region is 256 KiB but the tiled texture's (unbounded). Nothing here touches hardware. Boot argument niobe-dispfw=0 leaves the services out.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -38,6 +38,12 @@ enum : uint32_t {
 };
 constexpr uint32_t kQueueBytes = 16384;
 constexpr uint32_t kRegionBytes = 0x40000;   // every region's capacity (wakeboardd needs at least 0xa100 and its mesh sizes)
+// Region 0x25 takes a texture as tiles (wakeboardd: texture_to_tiled_buffer, then send_region_data, which os_crashes "Data for region %d
+// is too large" past the capacity): a whole linear texture of the panel's size, tens of MiB. Its capacity is only compared (wakeboardd
+// callocs capacity-sized buffers for regions 38 to 41 only) and the data comes in 4000-byte pieces that go nowhere, so it is unbounded.
+// send_region_data checks entry region - eye: 0x25 for the left eye, 0x24 for the right.
+constexpr uint32_t kTiledRegionBytes = 0xffffffff;
+constexpr bool tiledRegionEntry(unsigned i) { return i == 0x24 || i == 0x25; }
 uint8_t gLogged[256];                         // per packet type, how many were logged
 }
 
@@ -200,7 +206,7 @@ IOReturn AFKEndpointInterfaceUserClient::command(IOExternalMethodArguments *argu
         replyWrite = 12;
         break;
     case kRegionInfo:
-        for (unsigned i = 0; i < 0xc4 / 4; ++i) ((uint32_t *)reply)[i] = kRegionBytes;
+        for (unsigned i = 0; i < 0xc4 / 4; ++i) ((uint32_t *)reply)[i] = tiledRegionEntry(i) ? kTiledRegionBytes : kRegionBytes;
         replyWrite = replyLength = 0xc4;
         break;
     case kRegionUpdate:

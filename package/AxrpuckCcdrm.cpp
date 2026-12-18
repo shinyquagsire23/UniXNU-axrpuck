@@ -5,8 +5,12 @@
 // wakeboardd's compositor calls +[CCContext setProtectedProcess] (CoreComposite.framework, 24N124) at start-up. It makes the shared
 // -[CCDRMServiceConnection init]: IOServiceGetMatchingService(IOServiceNameMatching("CCDRMService")), then IOServiceOpen of type 0,
 // and os_crashes "Could not create CCDRMServiceConnection" if either fails. The open is all it needs. The real service guards
-// protected content (protected warp intermediates, rate-limited depth hit queries); a later call through the connection is logged
-// (the first 4 per selector) and refused with kIOReturnUnsupported, so the next user shows up. Nothing here touches hardware.
+// protected content (protected warp intermediates, rate-limited depth hit queries). Two selectors are answered, as their callers
+// in CoreComposite use them: 0 maps a surface (scalar in: IOSurface ID; scalar out: a map ID, kept by the caller, -[CCQueryDepthHitService
+// reallocateBuffersWithDeviceGroup:] and -[CCWarpIntermediateDataProtected mapTexture:], which os_crash "Failed to map surface" on an
+// error) and 1 unmaps one (scalar in: the map ID). This board has no protected memory, so a mapping guards nothing: each gets a new
+// nonzero ID and an unmap is accepted. Any other call is logged (the first 4 per selector) and refused with kIOReturnUnsupported, so
+// the next user shows up. Nothing here touches hardware.
 // Boot argument niobe-ccdrm=0 leaves it out.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -18,6 +22,7 @@ extern "C" void axrpuck_ccdrm_start(void);
 
 namespace {
 uint32_t gCalls[32];
+volatile SInt32 gNextMapID;
 }
 
 // Class names are Apple's (the kext's metaclasses; its personality's IOUserClientClass, CCDRMServiceUserClient, names no class because
@@ -69,6 +74,16 @@ IOReturn CCDRMUserClient::externalMethod(uint32_t selector, IOExternalMethodArgu
                                                 OSObject *, void *)
 {
     if (!arguments) return kIOReturnBadArgument;
+    if (selector == 0 && arguments->scalarInputCount == 1 && arguments->scalarOutputCount == 1) {
+        const uint32_t id = (uint32_t)OSIncrementAtomic(&gNextMapID) + 1;
+        arguments->scalarOutput[0] = id;
+        if (gCalls[0]++ < 4) printf("axrpuck ccdrm: surface %llu mapped as %u\n", arguments->scalarInput[0], id);
+        return kIOReturnSuccess;
+    }
+    if (selector == 1 && arguments->scalarInputCount == 1 && arguments->scalarOutputCount == 0) {
+        if (gCalls[1]++ < 4) printf("axrpuck ccdrm: map %llu unmapped\n", arguments->scalarInput[0]);
+        return kIOReturnSuccess;
+    }
     if (selector < 32 && gCalls[selector]++ < 4)
         printf("axrpuck ccdrm: selector %u scalars %u/%u struct %u/%u refused\n", selector, arguments->scalarInputCount,
                arguments->scalarOutputCount, arguments->structureInputSize, arguments->structureOutputSize);
