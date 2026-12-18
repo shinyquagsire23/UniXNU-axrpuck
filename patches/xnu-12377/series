@@ -36,3 +36,5 @@ niobe-rt-normal-nc.patch
 niobe-launchd-disable.patch
 # Adreno830's NativeSandboxGrantAll honoured on open (UniXNU-Pagani_SM8750's patch): visionOS apps' container profile names no class of this driver.
 zzwc-native-adreno-sandbox-grant-all.patch
+# niobe-top=N: the threads that used the most CPU between stacks samples.
+niobe-thread-top.patch

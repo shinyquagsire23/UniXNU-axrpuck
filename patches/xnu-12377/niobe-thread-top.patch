@@ -1,0 +1,166 @@
+niobe: niobe-top=N with niobe-stacks: at each stacks sample, the N threads that used the most CPU since the previous
+sample, with process, priority and state, and how busy the CPUs were. DEVELOPMENT/DEBUG, arm64 only.
+
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2066,6 +2066,7 @@
+  * bsd_init (default 600), then every niobe-stacks-every seconds (default 120), niobe-stacks-count times (default 3).
+  */
+ extern void niobe_dump_task_threads(task_t task, const char *name, int pid);
++extern void niobe_top_report(unsigned int shown);
+ static char niobe_stacks_names[64];
+ 
+ static int
+@@ -2100,18 +2101,22 @@
+ static void
+ niobe_stacks_thread(__unused void *arg, __unused wait_result_t result)
+ {
+-	uint32_t at = 600, every = 120, count = 3;
++	uint32_t at = 600, every = 120, count = 3, top = 0;
+ 	uint64_t deadline;
+ 
+ 	PE_parse_boot_argn("niobe-stacks-at", &at, sizeof(at));
+ 	PE_parse_boot_argn("niobe-stacks-every", &every, sizeof(every));
+ 	PE_parse_boot_argn("niobe-stacks-count", &count, sizeof(count));
++	PE_parse_boot_argn("niobe-top", &top, sizeof(top));
+ 	clock_interval_to_deadline(at, NSEC_PER_SEC, &deadline);
+ 	for (uint32_t sample = 0; sample < count; sample++) {
+ 		assert_wait_deadline((event_t)&niobe_stacks_names, THREAD_UNINT, deadline);
+ 		thread_block(THREAD_CONTINUE_NULL);
+ 		printf("niobe stacks: sample %u of %u for %s\n", sample + 1, count, niobe_stacks_names);
+ 		proc_iterate(PROC_ALLPROCLIST, niobe_stacks_callout, NULL, NULL, NULL);
++		if (top != 0) {
++			niobe_top_report(top);
++		}
+ 		clock_interval_to_deadline(every, NSEC_PER_SEC, &deadline);
+ 	}
+ }
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -10958,3 +10958,126 @@
+ 	}
+ }
+ #endif
++
++#if (DEVELOPMENT || DEBUG) && defined(__arm64__)
++/*
++ * niobe: who used the CPUs (boot-arg niobe-top=N with niobe-stacks, bsd/kern/kern_sig.c). At each stacks sample, the N threads
++ * that ran longest since the previous sample (since they started, at the first): one console line each with the process, thread
++ * id, CPU milliseconds, scheduled and base priority and state; and a header with the interval, the CPUs and how busy they were.
++ */
++struct niobe_top_entry {
++	uint64_t tid, total, delta;
++	int pid;
++	int16_t pri, base;
++	uint32_t state;
++	char name[20];
++};
++
++extern void qsort(void *a, size_t n, size_t es, int (*cmp)(const void *, const void *));
++
++static int
++niobe_top_by_tid(const void *a, const void *b)
++{
++	const struct niobe_top_entry *x = a, *y = b;
++	return x->tid < y->tid ? -1 : x->tid > y->tid;
++}
++
++void niobe_top_report(unsigned int shown);
++void
++niobe_top_report(unsigned int shown)
++{
++	enum { NIOBE_TOP_MAX = 4096 };
++	static struct niobe_top_entry *now, *before;
++	static unsigned int before_count;
++	static uint64_t before_at;
++	unsigned int count = 0, skipped = 0;
++	uint64_t at, busy = 0, interval_ns;
++	thread_t thread;
++
++	if (now == NULL) {
++		now = kalloc_data(sizeof(*now) * NIOBE_TOP_MAX, Z_WAITOK | Z_ZERO);
++		before = kalloc_data(sizeof(*before) * NIOBE_TOP_MAX, Z_WAITOK | Z_ZERO);
++		if (now == NULL || before == NULL) {
++			return;
++		}
++	}
++	lck_mtx_lock(&tasks_threads_lock);
++	at = mach_absolute_time();
++	queue_iterate(&threads, thread, thread_t, threads) {
++		task_t owner = get_threadtask(thread);
++		struct niobe_top_entry *e;
++		void *bsd;
++
++		if (count >= NIOBE_TOP_MAX) {
++			skipped++;
++			continue;
++		}
++		e = &now[count++];
++		e->tid = thread_tid(thread);
++		e->total = recount_thread_time_mach(thread);
++		e->delta = 0;
++		e->pri = thread->sched_pri;
++		e->base = thread->base_pri;
++		e->state = thread->state;
++		bsd = owner != TASK_NULL ? get_bsdtask_info(owner) : NULL;
++		e->pid = owner == kernel_task ? 0 : bsd != NULL ? proc_pid(bsd) : -1;
++		strlcpy(e->name, owner == kernel_task ? "kernel_task" : bsd != NULL ? proc_name_address(bsd) : "?", sizeof(e->name));
++	}
++	lck_mtx_unlock(&tasks_threads_lock);
++
++	/* Each thread's time since the previous sample: the previous table is sorted by thread id. */
++	for (unsigned int i = 0; i < count; i++) {
++		unsigned int lo = 0, hi = before_count;
++		uint64_t earlier = 0;
++
++		while (lo < hi) {
++			unsigned int mid = (lo + hi) / 2;
++			if (before[mid].tid < now[i].tid) {
++				lo = mid + 1;
++			} else {
++				hi = mid;
++			}
++		}
++		if (lo < before_count && before[lo].tid == now[i].tid && before[lo].total <= now[i].total) {
++			earlier = before[lo].total;
++		}
++		now[i].delta = now[i].total - earlier;
++		busy += now[i].delta;
++	}
++	absolutetime_to_nanoseconds(at - before_at, &interval_ns);
++	{
++		uint64_t busy_ns;
++		absolutetime_to_nanoseconds(busy, &busy_ns);
++		printf("niobe top: %llu ms of %u cpus, threads %u (+%u), busy %llu ms (%llu%%)\n",
++		    interval_ns / NSEC_PER_MSEC, processor_count, count, skipped, busy_ns / NSEC_PER_MSEC,
++		    interval_ns != 0 ? busy_ns * 100 / (interval_ns * processor_count) : 0);
++	}
++	/* The `shown` largest, by selection (shown is small). */
++	for (unsigned int k = 0; k < shown && k < count; k++) {
++		unsigned int best = k;
++		struct niobe_top_entry swap;
++		uint64_t ns;
++
++		for (unsigned int i = k + 1; i < count; i++) {
++			if (now[i].delta > now[best].delta) {
++				best = i;
++			}
++		}
++		if (now[best].delta == 0) {
++			break;
++		}
++		swap = now[k]; now[k] = now[best]; now[best] = swap;
++		absolutetime_to_nanoseconds(now[k].delta, &ns);
++		printf("niobe top: %s[%d] t%llu %llu ms pri %d/%d st 0x%x\n", now[k].name, now[k].pid, now[k].tid,
++		    ns / NSEC_PER_MSEC, now[k].pri, now[k].base, now[k].state);
++	}
++	qsort(now, count, sizeof(*now), niobe_top_by_tid);
++	{
++		struct niobe_top_entry *swap = before;
++		before = now;
++		now = swap;
++	}
++	before_count = count;
++	before_at = at;
++}
++#endif
