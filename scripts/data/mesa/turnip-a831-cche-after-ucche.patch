@@ -2,7 +2,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 index 1fcb048..27b5098 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -432,8 +432,21 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+@@ -432,8 +432,20 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
      * (annibale, hackios-xnu-userland 94e4c97), so A8XX always gets the CCHE
      * invalidate a flush asks for.
      */
