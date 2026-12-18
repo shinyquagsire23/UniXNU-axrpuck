@@ -78,6 +78,10 @@ void fillBoard(Adreno830Board *b)
     b->qfprom_speedbin_offset=AXRPUCK_GPU_QFPROM_SPEEDBIN_OFFSET;b->speedbin_bits=AXRPUCK_GPU_SPEEDBIN_BITS;
     b->speedbin_shift=AXRPUCK_GPU_SPEEDBIN_SHIFT;
     b->power_variant=Sm8750GpuVariantNiobe;   // Lucid OLE GPU_CC_PLL0, no demet branch (Sm8750GpuPower.h)
+    // niobe-gpu-recoveries=N: recoveries allowed per minute before a hang is final (default 2). The A831's CP hang of wakeboardd's
+    // first command buffers (lab log 50) can come three times in a minute and every recovery succeeds.
+    uint32_t recoveries=0;
+    if(PE_parse_boot_argn("niobe-gpu-recoveries",&recoveries,sizeof recoveries))b->recovery_budget=recoveries;
     const uint32_t speed[]=AXRPUCK_GPU_BIN_SPEED,skuCount[]=AXRPUCK_GPU_BIN_SKU_COUNT,
         sku[][Adreno830BinSkus]=AXRPUCK_GPU_BIN_SKU,initial[]=AXRPUCK_GPU_BIN_INITIAL;
     for(unsigned i=0;i<AXRPUCK_GPU_BIN_COUNT;++i) {
