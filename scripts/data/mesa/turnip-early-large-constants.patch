@@ -1,0 +1,19 @@
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -230,6 +230,15 @@
+ 
+    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+ 
++   /* A large constant table (a Metal `constant` array that the AIR translator emits as an initialized
++    * Private variable, such as CoreComposite's 64x64 blue-noise mask in its warp shaders) is one store
++    * per element after vk_spirv_to_nir. nir_opt_copy_prop_vars and ir3_optimize_loop then walk all of
++    * them: that shader grew from 303 to 16807 instructions and took 2.6 s on an M-series host, about
++    * 10 s on the A78C, per pipeline. Move such tables to the shader's constant data now, as
++    * ir3_nir_lower_variant does late (same vec4 layout and threshold): 2.5 ms.
++    */
++   NIR_PASS(_, nir, nir_opt_large_constants, glsl_get_vec4_size_align_bytes, 32);
++
+    /* Older glslang missing bf6efd0316d8 ("SPV: Fix #2293: keep relaxed
+     * precision on arg passed to relaxed param") will pass function args through
+     * a highp temporary, so we need the nir_opt_find_array_copies() and a copy

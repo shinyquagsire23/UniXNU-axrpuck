@@ -13,7 +13,8 @@ UniXNU's first and then this repository's, as unixnu's tree assembly does.
 Mesa: UniXNU's recorded patch list with the board's patches (scripts/data/mesa) spliced in:
   after offline-adreno-compiler-probe.patch   turnip-a8xx-backports, turnip-a830-upstream, turnip-a830-fixes
   after turnip-host-import-images.patch       turnip-a830-memory
-  at the end                                  freedreno-a831-gpu-id, turnip-darwin-submit-dsb, turnip-darwin-shared-wc
+  at the end                                  freedreno-a831-gpu-id, turnip-darwin-submit-dsb, turnip-darwin-shared-wc,
+                                              turnip-early-large-constants (this board's)
 The four turnip-a8xx/a830 patches are the OnePlus 13T port's (Shad0w23333/UniXNU-OnePlus13T 8c182958,
 UniXNU/patches/mesa), on the same Mesa pin, in that port's order relative to the darwin backend.
 
@@ -54,7 +55,8 @@ SPLICE = {
                                                          'turnip-a830-fixes.patch'],
     'patches/mesa/turnip-host-import-images.patch': ['turnip-a830-memory.patch'],
 }
-TAIL = ['freedreno-a831-gpu-id.patch', 'turnip-darwin-submit-dsb.patch', 'turnip-darwin-shared-wc.patch']
+TAIL = ['freedreno-a831-gpu-id.patch', 'turnip-darwin-submit-dsb.patch', 'turnip-darwin-shared-wc.patch',
+        'turnip-early-large-constants.patch']
 
 
 def run(*command, **kwargs):
