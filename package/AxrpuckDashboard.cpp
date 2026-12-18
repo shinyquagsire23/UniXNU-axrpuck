@@ -20,7 +20,8 @@
 // {u16 frame, u16 active slot, u16 next slot, u8 repeats, bit 56}. It must read 0 until the stream starts (os_crash "streaming codec
 // is not running but its status is not set to 0"); once started, reserve takes slot `next` unless next == active, and commit writes
 // that slot to the CPU entry. Here a started stream's status becomes {0, active 1, next 0}; while any stream runs, a 2 ms poll of
-// the write table takes each newly committed slot as displayed: active = slot, next = the other of the two buffers (Display-N301
+// the write table takes each committed slot as displayed (a started stream's entry is armed with all ones, so a commit of slot 0,
+// written as 0, is seen too; each commit found re-arms it): active = slot, next = the other of the two buffers (Display-N301
 // gives graphics-stereo 2), frame + 1, for every started stream. Stop zeroes the stream's status. No hardware is touched.
 // The last committed slot and the commit count of each stream are kept for the display mirror (axrpuck_dashboard_committed, read
 // through SCodecHost's AxrpuckStreams property). Boot argument niobe-dashboard=0 leaves the service out.
@@ -51,7 +52,7 @@ IOLock *gCodecLock;
 thread_call_t gPoll;
 uint32_t gStarted[kStreams / 32];             // bitmap of started streams
 uint32_t gRunning;                            // how many
-uint64_t gLastWrite[kStreams + 1];            // the write table as last seen (entries 0..kStreams)
+constexpr uint64_t kArmed = ~0ull;            // a started stream's entry before each commit
 uint16_t gFrame;
 uint32_t gCommits;
 uint8_t gSlot[kStreams + 1];                  // per write entry: the slot it last committed
@@ -80,17 +81,20 @@ void poll(thread_call_param_t, thread_call_param_t)
         IOLockUnlock(gCodecLock);
         return;
     }
-    for (uint32_t i = 0; i <= kStreams; i++) {
-        const uint64_t value = __atomic_load_n(writeEntry(i), __ATOMIC_ACQUIRE);
-        if (value == gLastWrite[i]) continue;
-        gLastWrite[i] = value;
+    for (uint32_t s = 0; s < kStreams; s++) {
+        if (!(gStarted[s / 32] & (1u << (s % 32)))) continue;
+        const uint32_t i = 1 + s;
+        uint64_t value = __atomic_load_n(writeEntry(i), __ATOMIC_ACQUIRE);
+        if (value == kArmed) continue;
+        // Re-arm; a commit that lands meanwhile stays for the next poll.
+        __atomic_compare_exchange_n(writeEntry(i), &value, kArmed, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         const uint16_t slot = (uint16_t)(value >> 32) & 1;
         gSlot[i] = (uint8_t)slot;
         gEntryCommits[i]++;
         gFrame++;
         if (gCommits++ < 3) printf("axrpuck dashboard: entry %u committed slot %u, frame %u\n", i, slot, gFrame);
-        for (uint32_t s = 0; s < kStreams; s++)
-            if (gStarted[s / 32] & (1u << (s % 32))) setStatus(s, status(gFrame, slot, slot ^ 1));
+        for (uint32_t t = 0; t < kStreams; t++)
+            if (gStarted[t / 32] & (1u << (t % 32))) setStatus(t, status(gFrame, slot, slot ^ 1));
     }
     IOLockUnlock(gCodecLock);
     armPoll();
@@ -223,10 +227,8 @@ extern "C" void axrpuck_dashboard_stream(uint32_t stream, bool started)
     const bool was = gStarted[stream / 32] & bit;
     if (started && !was) {
         gStarted[stream / 32] |= bit;
-        if (!gRunning++) {
-            for (uint32_t i = 0; i <= kStreams; i++) gLastWrite[i] = __atomic_load_n(writeEntry(i), __ATOMIC_ACQUIRE);
-            armPoll();
-        }
+        __atomic_store_n(writeEntry(1 + stream), kArmed, __ATOMIC_RELEASE);
+        if (!gRunning++) armPoll();
         setStatus(stream, status(gFrame, 1, 0));
     } else if (!started && was) {
         gStarted[stream / 32] &= ~bit;
