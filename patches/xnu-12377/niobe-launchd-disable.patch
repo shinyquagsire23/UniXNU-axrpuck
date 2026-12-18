@@ -1,0 +1,173 @@
+niobe-launchd-disable.patch: niobe-launchd-disable=<label,...> sets each launchd job label to true in Data's
+/private/var/db/com.apple.xpc.launchd/disabled.plist on a bridge boot, before launchd starts (lab log 46: realitycamerad).
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9251,6 +9251,159 @@
+ 	    &native_gpu_addon_stage, &native_gpu_addon_status);
+ 	/* stage 1 no source, 2 mounting, 3 mounted, 4 the sealed entry visible through it, 5 the plugin's Info.plist too */
+ 	printf("niobe bridge: gpu addon mount %s stage %d status %d\n", point, native_gpu_addon_stage, native_gpu_addon_status);
++}
++
++/*
++ * niobe-launchd-disable=<label>[,<label>...] on a bridge boot: before launchd starts, each label is set to true in Data's
++ * /private/var/db/com.apple.xpc.launchd/disabled.plist (launchd's job disable overrides for the system domain), so launchd neither
++ * registers the job's mach services nor spawns it. For daemons of hardware the board lacks whose clients wait without a timeout:
++ * realitycamerad without an H13 ISP exits before it reads its port, launchd keeps the request queued, and arkitd's synchronous call
++ * (then backboardd's render server, then SurfBoard) never returns. With the job absent the clients' connections are invalid at once.
++ * Other entries of the file are kept and each named label's own entry is replaced. XML files only: a binary plist is left alone.
++ */
++#define NIOBE_LAUNCHD_DISABLED "/private/var/db/com.apple.xpc.launchd/disabled.plist"
++#define NIOBE_LAUNCHD_DISABLED_MAX 65536
++
++static int
++niobe_launchd_label_ok(const char *label, size_t length)
++{
++	if (length == 0 || length > 127) {
++		return 0;
++	}
++	for (size_t i = 0; i < length; i++) {
++		char c = label[i];
++		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
++			return 0;
++		}
++	}
++	return 1;
++}
++
++static void
++niobe_bridge_launchd_disable(proc_t p, user_addr_t scratch)
++{
++	static const char empty[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++	    "<plist version=\"1.0\">\n<dict>\n</dict>\n</plist>\n";
++	char arg[256];
++	if (!PE_parse_boot_argn("niobe-launchd-disable", arg, sizeof(arg)) || !arg[0]) {
++		return;
++	}
++	vfs_context_t ctx = vfs_context_current();
++	const size_t cap = NIOBE_LAUNCHD_DISABLED_MAX + 4096;
++	char *text = kalloc_data(cap, Z_WAITOK | Z_ZERO);
++	if (!text) {
++		printf("niobe bridge: launchd disable: no memory\n");
++		return;
++	}
++	size_t length = 0;
++	vnode_t vp = NULLVP;
++	int error = vnode_open(NIOBE_LAUNCHD_DISABLED, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (!error) {
++		int resid = 0;
++		error = vn_rdwr(UIO_READ, vp, (caddr_t)text, NIOBE_LAUNCHD_DISABLED_MAX, 0, UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx),
++		    &resid, vfs_context_proc(ctx));
++		vnode_close(vp, FREAD, ctx);
++		length = error ? 0 : (size_t)(NIOBE_LAUNCHD_DISABLED_MAX - resid);
++		if (!error && resid == 0) {
++			error = EFBIG;
++		}
++	} else if (error == ENOENT) {
++		error = 0;
++	}
++	const char *why = error ? "unreadable" : NULL;
++	if (!why && length >= 6 && !memcmp(text, "bplist", 6)) {
++		why = "binary plist";
++	}
++	if (!why && strnlen(text, length) != length) {
++		why = "NUL in the file";
++	}
++	if (!why && !strnstr(text, "<dict", length)) {
++		/* Missing or empty: a new file. */
++		bzero(text, cap);
++		length = strlcpy(text, empty, cap);
++	}
++	if (!why) {
++		/* "<dict/>" becomes an open and a close tag for the entries to go between. */
++		char *closed = strnstr(text, "<dict/>", length);
++		if (closed) {
++			memmove(closed + 14, closed + 7, length - (size_t)(closed + 7 - text) + 1);
++			memcpy(closed, "<dict>\n</dict>", 14);
++			length += 7;
++		}
++	}
++	int labels = 0;
++	for (char *label = arg; !why && *label;) {
++		char *end = label;
++		while (*end && *end != ',') {
++			end++;
++		}
++		size_t size = (size_t)(end - label);
++		char more = *end;
++		*end = 0;
++		if (!niobe_launchd_label_ok(label, size)) {
++			printf("niobe bridge: launchd disable: bad label \"%s\"\n", label);
++		} else {
++			char key[160];
++			size_t key_size = (size_t)snprintf(key, sizeof(key), "<key>%s</key>", label);
++			/* The label's own entries go, whatever their value. */
++			char *at;
++			while (!why && (at = strnstr(text, key, length))) {
++				char *value = at + key_size;
++				while (*value == ' ' || *value == '\t' || *value == '\n' || *value == '\r') {
++					value++;
++				}
++				size_t value_size = !strncmp(value, "<true/>", 7) ? 7 : !strncmp(value, "<false/>", 8) ? 8 : 0;
++				if (!value_size) {
++					why = "unexpected value";
++					break;
++				}
++				/* The entry's own lines: its indentation through the newline after the value. */
++				char *after = value + value_size;
++				while (*after == ' ' || *after == '\t' || *after == '\r') {
++					after++;
++				}
++				if (*after == '\n') {
++					after++;
++				}
++				while (at > text && (at[-1] == ' ' || at[-1] == '\t')) {
++					at--;
++				}
++				memmove(at, after, length - (size_t)(after - text) + 1);
++				length -= (size_t)(after - at);
++			}
++			/* Then one true entry before the last </dict>. */
++			char *last = NULL;
++			for (char *find = text; (find = strnstr(find, "</dict>", length - (size_t)(find - text))); find++) {
++				last = find;
++			}
++			char entry[192];
++			size_t entry_size = (size_t)snprintf(entry, sizeof(entry), "\t<key>%s</key>\n\t<true/>\n", label);
++			if (!why && !last) {
++				why = "no </dict>";
++			} else if (!why && length + entry_size >= cap) {
++				why = "too long";
++			} else if (!why) {
++				memmove(last + entry_size, last, length - (size_t)(last - text) + 1);
++				memcpy(last, entry, entry_size);
++				length += entry_size;
++				labels++;
++			}
++		}
++		*end = more;
++		label = more ? end + 1 : end;
++	}
++	if (why) {
++		printf("niobe bridge: launchd disable: %s left alone (%s, error %d)\n", NIOBE_LAUNCHD_DISABLED, why, error);
++	} else if (labels) {
++		error = native_gpu_addon_parents(p, scratch, NIOBE_LAUNCHD_DISABLED);
++		if (!error) {
++			error = native_gpu_addon_write(NIOBE_LAUNCHD_DISABLED, (const uint8_t *)text, length, 0644, ctx);
++		}
++		printf("niobe bridge: launchd disable %s: %d labels, %lu bytes, %s (%d)\n", arg, labels, (unsigned long)length,
++		    error == -1 ? "unchanged" : error ? "failed" : "written", error);
++	}
++	kfree_data(text, cap);
+ }
+ 
+ static int
+@@ -9268,6 +9421,7 @@
+ 	if (!error) {
+ 		niobe_bridge_overlays(p, scratch);
+ 		niobe_bridge_gpu_addon(p, scratch);
++		niobe_bridge_launchd_disable(p, scratch);
+ 	}
+ 	return error;
+ }

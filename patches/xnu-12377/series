@@ -32,3 +32,5 @@ niobe-board-late-start.patch
 niobe-native4k-pack.patch
 # VM_WIMG_RT on DRAM as Normal non-cacheable (the virtual platform's mapping), not Device-GRE: wakeboardd memcpys into RT memory.
 niobe-rt-normal-nc.patch
+# niobe-launchd-disable=<label,...>: launchd job disable overrides written into Data before launchd (realitycamerad without an ISP).
+niobe-launchd-disable.patch
