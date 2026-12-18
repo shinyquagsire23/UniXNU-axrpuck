@@ -14,6 +14,13 @@ smaller than the iPadOS one: it is written over it, the rest is zeroed, and the 
 (a mov/movk pair into w3 next to the collection's name) becomes the visionOS size. The platform profile stays iPadOS's: the
 kext's code carries metadata for it (a 32-byte constant and a 0x30 count) that differs on visionOS.
 
+One literal is changed in the visionOS autobox collection: the service class AppleParavirtDisplay (the virtual machines'
+framebuffer) becomes NativeLegacyDisplay. A literal is a byte 0x40 + length - 1 and its characters, and consecutive literals
+match one after the other, so the 20 characters' 21 bytes become "Native" and "LegacyDisplay" (1 + 6 + 1 + 13 bytes). The
+board's framebuffer is UniXNU's NativeLegacyDisplay, a subclass of iPadOS's IOMobileFramebufferLegacy: with the virtual product
+identity, wakeboardd presents through the framebuffer, and Protobox refused it `iokit-open-service NativeLegacyDisplay` (its
+IOMobileFramebuffer rule does not match the class either). The board has no paravirtual display.
+
 Every input is pinned by SHA-256. The visionOS collections are found in the visionOS kernelcache by their pinned hashes.
 Everything written lies in com.apple.security.sandbox's own ranges, outside the kernel's __text (the source corecrypto POST
 HMAC covers that one).
@@ -36,6 +43,10 @@ COLLECTIONS = {
 }
 VISION_KERNELCACHE_SHA256 = 'ef1fcd593074c9222106fb5b89ded316b71d1bde0768d67b4a064e41fa57c30d'
 LC_SEGMENT_64, LC_FILESET_ENTRY = 0x19, 0x80000035
+# name: [(offset in the visionOS collection, literal there, literal written)]
+LITERALS = {
+    'autobox': [(0xa0a5a, b'SAppleParavirtDisplay\x0f', b'ENativeLLegacyDisplay\x0f')],
+}
 
 
 def fail(why):
@@ -120,7 +131,13 @@ def main():
     if not kernel_text:
         fail('no __text in com.apple.kernel')
     for name, (old_size, old_digest, new_size, _) in COLLECTIONS.items():
-        new = vision[name]
+        new = bytearray(vision[name])
+        for offset, before, after in LITERALS.get(name, []):
+            if len(before) != len(after) or bytes(new[offset:offset + len(before)]) != before or new.count(before) != 1:
+                fail(f'{name}: literal {before!r} is not once at {offset:#x}')
+            new[offset:offset + len(after)] = after
+            print(f'sandbox {name} collection: literal {before[1:-1].decode()} -> {after[:-1]!r} at {offset:#x}')
+        new = bytes(new)
         if data.find(new) >= 0:
             fail(f'{name}: the kernel already holds the visionOS collection (patched twice?)')
         at, hits = -1, []
