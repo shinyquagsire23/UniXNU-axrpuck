@@ -290,6 +290,38 @@ extern "C" int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint
     return rc;
 }
 
+// One active-set BCM vote on apps DRV-2 (display bandwidth; AxrpuckDp.cpp, thread context). `enable` != 0: an on/off BCM
+// (ACV, SH1: Linux sm8750.c enable_mask), sent as x 0, y enable. Otherwise x = y = Linux bcm-voter's peak vote:
+// kBps * aux width / node buswidth * 1000 / aux unit, clamped to the 14-bit field. Released by reset.
+extern "C" int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable) {
+    if (!gDb.va || !gRsc.va) return -19;
+    Sm8750CmdDb *db = static_cast<Sm8750CmdDb *>(IOMallocData(sizeof(Sm8750CmdDb)));
+    if (!db) return -12;
+    uint32_t addr = 0, unit = 0;
+    uint16_t width = 0;
+    uint8_t vcd = 0;
+    int rc = Sm8750CmdDbCopy(&gDbIo, db);
+    if (!rc) rc = Sm8750CmdDbBcm(db, name, &addr, &unit, &width, &vcd);
+    IOFreeData(db, sizeof(Sm8750CmdDb));
+    uint64_t vote = 0;
+    uint32_t data = 0;
+    if (!rc && enable) {
+        data = Sm8750BcmCommand(1, 1, 0, enable);
+    } else if (!rc) {
+        if (!unit || !buswidth) rc = -22;
+        vote = unit && buswidth ? (uint64_t)kbps * width / buswidth * 1000 / unit : 0;
+        if (!vote) vote = 1;
+        if (vote > 0x3fff) vote = 0x3fff;
+        data = Sm8750BcmCommand(1, 1, (uint32_t)vote, (uint32_t)vote);
+    }
+    Sm8750RpmhResult result = {};
+    const Sm8750RpmhCmd cmd = {addr, data};
+    if (!rc) rc = Sm8750RpmhWriteActive(&gDrv2Io, &cmd, 1, 1, &result);
+    printf("axrpuck rpmh: bcm %s %u kBps (unit %u width %u vcd %u) addr %#x data %#x rc %d tcs %d step %u\n", name, kbps, unit,
+           width, vcd, addr, data, rc, (int)result.tcs, result.step);
+    return rc;
+}
+
 namespace {
 // The AOSS load_state message, under the lock word the GPU's ACD message takes.
 int loadState() {

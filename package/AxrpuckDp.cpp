@@ -1194,6 +1194,16 @@ void dpuScanout() {
         cpuCopyRate(when);
     };
     qos("pre-fetch");
+    // Display bandwidth, sized like Android's mdss_mdp votes (interconnect_summary): 2.5 GB/s peak on the hf path into the LLCC,
+    // 800 MB/s on DDR. Upstream sm8750.c: MM0 = qns_mem_noc_hf (32 B), SH0 = qns_llcc (16 B), MC0 = ebi (4 B); ACV and SH1
+    // (qnm_mnoc_hf, chm_apps) are enable-mask BCMs. User-approved per-boot votes, 2026-12-19.
+    int bw = axrpuck_rpmh_bcm_vote("SH1", 0, 0, 1);
+    bw |= axrpuck_rpmh_bcm_vote("ACV", 0, 0, 1);
+    bw |= axrpuck_rpmh_bcm_vote("MC0", 800000, 4, 0);
+    bw |= axrpuck_rpmh_bcm_vote("SH0", 2500000, 16, 0);
+    bw |= axrpuck_rpmh_bcm_vote("MM0", 2500000, 32, 0);
+    IOSleep(50);
+    qos(bw ? "bandwidth vote failed" : "bandwidth voted");
     dma0Fetch();
     IOSleep(300);
     dpuStatus("fetch");
