@@ -30,7 +30,7 @@ uint32_t rd(const Window &w, uint32_t offset) {return *reinterpret_cast<volatile
 // Blocks (physical bases from the niobe DT).
 constexpr uint64_t kGcc = 0x100000, kGccSize = 0x200000;
 constexpr uint64_t kTcsrClkref = 0x1ff1000;
-constexpr uint64_t kTlmm = 0xf000000;
+constexpr uint64_t kTlmm = 0xf100000;  // the GPIO tiles: TLMM 0xf000000 + REG_BASE 0x100000 (pinctrl-niobe.c), 0x1000 each
 constexpr uint64_t kDispcc = 0xaf00000, kDispccSize = 0x20000;
 constexpr uint64_t kQup2 = 0x8c0000, kSe6 = 0x898000;
 constexpr uint64_t kComboPhy = 0x88e6000, kComboPhySize = 0x3000;  // DP_COM +0, QSERDES COM +0x2000, DP_PHY +0x2a00
@@ -55,6 +55,7 @@ bool gdscOn(uint32_t gdscr) {return gdscr >> 31;}
 
 Window gGcc, gTcsr, gTlmm, gDisp, gQup, gSe, gPhy, gCtrl;
 unsigned gMode;
+bool gDcxVoted;
 
 void line(const char *what, const Window &w, const uint32_t *offsets, unsigned count) {
     char text[400];
@@ -81,13 +82,14 @@ void survey(const char *when) {
     static const uint32_t tlmm[] = {0x1b000, 0x1b004, 0x1c000, 0x1c004};
     line("tlmm gpio27/28", gTlmm, tlmm, 4);
 
-    const bool dispAhb = clockOn(rd(gGcc, kGccDispAhb));
+    // dispcc0 sits in VDD_DISP_CX (dcx.lvl): with no vote on it, a read stalls the bus even though GCC_DISP_0_AHB reads on.
+    const bool dispAhb = clockOn(rd(gGcc, kGccDispAhb)) && gDcxVoted;
     if (dispAhb) {
         static const uint32_t disp[] = {kDispGdsc, kDispGdsc + 4, kDispAhb, kDispAhbRcg, kDispAhbRcg + 4, kDispNonGdscAhb, kDispAux,
                                         kDispAuxRcg, kDispAuxRcg + 4, kDispLink, kDispLinkIntf, kDispLinkRcg, kDispLinkRcg + 4,
                                         kDispLinkDiv, kDispPixel0, kDispPixel0Rcg, kDispPixel0Rcg + 4, kDispXo, kDispSleep, 0x0, 0x1000};
         line("dispcc0", gDisp, disp, 21);
-    } else printf("axrpuck dp dispcc0: skipped, GCC_DISP_0_AHB off\n");
+    } else printf("axrpuck dp dispcc0: skipped, GCC_DISP_0_AHB off or no dcx vote\n");
 
     const uint32_t vote = rd(gGcc, kGccVote);
     const bool qup = clockOn(rd(gGcc, kGccQup2SAhb)) && clockOn(rd(gGcc, kGccQup2MAhb)) && clockOn(rd(gGcc, kGccQup2Core));
@@ -101,13 +103,15 @@ void survey(const char *when) {
         else printf("axrpuck dp se6: s6 clock off (vote %#x)\n", vote);
     } else printf("axrpuck dp qup2: skipped, wrapper clocks off (vote %#x)\n", vote);
 
-    const bool phy = gdscOn(rd(gGcc, kGccUsb3PhyGdsc)) && clockOn(rd(gGcc, kGccUsb3PrimComAux));
+    // The boot firmware leaves the USB3 PHY's block reset (GCC_USB3_PHY_PRIM_BCR) asserted: no PHY reads then.
+    const bool phy = gdscOn(rd(gGcc, kGccUsb3PhyGdsc)) && clockOn(rd(gGcc, kGccUsb3PrimComAux)) &&
+                     !(rd(gGcc, kGccUsb3PhyPrimBcr) & 1) && !(rd(gGcc, kGccUsb3DpPhyPrimBcr) & 1);
     if (phy) {
         static const uint32_t com[] = {0x0, 0x4, 0x8, 0xc, 0x10, 0x14, 0x18, 0x1c};
         line("dp_com", gPhy, com, 8);
         static const uint32_t dpPhy[] = {0x2a00, 0x2a04, 0x2a08, 0x2a0c, 0x2a10, 0x2a18, 0x2a1c, 0x2a70, 0x2ac8, 0x2ae4, 0x21d0, 0x21f8};
         line("dp_phy", gPhy, dpPhy, 12);
-    } else printf("axrpuck dp phy: skipped, USB3 PHY GDSC or com_aux off\n");
+    } else printf("axrpuck dp phy: skipped, USB3 PHY GDSC or com_aux off, or a PHY BCR asserted\n");
 
     if (dispAhb && gdscOn(rd(gDisp, kDispGdsc)) && clockOn(rd(gDisp, kDispAhb)) && clockOn(rd(gDisp, kDispAux))) {
         static const uint32_t ctrl[] = {0x0, 0x4, 0x8, 0x10, 0x14, 0x20, 0x24, 0x28, 0x230, 0x244, 0x1000, 0x1004, 0x1008, 0x1040};
