@@ -713,6 +713,52 @@ bool video() {
     return ok;
 }
 
+// Clock frequency meter (vendor debugcc-niobe tables): dispcc debug mux 0x11000 (post-div 0xd004 = /4, CBCR 0xd000) feeds GCC
+// debug mux 0x62024 sel 0x8e (post-div 0x62004 = /2, CBCR 0x62000); the GCC counter (ctl 0x62048, status 0x6204c, XO/4 CBCR
+// 0x62008) counts the result against XO/4. A short and a full run with the same count mean the clock is stopped.
+uint32_t meterRun(uint32_t ticks) {
+    wr(gGcc, 0x62048, ticks);
+    for (unsigned i = 0; i < 20000 && (rd(gGcc, 0x6204c) & (1u << 25)); ++i) IODelay(1);
+    wr(gGcc, 0x62048, (1u << 20) | ticks);
+    for (unsigned i = 0; i < 200000 && !(rd(gGcc, 0x6204c) & (1u << 25)); ++i) IODelay(1);
+    return rd(gGcc, 0x6204c) & 0x1ffffff;
+}
+uint64_t clockRate(uint32_t dispSel) {
+    wr(gDisp, 0x11000, (rd(gDisp, 0x11000) & ~0x1ffu) | dispSel);
+    wr(gDisp, 0xd004, (rd(gDisp, 0xd004) & ~0xfu) | 3);
+    setBits(gDisp, 0xd000, 1);
+    wr(gGcc, 0x62024, (rd(gGcc, 0x62024) & ~0x3ffu) | 0x8e);
+    wr(gGcc, 0x62004, (rd(gGcc, 0x62004) & ~0xfu) | 1);
+    setBits(gGcc, 0x62000, 1);
+    setBits(gGcc, 0x62008, 1);
+    const uint32_t shortCount = meterRun(0x1000);
+    const uint32_t fullCount = meterRun(0x10000);
+    wr(gGcc, 0x62008, rd(gGcc, 0x62008) & ~1u);
+    if (shortCount == fullCount) return 0;
+    return (((uint64_t)fullCount * 10 + 15) * 4800000 / (0x10000 * 10 + 35)) * 8;
+}
+void clockReport() {
+    static const struct {const char *name; uint32_t sel;} kClocks[] = {
+        {"xo", 0x57}, {"aux", 0x51}, {"link", 0x30}, {"link_intf", 0x32}, {"pixel0", 0x3c}, {"mdp", 0x58}};
+    char text[160];
+    size_t at = 0;
+    for (const auto &c : kClocks)
+        at += (size_t)snprintf(text + at, sizeof text - at, "%s %llu kHz; ", c.name, (unsigned long long)(clockRate(c.sel) / 1000));
+    printf("axrpuck dp clock meter: %s\n", text);
+}
+// Watch INTR_STATUS2 for 3 s: READY_FOR_VIDEO (bit0) and FRAME_END (bit6) times tell a stopped pixel clock from a slow one.
+void frameWatch() {
+    int readyMs = -1, frameMs = -1;
+    for (int ms = 0; ms < 3000 && (readyMs < 0 || frameMs < 0); ++ms) {
+        const uint32_t st = rd(gCtrl, kAhb + 0x24);
+        if (readyMs < 0 && ((st & 1) || (rd(gCtrl, kLink + 0x40) & 1))) readyMs = ms;
+        if (frameMs < 0 && (st & 0x40)) frameMs = ms;
+        IODelay(1000);
+    }
+    printf("axrpuck dp: frame watch ready %d ms, frame_end %d ms (intr2 %#x mainlink_ready %#x)\n", readyMs, frameMs,
+           rd(gCtrl, kAhb + 0x24), rd(gCtrl, kLink + 0x40));
+}
+
 // Two dumps 50 ms apart: which P0/LINK registers move (a running timing engine, FIFO status).
 void blockDump(const char *what, uint32_t base, unsigned words) {
     char text[64 * 9 + 1];
@@ -760,7 +806,9 @@ void stage3() {
     if (!latePhyInit()) return;
     sourceLink();
     if (!train()) return;
+    clockReport();
     if (video()) return;
+    frameWatch();
     blockDump("p0", kP0, 40);
     blockDump("link", kLink, 32);
     if (!videoRetry()) blockDump("p0 retry", kP0, 40);
