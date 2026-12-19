@@ -1116,8 +1116,23 @@ void cpuCopyRate(const char *when) {
 }
 
 // SSPP DMA0 fetching the GOP framebuffer (linear XRGB8888 = B,G,R,X bytes; upstream dpu_hw_sspp setup_format/rects/pe/address).
-void dma0Fetch(uint32_t w = 1920, uint32_t h = 1080) {
+void dma0Dump(const char *when) {
+    for (uint32_t off = 0; off < 0x1d0; off += 0x20)
+        printf("axrpuck dp dma0 %s %03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", when, off, rd(gMdp, kMdpDma0 + off),
+               rd(gMdp, kMdpDma0 + off + 4), rd(gMdp, kMdpDma0 + off + 8), rd(gMdp, kMdpDma0 + off + 12), rd(gMdp, kMdpDma0 + off + 16),
+               rd(gMdp, kMdpDma0 + off + 20), rd(gMdp, kMdpDma0 + off + 24), rd(gMdp, kMdpDma0 + off + 28));
+}
+
+void dma0Fetch(uint32_t w = 1920, uint32_t h = 1080, uint32_t stride = kGopStride) {
     const uint32_t d = kMdpDma0, size = (h << 16) | w;
+    // The boot loader's splash used this pipe: clear what shapes the fetch (exclusion rect, UBWC, decimation, CDP, multirect).
+    wr(gMdp, d + 0x40, 0);            // EXCL_REC_CTL
+    wr(gMdp, d + 0x44, 0);            // UBWC_STATIC_CTRL
+    wr(gMdp, d + 0x48, 0x87);         // FETCH_CONFIG: reset value
+    wr(gMdp, d + 0xb4, 0);            // DECIMATION_CONFIG
+    wr(gMdp, d + 0x134, 0);           // CDP_CNTL
+    wr(gMdp, d + 0x13c, 0);           // CDP_CNTL_REC1
+    wr(gMdp, d + 0x170, 0);           // MULTIRECT_OPMODE
     wr(gMdp, d + 0x00, size);         // SRC_SIZE
     wr(gMdp, d + 0x08, 0);            // SRC_XY
     wr(gMdp, d + 0x0c, size);         // OUT_SIZE
@@ -1126,7 +1141,7 @@ void dma0Fetch(uint32_t w = 1920, uint32_t h = 1080) {
     wr(gMdp, d + 0x18, 0);
     wr(gMdp, d + 0x1c, 0);
     wr(gMdp, d + 0x20, 0);
-    wr(gMdp, d + 0x24, kGopStride);   // SRC_YSTRIDE0
+    wr(gMdp, d + 0x24, stride);       // SRC_YSTRIDE0
     wr(gMdp, d + 0x28, 0);
     wr(gMdp, d + 0x30, 0x000236ff);   // SRC_FORMAT: 8 bpc x4, 4 bytes, tight, unpack count 4
     wr(gMdp, d + 0x34, 0x03020001);   // UNPACK: B, G, R, A
@@ -1204,7 +1219,9 @@ void dpuScanout() {
     bw |= axrpuck_rpmh_bcm_vote("MM0", 2500000, 32, 0);
     IOSleep(50);
     qos(bw ? "bandwidth vote failed" : "bandwidth voted");
+    dma0Dump("as left");
     dma0Fetch();
+    dma0Dump("ours");
     IOSleep(300);
     dpuStatus("fetch");
     dispDomainFaults("fetch");
@@ -1219,6 +1236,10 @@ void dpuScanout() {
     wr(gMdp, kMdpDma0 + 0x6c, 0);
     IOSleep(300);
     qos("fetch, danger/safe off");
+    printf("axrpuck dp: stride 7680 window\n");
+    IOSleep(12000);
+    dma0Fetch(1920, 1080, kGopStride + 128);
+    printf("axrpuck dp: stride 7808 window\n");
     IOSleep(12000);
     dpuStatus("fetch +12s");
     dispDomainFaults("fetch +12s");
