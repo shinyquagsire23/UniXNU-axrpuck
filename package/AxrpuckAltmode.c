@@ -21,6 +21,7 @@
 extern int printf(const char *, ...);
 extern uint64_t mach_absolute_time(void);
 extern void absolutetime_to_nanoseconds(uint64_t, uint64_t *);
+extern void nanoseconds_to_absolutetime(uint64_t, uint64_t *);
 extern int PE_parse_boot_argn(const char *, void *, int);
 
 #define OWNER_USBC_PAN 32780u
@@ -57,6 +58,8 @@ enum {UC_OFF, UC_COMMAND, UC_ACK, UC_IDLE};
 static int gUcsi, gUcState, gUcStep, gUcReads;
 static uint8_t gUcCommand, gUcArg;
 static uint32_t gUcPending, gUcNotifies;
+static uint64_t gUcReadAt;                                              /* a paced CCI read is due then (0: none) */
+static int gUcVersionShown;
 
 /* [0] channel ups, [1] messages in, [2] messages of other owners, [3] write acks, [4] notifications, [5] PAN_EN sent, [6] PAN_ACK
  * sent, [7] sends refused, [8] last port, [9] orientation, [10] mux, [11] svid, [12] DP byte (pin | hpd << 6 | irq << 7),
@@ -168,7 +171,12 @@ static void ucsi_cci(uint32_t cci, const uint8_t *structure)
         if (gUcState == UC_COMMAND || gUcState == UC_ACK) ucsi_read();
         return;
     } else if (gUcState == UC_COMMAND || gUcState == UC_ACK) {
-        if (++gUcReads < 200) ucsi_read();                              /* not complete yet: read again */
+        /* Not complete yet: read again in 20 ms, for up to 5 s (Linux ucsi_reset_ppm). */
+        if (++gUcReads < 250) {
+            uint64_t delay = 0;
+            nanoseconds_to_absolutetime(20000000ull, &delay);
+            gUcReadAt = mach_absolute_time() + delay;
+        }
         else printf("axrpuck ucsi: command %#x gave up, cci %#x state %d\n", gUcCommand, cci, gUcState);
         return;
     }
@@ -180,6 +188,11 @@ static void ucsi_receive(const uint8_t *data, uint32_t length, uint32_t opcode)
         gUcNotifies++;
         ucsi_cci(le32(data + 12), NULL);
     } else if (opcode == UC_READ_BUF_REQ && length >= 12 + 48) {
+        if (!gUcVersionShown) {
+            gUcVersionShown = 1;
+            printf("axrpuck ucsi: PPM version %#x, first cci %#x, return %#x\n", (unsigned)(data[12] | data[13] << 8),
+                   le32(data + 12 + 4), length >= 12 + 48 + 4 ? le32(data + 12 + 48) : 0xffffffffu);
+        }
         ucsi_cci(le32(data + 12 + 4), data + 12);
     } else if (opcode == UC_WRITE_BUF_REQ) {
         if (length >= 16 && le32(data + 12)) printf("axrpuck ucsi: write answered %#x\n", le32(data + 12));
@@ -285,6 +298,10 @@ void axrpuck_altmode_start(void)
 
 void axrpuck_altmode_report(void)
 {
+    if (gUcReadAt && mach_absolute_time() >= gUcReadAt) {
+        gUcReadAt = 0;
+        ucsi_read();
+    }
     /* The charger domain may come up after the channel: ask again every 5 s until the DSP answers the enable (Linux waits for the
      * domain's service-registry "up" instead). */
     if (gUp && !gEnableSentAt && gDelaySeconds) {
