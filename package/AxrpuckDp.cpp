@@ -719,7 +719,7 @@ bool video() {
     wr(gCtrl, kP0 + 0x88, (rd(gCtrl, kLink + 0x00) >> 8) & 1);
     setBits(gCtrl, kP0 + 0x10, 0x100);
     streamFlush("tpg");
-    wr(gCtrl, kLink + 0x04, 0x100);  // SEND_VIDEO
+    wr(gCtrl, kLink + 0x04, 0x80);  // SEND_VIDEO (BIT 7; BIT 8 is PUSH_IDLE). Android reads 0x80 here with video on.
     const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 250000);  // upstream waits up to 200 ms for READY_FOR_VIDEO
     printf("axrpuck dp: video %s (mainlink_ready %#x state %#x intr %#x/%#x p0 bist %#x te %#x intf %#x)\n", ok ? "ON" : "not ready",
            rd(gCtrl, kLink + 0x40), rd(gCtrl, kLink + 0x04), rd(gCtrl, kAhb + 0x20), rd(gCtrl, kAhb + 0x24), rd(gCtrl, kP0 + 0x00),
@@ -791,7 +791,7 @@ bool videoRetry() {
     wr(gCtrl, kP0 + 0x10, 0);
     wr(gCtrl, kP0 + 0x00, 0);
     IOSleep(20);
-    wr(gCtrl, kLink + 0x04, 0x100);
+    wr(gCtrl, kLink + 0x04, 0x80);
     IOSleep(1);
     wr(gCtrl, kP0 + 0x00, 0x1);
     wr(gCtrl, kP0 + 0x10, 0x101);
@@ -841,7 +841,7 @@ void intfPath() {
     wr(gIntf, 0x00, 1);
     IOSleep(1);
     streamFlush("intf");
-    wr(gCtrl, kLink + 0x04, 0x100);
+    wr(gCtrl, kLink + 0x04, 0x80);
     for (unsigned pass = 0; pass < 2; ++pass) {
         printf("axrpuck dp intf0 %c: te %#x status %#x frames %#x line %#x\n", pass ? 'b' : 'a', rd(gIntf, 0x0), rd(gIntf, 0x26c),
                rd(gIntf, 0xac), rd(gIntf, 0xb0));
