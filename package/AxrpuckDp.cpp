@@ -673,6 +673,8 @@ bool train() {
 // dp_catalog_panel_dp_flush (vendor): stream 0's timing/MSA/TU registers are double-buffered and latch only after
 // LINK+0x2f8 bit0 (stream 1: 0x2fc) is set.
 void streamFlush(const char *when) {
+    // dp_panel_hw_cfg ends with config_dto(!enable): P0+0x7c bit1 (DTO) is cleared whenever a stream is enabled; it resets to 1.
+    wr(gCtrl, kP0 + 0x7c, rd(gCtrl, kP0 + 0x7c) & ~2u);
     const uint32_t before = rd(gCtrl, kLink + 0x2f8);
     wr(gCtrl, kLink + 0x2f8, before | 1);
     IODelay(100);
