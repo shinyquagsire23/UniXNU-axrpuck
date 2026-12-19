@@ -8,6 +8,8 @@
 //   dp=2  at HPD: the supplies (RPMh: ldod1 1.2 V, ldod3 0.88 V, dcx.lvl >= SVS), the MDSS GDSC and the DP AHB/AUX clocks, the
 //         USB3 PHY out of reset with its reference clock, then the controller, DP_COM (DP only), the AUX PHY and a DPCD read;
 //         and a read of the redriver's registers over GENI I2C (QUP wrapper 2 SE6)
+//   dp=3  then the redriver in DP mode, the PHY PLL (HBR, or dp-rate=20 for HBR2), the link and pixel clocks, link training and
+//         the controller's test pattern at 1920x1080@60 RGB (milestone 1: no DPU)
 //
 // Runs on its own thread; never touches the USB debug gadget's port (port 1) or its PHY.
 #include <IOKit/IOLib.h>
@@ -200,9 +202,11 @@ bool power() {
 }
 
 // Offsets in the combo PHY window.
-constexpr uint32_t kCom = 0x0, kSerdes = 0x2000, kDpPhy = 0x2a00;  // TX0 +0x2200, TX1 +0x2600 (stage 3)
+constexpr uint32_t kCom = 0x0, kSerdes = 0x2000, kTx0 = 0x2200, kTx1 = 0x2600, kDpPhy = 0x2a00;
+constexpr uint32_t kTxBlocks[2] = {kTx0, kTx1};
+constexpr uint32_t kTpgZero[6] = {0x30, 0x38, 0x3c, 0x44, 0x40, 0x48};  // VSYNC/DISPLAY F1 and ACTIVE_V: unused
 // The controller window: AHB +0, AUX +0x200, LINK +0x1000, P0 +0x2000.
-constexpr uint32_t kAhb = 0x0, kAux = 0x200;
+constexpr uint32_t kAhb = 0x0, kAux = 0x200, kLink = 0x1000, kP0 = 0x2000;
 constexpr uint32_t kIntrStatus = kAhb + 0x20;
 constexpr uint32_t kIntr1Status = 0x9249248u;        // AUX_I2C_DONE bit 3 ... AUX_ERROR bit 27 (dp_reg.h DP_INTERRUPT_STATUS1)
 constexpr uint32_t kAuxErrors = kIntr1Status & ~8u & ~(1u << 24);  // all but DONE and PLL_UNLOCKED
@@ -401,6 +405,317 @@ int i2cRead(uint8_t reg, uint8_t *out, unsigned count) {
     return (int)got;
 }
 
+int i2cWrite(uint8_t reg, uint8_t value) {
+    wr(gSe, kGeniMIrqClear, 0xffffffffu);
+    wr(gSe, kI2cTxLen, 2);
+    wr(gSe, kGeniMCmd0, (kI2cWrite << 27) | ((uint32_t)kRedriver << 9));
+    wr(gSe, kGeniTxFifo, (uint32_t)reg | (uint32_t)value << 8);
+    unsigned got = 0;
+    const uint32_t status = i2cWait(nullptr, 0, &got);
+    if (!status || (status & (kMNack | kMBusProto | kMArbLost | kMIllegal | kMCmdFailure))) {
+        printf("axrpuck dp i2c: write %#x=%#x status %#x\n", reg, value, status);
+        return -1;
+    }
+    return 0;
+}
+
+// ---- stage 3 ----
+
+uint8_t gDpcd[16];
+unsigned gLanes, gRate;  // gRate: DPCD link-rate code, 0x0a HBR or 0x14 HBR2
+bool gEnhanced;
+
+int dpcdWrite(uint32_t address, const uint8_t *bytes, unsigned count) {
+    uint8_t copy[16];
+    for (unsigned i = 0; i < count && i < 16; ++i) copy[i] = bytes[i];
+    uint32_t status = 0;
+    int rc = -1;
+    for (unsigned attempt = 0; attempt < 5 && rc < 0; ++attempt) rc = auxNative(false, address, copy, count, &status);
+    if (rc < 0) printf("axrpuck dp aux: write %#x rc %d intr %#x\n", address, rc, status);
+    return rc;
+}
+int dpcdRead(uint32_t address, uint8_t *bytes, unsigned count) {
+    uint32_t status = 0;
+    int rc = -1;
+    for (unsigned attempt = 0; attempt < 5 && rc < 0; ++attempt) rc = auxNative(true, address, bytes, count, &status);
+    if (rc < 0) printf("axrpuck dp aux: read %#x rc %d intr %#x\n", address, rc, status);
+    return rc;
+}
+
+// NB7VPQ904M in DP mode (nb7vpq904m.c release_lanes with the niobe DT channel values): reg 0, then per channel A..D
+// EQ (0x01+2ch), FLAT_GAIN (0x18+2ch), OUT_COMP (0x02+2ch), LOSS_MATCH (0x19+2ch).
+bool redriverDp() {
+    struct Chan {uint8_t eq, fg, oc, lm;};
+    static const Chan dp[4] = {{0x0a, 0x00, 0x06, 0x02}, {0x0e, 0x03, 0x06, 0x02}, {0x0e, 0x03, 0x06, 0x02}, {0x0a, 0x00, 0x06, 0x02}};
+    static const Chan usb[4] = {{0x08, 0x03, 0x06, 0x01}, {0x0c, 0x03, 0x06, 0x03}, {0x0c, 0x03, 0x06, 0x03}, {0x08, 0x03, 0x06, 0x01}};
+    // 4 lanes: all DP (0xf5). 2 lanes CC1: A,B DP and C,D USB (0xf3); CC2: A,B USB and C,D DP (0xf1).
+    const uint8_t mode = gLanes == 4 ? 0xf5 : (gOrientation ? 0xf1 : 0xf3);
+    int rc = i2cWrite(0x00, mode);
+    for (unsigned ch = 0; ch < 4 && !rc; ++ch) {
+        const bool isDp = gLanes == 4 || (gOrientation ? ch >= 2 : ch < 2);
+        const Chan &c = isDp ? dp[ch] : usb[ch];
+        rc |= i2cWrite((uint8_t)(0x01 + 2 * ch), c.eq);
+        rc |= i2cWrite((uint8_t)(0x18 + 2 * ch), c.fg);
+        rc |= i2cWrite((uint8_t)(0x02 + 2 * ch), c.oc);
+        rc |= i2cWrite((uint8_t)(0x19 + 2 * ch), c.lm);
+    }
+    uint8_t regs[32] = {};
+    const int got = i2cRead(0x00, regs, 32);
+    if (got > 0) hexLine("redriver now", regs, (unsigned)got);
+    return !rc;
+}
+
+// The vendor 4nm PLL (dp_config_vco_rate_4nm, 38.4 MHz reference table) for HBR or HBR2, then dp_pll_prepare.
+bool pllConfigure() {
+    const bool hbr2 = gRate == 0x14;
+    const uint32_t spare0 = gLanes | (gOrientation ? 0x20u : 0x10u);
+    wr(gPhy, kDpPhy + 0xc8, spare0);
+    wr(gPhy, kTx0 + 0x5c, 0x0a);
+    wr(gPhy, kTx1 + 0x5c, 0x0a);
+    wr(gPhy, kDpPhy + 0x14, 0x0f);
+    wr(gPhy, kDpPhy + 0x18, gLanes == 4 ? 0x7d : (gOrientation ? 0x6d : 0x75));
+    struct W {uint16_t off; uint8_t hbr, hbr2;};
+    static const W serdes[] = {
+        {0x17c, 0x15, 0x15}, {0x110, 0x3b, 0x3b}, {0x0e4, 0x02, 0x02}, {0x0e0, 0x0c, 0x0c}, {0x0e8, 0x06, 0x06}, {0x164, 0x30, 0x30},
+        {0x0f4, 0x0f, 0x0f}, {0x078, 0x36, 0x36}, {0x074, 0x16, 0x16}, {0x070, 0x06, 0x06}, {0x03c, 0x03, 0x01}, {0x088, 0x34, 0x46},
+        {0x090, 0x00, 0x00}, {0x094, 0xc0, 0x00}, {0x098, 0x0b, 0x05}, {0x080, 0x07, 0x0f}, {0x084, 0x07, 0x0e}, {0x120, 0x08, 0x08}};
+    for (const W &w : serdes) wr(gPhy, kSerdes + w.off, hbr2 ? w.hbr2 : w.hbr);
+    wr(gPhy, kDpPhy + 0x70, hbr2 ? 0x02 : 0x01);
+    static const W serdes2[] = {{0x174, 0x12, 0x12}, {0x0a0, 0x3f, 0x3f}, {0x0a4, 0x00, 0x00}, {0x140, 0x00, 0x00}, {0x0bc, 0x0a, 0x0a},
+                                {0x07c, 0x14, 0x14}, {0x13c, 0x00, 0x00}, {0x0dc, 0x17, 0x17}, {0x170, 0x0f, 0x0f}, {0x058, 0x71, 0x97},
+                                {0x05c, 0x0c, 0x10}};
+    for (const W &w : serdes2) wr(gPhy, kSerdes + w.off, hbr2 ? w.hbr2 : w.hbr);
+    wr(gPhy, kDpPhy + 0x1c, gOrientation ? 0x4c : 0x5c);
+    wr(gPhy, kDpPhy + 0x24, 0x13);
+    wr(gPhy, kDpPhy + 0x28, 0xa4);
+    static const uint8_t txOff[11] = {0xc8, 0x20, 0x2c, 0x08, 0x1c, 0xc0, 0x60, 0xc4, 0x3c, 0x40, 0x24};
+    static const uint8_t txVal[11] = {0x40, 0x30, 0x3b, 0x0f, 0x03, 0x0f, 0x00, 0x00, 0x0c, 0x0c, 0x04};
+    wr(gPhy, kDpPhy + 0x78, 0x05);
+    for (unsigned i = 0; i < 11; ++i) wr(gPhy, kTx0 + txOff[i], txVal[i]);
+    wr(gPhy, kDpPhy + 0x9c, 0x05);
+    for (unsigned i = 0; i < 11; ++i) wr(gPhy, kTx1 + txOff[i], txVal[i]);
+    if (!gdscOn(rd(gDisp, kDispGdsc))) return false;
+    wr(gPhy, kDpPhy + 0x70, (rd(gPhy, kDpPhy + 0x70) & ~3u) | (hbr2 ? 2u : 1u));
+    // dp_pll_prepare
+    wr(gPhy, kDpPhy + 0x10, 0x01);
+    wr(gPhy, kDpPhy + 0x10, 0x05);
+    wr(gPhy, kDpPhy + 0x10, 0x01);
+    wr(gPhy, kDpPhy + 0x10, 0x09);
+    wr(gPhy, kSerdes + 0x118, 0x20);
+    const bool ready = poll(gPhy, kSerdes + 0x1f8, 1, 1, 10000);
+    const bool freq = poll(gPhy, kSerdes + 0x1d0, 1, 1, 10000);
+    const bool lock = poll(gPhy, kSerdes + 0x1d0, 2, 2, 10000);
+    wr(gPhy, kDpPhy + 0x10, 0x19);
+    const bool tsync = poll(gPhy, kDpPhy + 0xe4, 1, 1, 10000);
+    const bool phyReady = poll(gPhy, kDpPhy + 0xe4, 2, 2, 10000);
+    printf("axrpuck dp pll: %s c_ready %d freq %d lock %d tsync %d phy_ready %d (status %#x cmn %#x)\n", hbr2 ? "HBR2" : "HBR", ready,
+           freq, lock, tsync, phyReady, rd(gPhy, kDpPhy + 0xe4), rd(gPhy, kSerdes + 0x1d0));
+    return ready && lock && phyReady;
+}
+
+// Link and pixel clocks from the PHY PLL: link RCG src 1 /1 (link rate/10), pixel0 src 2 (vco_div 1350 MHz at HBR and HBR2)
+// with M/N 11/100 for 148.5 MHz.
+bool linkClocks() {
+    bool ok = rcgSet(gDisp, kDispLinkRcg, 0x101, "dptx0 link");
+    ok &= branchEnable(gDisp, kDispLink, "dptx0 link");
+    ok &= branchEnable(gDisp, kDispLinkIntf, "dptx0 link_intf");
+    wr(gDisp, kDispPixel0Rcg + 0x8, 0x000b);
+    wr(gDisp, kDispPixel0Rcg + 0xc, 0xffa6);
+    wr(gDisp, kDispPixel0Rcg + 0x10, 0xff9b);
+    ok &= rcgSet(gDisp, kDispPixel0Rcg, 0x2200, "dptx0 pixel0");
+    ok &= branchEnable(gDisp, kDispPixel0, "dptx0 pixel0");
+    printf("axrpuck dp clocks: link %s; link_div %#x\n", ok ? "on" : "INCOMPLETE", rd(gDisp, kDispLinkDiv));
+    return ok;
+}
+
+// dp_catalog_ctrl_late_phy_init (2 lanes: bias per orientation as upstream qmp v4/v6), then the reset of TX levels.
+bool latePhyInit() {
+    uint32_t bias0 = 0x3f, bias1 = 0x3f;
+    if (gLanes == 2) {
+        bias0 = gOrientation ? 0x3f : 0x15;
+        bias1 = gOrientation ? 0x15 : 0x3f;
+    }
+    wr(gPhy, kTx0 + 0x58, 0x10);
+    wr(gPhy, kTx0 + 0x54, bias0);
+    wr(gPhy, kTx1 + 0x58, 0x10);
+    wr(gPhy, kTx1 + 0x54, bias1);
+    wr(gPhy, kDpPhy + 0x10, 0x18);
+    IODelay(2000);
+    wr(gPhy, kDpPhy + 0x10, 0x19);
+    const bool ok = poll(gPhy, kDpPhy + 0xe4, 2, 2, 10000);
+    for (uint32_t tx : kTxBlocks) {
+        wr(gPhy, tx + 0x5c, 0x0a);
+        wr(gPhy, tx + 0x14, 0x27);
+        wr(gPhy, tx + 0x0c, 0x20);
+    }
+    if (!ok) printf("axrpuck dp: late phy init, PHY not ready (%#x)\n", rd(gPhy, kDpPhy + 0xe4));
+    return ok;
+}
+
+// Swing and pre-emphasis (dp_catalog_ctrl_update_vx_px_v420) from the niobe DT tables.
+void setLevels(unsigned v, unsigned p) {
+    static const uint8_t swingLow[16] = {0x07, 0x0f, 0x16, 0x1f, 0x11, 0x1e, 0x1f, 0xff, 0x16, 0x1f, 0xff, 0xff, 0x1f, 0xff, 0xff, 0xff};
+    static const uint8_t preLow[16] = {0x00, 0x0d, 0x14, 0x1a, 0x00, 0x0e, 0x15, 0xff, 0x00, 0x0e, 0xff, 0xff, 0x02, 0xff, 0xff, 0xff};
+    static const uint8_t swingHigh[16] = {0x02, 0x12, 0x16, 0x1a, 0x09, 0x19, 0x1f, 0xff, 0x10, 0x1f, 0xff, 0xff, 0x1f, 0xff, 0xff, 0xff};
+    static const uint8_t preHigh[16] = {0x00, 0x0c, 0x15, 0x1b, 0x02, 0x0e, 0x16, 0xff, 0x02, 0x11, 0xff, 0xff, 0x04, 0xff, 0xff, 0xff};
+    if (v > 3) v = 3;
+    if (v + p > 3) p = 3 - v;
+    const uint8_t *swing = gRate >= 0x14 ? swingHigh : swingLow, *pre = gRate >= 0x14 ? preHigh : preLow;
+    for (uint32_t tx : kTxBlocks) {
+        wr(gPhy, tx + 0x14, 0x2a);
+        wr(gPhy, tx + 0x0c, 0x20);
+        wr(gPhy, tx + 0x14, swing[v * 4 + p] | 0x20u);
+        wr(gPhy, tx + 0x0c, pre[v * 4 + p] | 0x20u);
+    }
+}
+
+// dp_ctrl_configure_source_link_params.
+void sourceLink() {
+    wr(gCtrl, kLink + 0x38, 0xe4);
+    uint32_t main = rd(gCtrl, kLink + 0x00) & ~3u;
+    wr(gCtrl, kLink + 0x00, main);
+    wr(gCtrl, kLink + 0x00, main | 2u);
+    wr(gCtrl, kLink + 0x00, main);
+    wr(gCtrl, kLink + 0x00, main | 1u | 0x02000000u);  // ENABLE | FB_BOUNDARY_SEL
+    wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
+    wr(gCtrl, kLink + 0x44, 0x8);
+}
+
+bool setPattern(unsigned pattern) {  // 1 TPS1, 2 TPS2
+    wr(gCtrl, kLink + 0x04, 1u << (pattern - 1));
+    const bool ok = poll(gCtrl, kLink + 0x40, 1u << (3 + pattern - 1), 1u << (3 + pattern - 1), 10000);
+    if (!ok) printf("axrpuck dp: pattern %u not ready (mainlink_ready %#x)\n", pattern, rd(gCtrl, kLink + 0x40));
+    return ok;
+}
+
+bool train() {
+    const uint8_t bw[2] = {(uint8_t)gRate, (uint8_t)(gLanes | (gEnhanced ? 0x80 : 0))};
+    if (dpcdWrite(0x100, bw, 2) < 0) return false;
+    unsigned v = 0, p = 0;
+    uint8_t status[6] = {};
+    // Clock recovery: TPS1, scrambling off.
+    if (!setPattern(1)) return false;
+    const uint8_t tps1 = 0x21;
+    if (dpcdWrite(0x102, &tps1, 1) < 0) return false;
+    bool cr = false;
+    for (unsigned tries = 0; tries < 10 && !cr; ++tries) {
+        setLevels(v, p);
+        const uint8_t set = (uint8_t)(v | (p << 3) | (v == 3 ? 4 : 0) | (p == 3 ? 0x20 : 0));
+        const uint8_t sets[2] = {set, set};
+        if (dpcdWrite(0x103, sets, gLanes > 2 ? 2 : gLanes) < 0) return false;
+        if (gLanes == 4 && dpcdWrite(0x105, sets, 2) < 0) return false;
+        IODelay(500);
+        if (dpcdRead(0x202, status, 6) < 0) return false;
+        cr = true;
+        for (unsigned lane = 0; lane < gLanes; ++lane) cr &= (status[lane / 2] >> (4 * (lane & 1))) & 1;
+        if (!cr) {
+            unsigned nv = 0, np = 0;
+            for (unsigned lane = 0; lane < gLanes; ++lane) {
+                const uint8_t adj = status[4 + lane / 2] >> (4 * (lane & 1));
+                if ((adj & 3u) > nv) nv = adj & 3u;
+                if (((adj >> 2) & 3u) > np) np = (adj >> 2) & 3u;
+            }
+            v = nv;
+            p = np;
+        }
+    }
+    hexLine("cr status 202", status, 6);
+    if (!cr) {printf("axrpuck dp: clock recovery failed at v%u p%u\n", v, p); return false;}
+    // Channel equalization: TPS2.
+    if (!setPattern(2)) return false;
+    const uint8_t tps2 = 0x22;
+    if (dpcdWrite(0x102, &tps2, 1) < 0) return false;
+    bool eq = false;
+    for (unsigned tries = 0; tries < 6 && !eq; ++tries) {
+        setLevels(v, p);
+        const uint8_t set = (uint8_t)(v | (p << 3) | (v == 3 ? 4 : 0) | (p == 3 ? 0x20 : 0));
+        const uint8_t sets[2] = {set, set};
+        if (dpcdWrite(0x103, sets, gLanes > 2 ? 2 : gLanes) < 0) return false;
+        if (gLanes == 4 && dpcdWrite(0x105, sets, 2) < 0) return false;
+        IODelay(1000);
+        if (dpcdRead(0x202, status, 6) < 0) return false;
+        eq = (status[2] & 1) != 0;  // INTERLANE_ALIGN_DONE
+        for (unsigned lane = 0; lane < gLanes; ++lane) eq &= ((status[lane / 2] >> (4 * (lane & 1))) & 7u) == 7u;
+        if (!eq) {
+            unsigned nv = 0, np = 0;
+            for (unsigned lane = 0; lane < gLanes; ++lane) {
+                const uint8_t adj = status[4 + lane / 2] >> (4 * (lane & 1));
+                if ((adj & 3u) > nv) nv = adj & 3u;
+                if (((adj >> 2) & 3u) > np) np = (adj >> 2) & 3u;
+            }
+            v = nv;
+            p = np;
+        }
+    }
+    hexLine("eq status 202", status, 6);
+    const uint8_t off = 0;
+    dpcdWrite(0x102, &off, 1);
+    wr(gCtrl, kLink + 0x04, 0);
+    printf("axrpuck dp: link training %s at %s x%u v%u p%u\n", eq ? "done" : "FAILED", gRate == 0x14 ? "HBR2" : "HBR", gLanes, v, p);
+    return eq;
+}
+
+// 1920x1080@60 (CEA VIC 16) from the controller's timing engine and test pattern (dp_catalog_panel_timing_cfg, _tpg_cfg).
+bool video() {
+    wr(gCtrl, kLink + 0x1c, 0x04650898);  // TOTAL_HOR_VER
+    wr(gCtrl, kLink + 0x20, 0x002900c0);  // START_HOR_VER_FROM_SYNC
+    wr(gCtrl, kLink + 0x24, 0x0005002c);  // HSYNC_VSYNC_WIDTH_POLARITY (both active high)
+    wr(gCtrl, kLink + 0x28, 0x04380780);  // ACTIVE_HOR_VER
+    wr(gCtrl, kP0 + 0x14, rd(gCtrl, kP0 + 0x14) & ~0x10u);  // no widebus
+    wr(gCtrl, kLink + 0x2c, 0x21);        // MISC0: 8 bpc RGB, sync clock
+    wr(gCtrl, kLink + 0x18, 0x8000);      // NVID
+    wr(gCtrl, kLink + 0x10, gRate == 0x14 ? 0x2333 : 0x4666);  // MVID = 148.5 MHz * 0x8000 / link clock
+    // Transfer unit (upstream _dp_ctrl_calc_tu for 148.5 MHz, 1920 + 280, 24 bpp, 2 lanes; tmp/dp-recipe/upstream/tu_host.c).
+    if (gLanes != 2) {printf("axrpuck dp: no TU values for %u lanes\n", gLanes); return false;}
+    wr(gCtrl, kLink + 0x30, gRate == 0x14 ? 0x26000e : 0xf0021);
+    wr(gCtrl, kLink + 0x4c, gRate == 0x14 ? 0x1f : 0x27);
+    wr(gCtrl, kLink + 0x34, gRate == 0x14 ? 0x41001b : 0x0);
+    // Test pattern generator.
+    wr(gCtrl, kP0 + 0x18, 0x0898002c);
+    wr(gCtrl, kP0 + 0x1c, 0x0025c3f8);
+    wr(gCtrl, kP0 + 0x24, 0x00002af8);
+    wr(gCtrl, kP0 + 0x20, 0);
+    wr(gCtrl, kP0 + 0x28, 0);
+    wr(gCtrl, kP0 + 0x4c, 0x083f00c0);
+    wr(gCtrl, kP0 + 0x50, 0);
+    wr(gCtrl, kP0 + 0x2c, 0x00016118);
+    wr(gCtrl, kP0 + 0x34, 0x0025a13f);
+    for (uint32_t off : kTpgZero) wr(gCtrl, kP0 + off, 0);
+    wr(gCtrl, kP0 + 0x58, 0);
+    wr(gCtrl, kP0 + 0x60, 0x100);
+    wr(gCtrl, kP0 + 0x64, 0x5);
+    wr(gCtrl, kP0 + 0x00, 0x1);
+    setBits(gCtrl, kP0 + 0x10, 1);
+    wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
+    wr(gCtrl, kLink + 0x04, 0x100);  // SEND_VIDEO
+    const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 8000);
+    printf("axrpuck dp: video %s (mainlink_ready %#x state %#x intr %#x/%#x)\n", ok ? "ON" : "not ready", rd(gCtrl, kLink + 0x40),
+           rd(gCtrl, kLink + 0x04), rd(gCtrl, kAhb + 0x20), rd(gCtrl, kAhb + 0x24));
+    return ok;
+}
+
+void stage3() {
+    const unsigned pin = (unsigned)(axrpuck_dp_state & 0x3f);
+    gLanes = (pin == 3 || pin == 5) ? 4 : 2;
+    if ((gDpcd[2] & 0x1f) < gLanes) gLanes = gDpcd[2] & 0x1f;
+    gEnhanced = (gDpcd[2] & 0x80) != 0;
+    unsigned force = 0;
+    PE_parse_boot_argn("dp-rate", &force, sizeof force);
+    gRate = force == 0x14 && gDpcd[1] >= 0x14 ? 0x14 : 0x0a;
+    if (gDpcd[1] < 0x0a || gLanes != 2) {
+        printf("axrpuck dp: sink max rate %#x lanes %u: need HBR x2\n", gDpcd[1], gLanes);
+        return;
+    }
+    printf("axrpuck dp: stage 3, %s x%u%s\n", gRate == 0x14 ? "HBR2" : "HBR", gLanes, gEnhanced ? " enhanced framing" : "");
+    if (!gI2cReady || !redriverDp()) {printf("axrpuck dp: redriver not set, stopping\n"); return;}
+    if (!pllConfigure()) return;
+    if (!linkClocks()) return;
+    if (!latePhyInit()) return;
+    sourceLink();
+    if (!train()) return;
+    video();
+}
+
 void stage2() {
     const int32_t state = axrpuck_dp_state;
     gOrientation = (state >> 8) & 1;
@@ -426,6 +741,7 @@ void stage2() {
     }
     printf("axrpuck dp aux: DPCD read rc %d intr %#x\n", rc, status);
     if (rc > 0) hexLine("dpcd 000", dpcd, 16);
+    for (unsigned i = 0; i < 16; ++i) gDpcd[i] = dpcd[i];
 
     gI2cReady = i2cInit();
     if (gI2cReady) {
@@ -433,6 +749,23 @@ void stage2() {
         rc = i2cRead(0x00, regs, 32);
         if (rc > 0) hexLine("redriver 00", regs, (unsigned)rc);
         else printf("axrpuck dp redriver: read rc %d\n", rc);
+    }
+    if (gMode >= 3) {
+        if (gDpcd[0]) stage3();
+        else {
+            // No DPCD yet: the redriver may gate AUX too. Set it and try again.
+            const unsigned pin = (unsigned)(axrpuck_dp_state & 0x3f);
+            gLanes = (pin == 3 || pin == 5) ? 4 : 2;
+            if (gI2cReady && redriverDp()) {
+                IOSleep(20);
+                rc = dpcdRead(0x0, dpcd, 16);
+                if (rc > 0) {
+                    hexLine("dpcd 000", dpcd, 16);
+                    for (unsigned i = 0; i < 16; ++i) gDpcd[i] = dpcd[i];
+                    stage3();
+                }
+            }
+        }
     }
 }
 
