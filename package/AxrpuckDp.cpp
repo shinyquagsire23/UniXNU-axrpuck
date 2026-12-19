@@ -713,6 +713,34 @@ bool video() {
     return ok;
 }
 
+// Two dumps 50 ms apart: which P0/LINK registers move (a running timing engine, FIFO status).
+void blockDump(const char *what, uint32_t base, unsigned words) {
+    char text[64 * 9 + 1];
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        size_t at = 0;
+        for (unsigned i = 0; i < words && at + 10 < sizeof text; ++i)
+            at += (size_t)snprintf(text + at, sizeof text - at, "%x ", rd(gCtrl, base + 4 * i));
+        printf("axrpuck dp %s %c: %s\n", what, pass ? 'b' : 'a', text);
+        if (!pass) IOSleep(50);
+    }
+}
+// Second try: SEND_VIDEO on the idle link first, then the test pattern (the DPU path starts its source before SEND_VIDEO, but
+// the P0 timing engine may want the link in video state first).
+bool videoRetry() {
+    wr(gCtrl, kLink + 0x04, 0);
+    wr(gCtrl, kP0 + 0x10, 0);
+    wr(gCtrl, kP0 + 0x00, 0);
+    IOSleep(20);
+    wr(gCtrl, kLink + 0x04, 0x100);
+    IOSleep(1);
+    wr(gCtrl, kP0 + 0x00, 0x1);
+    wr(gCtrl, kP0 + 0x10, 0x101);
+    const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 250000);
+    printf("axrpuck dp: video retry %s (mainlink_ready %#x state %#x intr2 %#x)\n", ok ? "ON" : "not ready", rd(gCtrl, kLink + 0x40),
+           rd(gCtrl, kLink + 0x04), rd(gCtrl, kAhb + 0x24));
+    return ok;
+}
+
 void stage3() {
     const unsigned pin = (unsigned)(axrpuck_dp_state & 0x3f);
     gLanes = (pin == 3 || pin == 5) ? 4 : 2;
@@ -732,7 +760,10 @@ void stage3() {
     if (!latePhyInit()) return;
     sourceLink();
     if (!train()) return;
-    video();
+    if (video()) return;
+    blockDump("p0", kP0, 40);
+    blockDump("link", kLink, 32);
+    if (!videoRetry()) blockDump("p0 retry", kP0, 40);
 }
 
 void stage2() {
