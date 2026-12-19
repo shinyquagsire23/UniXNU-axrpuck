@@ -1100,7 +1100,19 @@ void cpuCopyRate(const char *when) {
         absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
         if (ns < best) best = ns;
     }
-    printf("axrpuck dp cpu copy %s: 4 MiB in %llu us (%llu MB/s)\n", when, best / 1000, best ? (4ull << 20) * 1000 / best : 0);
+    // ALU only: 20M dependent adds, no memory traffic.
+    uint64_t spin = ~0ull, acc = 1;
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint64_t t0 = mach_absolute_time();
+        for (uint32_t n = 0; n < 20000000; ++n) __asm__ volatile("add %0, %0, %1" : "+r"(acc) : "r"((uint64_t)n));
+        uint64_t ns;
+        absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+        if (ns < spin) spin = ns;
+    }
+    uint64_t mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    printf("axrpuck dp cpu copy %s: 4 MiB in %llu us (%llu MB/s); 20M adds in %llu us; mpidr %#llx\n", when, best / 1000,
+           best ? (4ull << 20) * 1000 / best : 0, spin / 1000, mpidr & 0xffffff);
 }
 
 // SSPP DMA0 fetching the GOP framebuffer (linear XRGB8888 = B,G,R,X bytes; upstream dpu_hw_sspp setup_format/rects/pe/address).
@@ -1160,7 +1172,7 @@ void dpuScanout() {
     dpuStatus("sent");
     if (!ready) return;
     printf("axrpuck dp: border colour up; fetch in 20 s\n");
-    IOSleep(20000);
+    for (unsigned i = 0; i < 10; ++i) {cpuCopyRate("border"); IOSleep(2000);}
     if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
     // Step the fetch up (the first full-frame fetch ended in an interrupts-masked timeout panic): 64x64, half, full.
     // Underflow test: the full-frame fetch showed a uniform (0,0,67), Android's INTF_0 underflow colour is 0xff (blue). Paint
@@ -1173,6 +1185,7 @@ void dpuScanout() {
     for (const auto &step : kSteps) {
         printf("axrpuck dp: %s for %u ms\n", step.name, step.ms);
         dma0Fetch(step.w, step.h);
+        if (step.w == 64) {IOSleep(50); cpuCopyRate("64x64 +50ms");}
         IOSleep(200);
         dpuStatus(step.name);
         dispDomainFaults(step.name);
