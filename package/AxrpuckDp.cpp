@@ -18,6 +18,8 @@
 #include <pexpert/pexpert.h>
 #include "AxrpuckAdsp.h"
 
+extern "C" vm_offset_t ml_static_vtop(vm_offset_t);
+
 namespace {
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va; uint64_t base, size;};
@@ -971,6 +973,109 @@ bool smmuDisplayPhysical() {
     return physical;
 }
 
+// Private S1 domain for MDSS0's unsecure stream (SID 0x1c00, mask 0x2), shaped like QcomXnuUsbDebug's QcomUsbDmaDomain:
+// a free context bank and SMR slot (nothing else covers the SID, bank unreferenced, translation off, FSR idle), the same
+// CBA2R/CBAR/TCR2/TCR/MAIR/SCTLR values, the same write order (bank, TLBIASID + sync, SCTLR, S2CR, SMR, verify, SMR valid).
+// The tables map only the GOP framebuffer: IOVA 0xb8000000 = PA, 4 x 2 MiB read-only non-cacheable blocks. No bypass.
+alignas(4096) uint8_t gDispTables[8192];
+struct DispDomain {bool live; unsigned slot, cb; uint16_t asid; uint32_t cbBase;} gDispDomain;
+void wr64(const Window &w, uint32_t offset, uint64_t value) {
+    *reinterpret_cast<volatile uint64_t *>(w.va + offset) = value;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+uint64_t rd64(const Window &w, uint32_t offset) {return *reinterpret_cast<volatile uint64_t *>(w.va + offset);}
+
+bool dispDomainInstall() {
+    if (gDispDomain.live) return true;
+    if (!gSmmu.va && !mapWindow(gSmmu, 0x15000000, 0x100000)) return false;
+    const uint64_t l1 = ml_static_vtop((vm_offset_t)gDispTables), l2 = ml_static_vtop((vm_offset_t)(gDispTables + 4096));
+    if (!l1 || l2 != l1 + 4096 || (l1 & 0xfff)) {printf("axrpuck dp smmu: tables not contiguous (%#llx %#llx)\n", l1, l2); return false;}
+    uint64_t *t = reinterpret_cast<uint64_t *>(gDispTables);
+    memset(gDispTables, 0, sizeof gDispTables);
+    t[(kGopPa >> 30) & 3] = l2 | 3;
+    for (unsigned b = 0; b < 4; ++b) t[512 + ((kGopPa >> 21) & 511) + b] = (uint64_t)(kGopPa + (b << 21)) | 0x0060000000000ec5ull;
+    for (uintptr_t a = (uintptr_t)gDispTables; a < (uintptr_t)gDispTables + sizeof gDispTables; a += 64)
+        __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    const uint32_t cr0 = rd(gSmmu, 0), id0 = rd(gSmmu, 0x20), id1 = rd(gSmmu, 0x24), id2 = rd(gSmmu, 0x28);
+    if ((cr0 >> 3) & 1) {printf("axrpuck dp smmu: extended stream ids, not handled\n"); return false;}
+    const unsigned nsmr = id0 & 0xff, ncb = id1 & 0xff, ns2 = (id1 >> 16) & 0xff;
+    const uint32_t shift = (id1 >> 31) ? 16 : 12, pages = 2u << ((id1 >> 28) & 7), gr1 = 1u << shift;
+    if (nsmr > 128 || ncb > 128 || (((uint64_t)pages + ncb) << shift) > gSmmu.size) return false;
+    bool used[128] = {};
+    unsigned slot = ~0u;
+    for (unsigned n = 0; n < nsmr; ++n) {
+        const uint32_t smr = rd(gSmmu, 0x800 + 4 * n), s2cr = rd(gSmmu, 0xc00 + 4 * n);
+        if (!(smr >> 31)) {if (slot == ~0u) slot = n; continue;}
+        if ((s2cr & 0xff) < ncb) used[s2cr & 0xff] = true;
+        const uint32_t id = smr & 0x7fff, mask = (smr >> 16) & 0x7fff;
+        if (!((0x1c00u ^ id) & ~mask & 0x7fff) || !((0x1c02u ^ id) & ~mask & 0x7fff)) {
+            printf("axrpuck dp smmu: smr[%u] %#x already covers the display stream\n", n, smr);
+            return false;
+        }
+    }
+    bool asidUsed[0x100] = {};  // ASIDs 0xfc00..0xfcff
+    for (unsigned i = 0; i < ncb; ++i) {
+        const uint32_t cbar = rd(gSmmu, gr1 + 4 * i);
+        if (((cbar >> 16) & 3) == 3 && ((cbar >> 8) & 0xff) < ncb) used[(cbar >> 8) & 0xff] = true;
+        if (((cbar >> 16) & 3) == 0) continue;
+        const uint32_t base = (pages + i) << shift;
+        for (uint32_t off = 0x20; off <= 0x28; off += 8) {
+            const uint16_t a = (uint16_t)(rd64(gSmmu, base + off) >> 48);
+            if ((a & 0xff00) == 0xfc00) asidUsed[a & 0xff] = true;
+        }
+    }
+    unsigned cb = ~0u;
+    for (unsigned i = ns2; i < ncb; ++i) {
+        if (used[i]) continue;
+        const uint32_t base = (pages + i) << shift;
+        if (rd(gSmmu, base) & 1) continue;
+        if (rd(gSmmu, base + 0x58) & 0xc00001feu) continue;
+        cb = i;
+        break;
+    }
+    uint16_t asid = 0;
+    for (unsigned a = 0xff; a > 0; --a) if (!asidUsed[a]) {asid = (uint16_t)(0xfc00 | a); break;}
+    if (slot == ~0u || cb == ~0u || !asid) {printf("axrpuck dp smmu: no free slot/bank/asid (%u %u %#x)\n", slot, cb, asid); return false;}
+    const uint32_t base = (pages + cb) << shift;
+    printf("axrpuck dp smmu: display domain: smr slot %u, bank %u (%#x), asid %#x, tables %#llx\n", slot, cb, base, asid, l1);
+    const uint32_t ps = id2 & 15;
+    wr(gSmmu, gr1 + 0x800 + 4 * cb, 1);                                       // CBA2R: VA64
+    wr(gSmmu, gr1 + 4 * cb, 0x1f300);                                         // CBAR: S1 translate, S2 bypass, WB, NSH
+    wr(gSmmu, base + 0x10, (rd(gSmmu, base + 0x10) & ~0x38017u) | 0x38010u | ps);  // TCR2: SEP, AS (16-bit ASID), PASize
+    wr(gSmmu, base + 0x30, 0x803520);                                         // TCR: EPD1, IS, WBWA walks, T0SZ 32
+    wr64(gSmmu, base + 0x20, l1 | ((uint64_t)asid << 48));                    // TTBR0
+    wr64(gSmmu, base + 0x28, (uint64_t)asid << 48);                           // TTBR1
+    wr(gSmmu, base + 0x38, 0x44ff);                                           // MAIR0: 0 normal WBWA, 1 normal NC
+    wr(gSmmu, base + 0x3c, 0);
+    wr(gSmmu, base + 0x34, 0);
+    wr(gSmmu, base + 0x610, asid);                                            // TLBIASID
+    wr(gSmmu, base + 0x7f0, 0xffffffffu);                                     // TLBSYNC
+    unsigned spins = 0;
+    while ((rd(gSmmu, base + 0x7f4) & 1) && spins++ < 1000) IODelay(1);
+    if (spins >= 1000) {printf("axrpuck dp smmu: TLB sync timeout\n"); return false;}
+    wr(gSmmu, base, 0x27);                                                    // SCTLR: CFRE AFE TRE M
+    wr(gSmmu, 0xc00 + 4 * slot, cb);                                          // S2CR: translate via cb
+    wr(gSmmu, 0x800 + 4 * slot, 0x00021c00);                                  // SMR, not yet valid
+    if (rd(gSmmu, 0xc00 + 4 * slot) != cb || rd(gSmmu, 0x800 + 4 * slot) != 0x00021c00 || rd(gSmmu, base) != 0x27 ||
+        (rd(gSmmu, base + 0x58) & 0xc00001feu)) {
+        printf("axrpuck dp smmu: readback mismatch (s2cr %#x smr %#x sctlr %#x fsr %#x)\n", rd(gSmmu, 0xc00 + 4 * slot),
+               rd(gSmmu, 0x800 + 4 * slot), rd(gSmmu, base), rd(gSmmu, base + 0x58));
+        return false;
+    }
+    wr(gSmmu, 0x800 + 4 * slot, 0x80021c00);                                  // SMR valid: SID 0x1c00 mask 0x2
+    gDispDomain = {true, slot, cb, asid, base};
+    printf("axrpuck dp smmu: display domain live (smr %#x s2cr %#x ttbr0 %#llx)\n", rd(gSmmu, 0x800 + 4 * slot),
+           rd(gSmmu, 0xc00 + 4 * slot), rd64(gSmmu, base + 0x20));
+    return true;
+}
+void dispDomainFaults(const char *when) {
+    if (!gDispDomain.live) return;
+    const uint32_t b = gDispDomain.cbBase;
+    printf("axrpuck dp smmu %s: fsr %#x far %#llx fsynr0 %#x\n", when, rd(gSmmu, b + 0x58), rd64(gSmmu, b + 0x60), rd(gSmmu, b + 0x68));
+}
+
 // SSPP DMA0 fetching the GOP framebuffer (linear XRGB8888 = B,G,R,X bytes; upstream dpu_hw_sspp setup_format/rects/pe/address).
 void dma0Fetch() {
     const uint32_t d = kMdpDma0;
@@ -1029,13 +1134,14 @@ void dpuScanout() {
     if (!ready) return;
     printf("axrpuck dp: border colour up; fetch in 20 s\n");
     IOSleep(20000);
-    if (!smmuDisplayPhysical()) {printf("axrpuck dp: display stream is translated; not fetching (needs a DPU SMMU domain)\n"); return;}
+    if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
     dma0Fetch();
     IOSleep(100);
     dpuStatus("fetch");
+    dispDomainFaults("fetch");
     IOSleep(1000);
     dpuStatus("fetch +1s");
-    smmuDisplayPhysical();
+    dispDomainFaults("fetch +1s");
 }
 
 void stage3() {
