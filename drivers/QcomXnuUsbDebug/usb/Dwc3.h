@@ -90,6 +90,9 @@ int dwc3_recover(struct dwc3 *dev);
  * SOF frame number. */
 /* SETUP packets received and endpoint commands that failed, since init (link diagnostics). */
 void dwc3_link_counts(const struct dwc3 *dev, uint32_t *setups, uint32_t *command_failures);
+/* EP0/EP1 endpoint events and XferNotReady events since init, and the first endpoint command that failed since
+ * dwc3_reinit (ep << 12 | command << 8 | status << 4 | 1; status 15: the command never completed; 0: none). */
+void dwc3_link_diag(const struct dwc3 *dev, uint32_t out[3]);
 int dwc3_soft_disconnect(struct dwc3 *dev);
 int dwc3_reinit(struct dwc3 *dev, int full_speed);
 /* Device events since init: [0] USB resets, [1] connect-done, [2] disconnects, [3] the last connect speed (DSTS). */

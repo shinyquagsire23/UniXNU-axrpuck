@@ -1108,6 +1108,7 @@ static struct {
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
     uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd, observe_setups, observe_failures, observe_pollerr;
+    uint32_t observe_diag[3];
     unsigned int observing, beaconing, frame_moved, detach_seen, attach_seen, bit, on, gap;
     unsigned int usbin_and, usbin_or, usbin_error;   /* every USBIN status read since the link was last good */
 } link;
@@ -1217,35 +1218,37 @@ static void link_recover_owned(unsigned int attempt)
  * (the qcom-usb-link-park test). Each bit is an off period between 5 s on periods; while the pull-up is on the host
  * tries to enumerate and logs a SET_ADDRESS failure every 1-4 s (macOS: AppleUSBXHCICommandRing::setAddress), so the
  * gaps between those log lines carry the bits: off 6 s = 0, off 13 s = 1, off 24 s = start of a word.
- * tmp/scripts/beacon_decode.py decodes it on the host. The word is short (the system tends to panic a minute or two
+ * tmp/scripts/beacon_decode.py decodes it on the host. The word is short (the system can panic a minute or two
  * after its USB disk goes away) and leads with what matters most, least significant bit first, all about the 6 s
- * after the re-init: 0 a SETUP packet arrived, 1 the host's frame number moved (SOFs reached the controller),
- * 2 the last connect-done was high speed, 3 an endpoint command failed, 4 a poll failed, 5 detach seen (USBIN plug-in
- * clear), 6 attach seen, 7 APSD done, 8 USBIN plug-in clear in some read, 9 a USBIN read failed, 10-11 the number of
- * set bits in 0-9, mod 4. (Earlier finding, 2026-12-18: 15+ USB resets and some connect-dones in that window.) */
+ * after the re-init: 0-3 the first endpoint command that failed since the re-init (DEPCMD type; 0 none), 4-6 its
+ * endpoint (7: 7 or more), 7-10 its status (15: it never completed), 11 an EP0/EP1 event arrived, 12 an EP0/EP1
+ * XferNotReady arrived, 13 a SETUP packet arrived, 14 the host's frame number moved (SOFs reached the controller),
+ * 15 the last connect-done was high speed, 16 an endpoint command failed, 17 a poll failed, 18-19 the number of set
+ * bits in 0-17, mod 4. 2026-12-18 findings, before the EP0 reset fix: 15+ USB resets and connect-dones (high speed)
+ * in that window, SOFs arriving, no SETUP, a failed endpoint command; the USBIN plug-in bit never cleared. */
 #define LINK_OBSERVE_SECONDS 6u
-#define LINK_BEACON_BITS 12u
+#define LINK_BEACON_BITS 20u
 static uint32_t link_word(void)
 {
-    uint32_t w, count = 0, i;
-    w = link.word & 0x1fu;                   /* the controller's view, from link_beacon_start */
-    w |= link.detach_seen ? 1u << 5 : 0u;
-    w |= link.attach_seen ? 1u << 6 : 0u;
-    w |= ((link.apsd >> 16) & 1u) << 7;
-    w |= (link.usbin_and & LINK_USBIN_PLUGIN) ? 0u : 1u << 8;
-    w |= link.usbin_error ? 1u << 9 : 0u;
-    for (i = 0; i < 10u; i++) count += (w >> i) & 1u;
-    return w | ((count & 3u) << 10);
+    uint32_t w = link.word & 0x3ffffu, count = 0, i;
+    for (i = 0; i < 18u; i++) count += (w >> i) & 1u;
+    return w | ((count & 3u) << 18);
 }
 static void link_beacon_start(uint64_t now)
 {
-    uint32_t events[4], setups = 0, failures = 0;
+    uint32_t events[4], setups = 0, failures = 0, diag[3], first, ep;
     char line[96], *p;
     dwc3_link_events(native.core, events);
     dwc3_link_counts(native.core, &setups, &failures);
-    link.word = (setups != link.observe_setups ? 1u : 0u) | (link.frame_moved ? 2u : 0u) |
-                (events[1] != link.observe_events[1] && events[3] == 0u ? 4u : 0u) |
-                (failures != link.observe_failures ? 8u : 0u) | (usb_poll_errors != link.observe_pollerr ? 16u : 0u);
+    dwc3_link_diag(native.core, diag);
+    first = diag[2];
+    ep = (first >> 12) & 31u;
+    link.word = (first ? ((first >> 8) & 15u) | (ep > 7u ? 7u : ep) << 4 | ((first >> 4) & 15u) << 7 : 0u) |
+                (diag[0] != link.observe_diag[0] ? 1u << 11 : 0u) | (diag[1] != link.observe_diag[1] ? 1u << 12 : 0u) |
+                (setups != link.observe_setups ? 1u << 13 : 0u) | (link.frame_moved ? 1u << 14 : 0u) |
+                (events[1] != link.observe_events[1] && events[3] == 0u ? 1u << 15 : 0u) |
+                (failures != link.observe_failures ? 1u << 16 : 0u) |
+                (usb_poll_errors != link.observe_pollerr ? 1u << 17 : 0u);
     link.beacon_rst_base = events[0];
     link.word = link_word();
     link.beaconing = 1;
@@ -1267,6 +1270,7 @@ static void link_observe_start(void)
     link.observe_at = counter();
     dwc3_link_events(native.core, link.observe_events);
     dwc3_link_counts(native.core, &link.observe_setups, &link.observe_failures);
+    dwc3_link_diag(native.core, link.observe_diag);
     link.observe_pollerr = usb_poll_errors;
     link.observe_frame = dwc3_frame(native.core);
     link.frame_moved = 0;

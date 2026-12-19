@@ -43,6 +43,7 @@ struct dwc3 {
     uint8_t zlp_pending, running, initialized, full_speed, usb31, force_full_speed;
     uint32_t link_events[4]; /* USB reset, connect done, disconnect, last connect speed (dwc3_link_events) */
     uint32_t setups, command_failures; /* SETUP packets received, endpoint commands that failed (dwc3_link_counts) */
+    uint32_t ep0_events, ep0_not_ready, first_failure; /* dwc3_link_diag; first_failure clears on dwc3_reinit */
     int failed;
     uint32_t events, commands, last_event;
     uint64_t dropped;
@@ -217,7 +218,13 @@ static int ep_command(struct dwc3 *d, unsigned ep, uint32_t cmd,
         d->resource[ep] = DWC3_DEPCMD_GET_RSC_IDX(result);
 out:
     if (phy & suspend) wr(d, DWC3_GUSB2PHYCFG(0), phy);
-    if (ret) d->command_failures++;
+    if (ret) {
+        d->command_failures++;
+        /* ep << 12 | command << 8 | status << 4 | 1 (15 << 4: CMDACT never cleared) */
+        if (!d->first_failure)
+            d->first_failure = (ep & 31u) << 12 | (cmd & 15u) << 8 |
+                               (ret == -3 ? 15u : (rd(d, DWC3_DEPCMD(ep)) >> 12) & 15u) << 4 | 1u;
+    }
     return ret;
 }
 static int end_transfer(struct dwc3 *d, unsigned ep)
@@ -465,15 +472,22 @@ static int device_event(struct dwc3 *d, unsigned event)
     else if (event == DWC3_DEVT_CONNECTDONE) d->link_events[1]++;
     else if (event == DWC3_DEVT_DISCONN) d->link_events[2]++;
     if (event == DWC3_DEVT_USBRST || event == DWC3_DEVT_DISCONN) {
+        /* A SETUP transfer armed on EP0 stays armed in the controller across a USB reset (Linux
+         * dwc3_gadget_reset_interrupt leaves it, and CONNECTDONE does not restart it). Forgetting it here
+         * made the next CONNECTDONE start a second one, which the controller refuses: EP0 then never took
+         * another SETUP and the host's SET_ADDRESS failed until "persistent enumeration failures". It
+         * took a second reset without a SETUP in between to happen, as after a cable replug. */
+        const int keep_setup = d->control_state == CTRL_SETUP && d->active[0];
         d->configured = d->dtr = d->zlp_pending = 0;
         rx_reset(d);
         if (end_noncontrol(d)) return -4;
         vendor_reset(d);
         /* EP0 SETUP/STATUS have special hardware rules; only an active DATA
          * transfer needs ENDTRANSFER before resetting the control state. */
-        if (d->control_state == CTRL_IN_ACTIVE && end_transfer(d, 1)) return -4;
-        if (d->control_state == CTRL_OUT_ACTIVE && end_transfer(d, 0)) return -4;
+        if (!keep_setup && d->active[0] && end_transfer(d, 0)) return -4;
+        if (d->active[1] && end_transfer(d, 1)) return -4;
         for (i = 0; i < EP_COUNT; i++) d->active[i] = 0;
+        d->active[0] = (uint8_t)keep_setup;
         wr(d, DWC3_DALEPENA, 3);
         wr(d, DWC3_DCFG, rd(d, DWC3_DCFG) & ~DWC3_DCFG_DEVADDR_MASK);
         d->control_state = CTRL_SETUP;
@@ -494,6 +508,7 @@ static int device_event(struct dwc3 *d, unsigned event)
         if (d->vendor &&
             (configure_ep(d, EP_VIN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
              configure_ep(d, EP_VOUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1))) return -4;
+        if (d->control_state == CTRL_SETUP && d->active[0]) return 0;   /* still armed from before the reset */
         return setup_phase(d);
     }
     if (event == DWC3_DEVT_EVNTOVERFLOW || event == DWC3_DEVT_ERRTICERR) return -7;
@@ -528,6 +543,10 @@ static int handle_event(struct dwc3 *d, uint32_t event)
     status = (event >> 12) & 15u;
     if (ep >= d->ep_limit || ep == 2) {
         trace(d, DWC3_TRACE_BAD_EVENT, event, 1); return 0;
+    }
+    if (ep < 2) {
+        d->ep0_events++;
+        if (type == DWC3_DEPEVT_XFERNOTREADY) d->ep0_not_ready++;
     }
     if (type == DWC3_DEPEVT_XFERCOMPLETE) {
         if (!d->active[ep]) return 0;
@@ -726,6 +745,12 @@ int dwc3_recover(struct dwc3 *d)
     pending = rd(d, DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK;
     if (pending) wr(d, DWC3_GEVNTCOUNT(0), pending);
     d->event_offset = 0;
+    /* EP0 is configured again below: end what it has armed first (a SETUP included), so the SETUP
+     * armed again afterwards (here, or by the next CONNECTDONE) is the only one. */
+    (void)end_transfer(d, 0);
+    (void)end_transfer(d, 1);
+    d->active[0] = d->active[1] = 0;
+    d->control_state = CTRL_SETUP;
     /* Re-run the endpoint configuration exactly as dwc3_init does. Clearing the latch alone
      * leaves the controller on the bus with stalled endpoints: a DEPCFG or DEPSTARTCFG that
      * never completed, or a transfer nothing ever ended. That state recovers on paper and
@@ -748,7 +773,7 @@ int dwc3_recover(struct dwc3 *d)
     if (!d->running) {
         wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_RUN_STOP);
         d->running = 1;
-    }
+    } else (void)setup_phase(d);   /* still on the bus: no CONNECTDONE is coming to arm it */
     d->failed = 0;
     return 0;
 }
@@ -782,6 +807,7 @@ int dwc3_reinit(struct dwc3 *d, int full_speed)
     d->event_offset = 0;
     d->running = 0;
     d->force_full_speed = full_speed != 0;
+    d->first_failure = 0;
     ret = program(d, interrupts);
     d->failed = ret;
     return ret;
@@ -795,6 +821,12 @@ void dwc3_link_counts(const struct dwc3 *d, uint32_t *setups, uint32_t *command_
 {
     if (setups) *setups = d ? d->setups : 0;
     if (command_failures) *command_failures = d ? d->command_failures : 0;
+}
+void dwc3_link_diag(const struct dwc3 *d, uint32_t out[3])
+{
+    out[0] = d ? d->ep0_events : 0;
+    out[1] = d ? d->ep0_not_ready : 0;
+    out[2] = d ? d->first_failure : 0;
 }
 int dwc3_configured(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured; }
 /* DSTS.SOFFN (bits 17:3): the host's (micro)frame number, which only advances while a host drives the bus. */
