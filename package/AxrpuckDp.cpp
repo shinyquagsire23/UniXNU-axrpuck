@@ -71,7 +71,7 @@ constexpr uint32_t kDispLinkDiv = 0x8188, kDispPixel0 = 0x8050, kDispPixel0Rcg =
 bool clockOn(uint32_t cbcr) {return !(cbcr >> 31);}
 bool gdscOn(uint32_t gdscr) {return gdscr >> 31;}
 
-Window gGcc, gTcsr, gTlmm, gDisp, gQup, gSe, gPhy, gCtrl;
+Window gGcc, gTcsr, gTlmm, gDisp, gQup, gSe, gPhy, gCtrl, gIntf;
 unsigned gMode;
 bool gDcxVoted;
 
@@ -787,6 +787,52 @@ bool videoRetry() {
     return ok;
 }
 
+// MDP core clock at XO (RCG 0x80d8 CFG 1, CBCR 0x800c): the DPU registers and the INTF timing engine run on it.
+bool mdpClock() {
+    bool ok = rcgSet(gDisp, 0x80d8, 0x1, "mdp");
+    ok &= branchEnable(gDisp, 0x800c, "mdp");
+    printf("axrpuck dp: mdp clock %s\n", ok ? "on (xo)" : "FAILED");
+    return ok;
+}
+// DPU INTF_0 (DP, MDP+0x35000 [niobe DT sde-intf-off]) timing for 1080p60 with the upstream DP adjustment
+// (dpu_hw_intf_setup_timing_engine); with no layer mixer behind it the interface sends its underflow colour.
+void intfPath() {
+    if (!gIntf.va && !mapWindow(gIntf, 0xae35000, 0x1000)) {printf("axrpuck dp: intf map failed\n"); return;}
+    wr(gCtrl, kLink + 0x04, 0);
+    wr(gCtrl, kP0 + 0x00, 0);
+    wr(gCtrl, kP0 + 0x10, 0x100);
+    IOSleep(5);
+    printf("axrpuck dp intf0 before: te %#x cfg %#x status %#x frames %#x\n", rd(gIntf, 0x0), rd(gIntf, 0x4), rd(gIntf, 0x26c),
+           rd(gIntf, 0xac));
+    wr(gIntf, 0x08, 0x0898002c);
+    wr(gIntf, 0x0c, 0x0025c3f8);
+    wr(gIntf, 0x14, 0x00002af8);
+    wr(gIntf, 0x3c, 0x083f00c0);
+    wr(gIntf, 0x1c, 0x00016118);
+    wr(gIntf, 0x24, 0x0025a13f);
+    wr(gIntf, 0x40, 0x083f00c0);
+    wr(gIntf, 0x2c, 0x00016118);
+    wr(gIntf, 0x34, 0x0025a257);
+    wr(gIntf, 0x44, 0);
+    wr(gIntf, 0x48, 0xff);
+    wr(gIntf, 0x4c, 0);
+    wr(gIntf, 0x50, 0);
+    wr(gIntf, 0xa8, 0x3);
+    wr(gIntf, 0x04, rd(gIntf, 0x04) | (3u << 29));
+    wr(gIntf, 0x90, 0x213f);
+    wr(gIntf, 0x60, 0x10);
+    wr(gIntf, 0x64, 0x083f00c0);
+    wr(gIntf, 0x68, 0);
+    wr(gIntf, 0x00, 1);
+    IOSleep(1);
+    wr(gCtrl, kLink + 0x04, 0x100);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        printf("axrpuck dp intf0 %c: te %#x status %#x frames %#x line %#x\n", pass ? 'b' : 'a', rd(gIntf, 0x0), rd(gIntf, 0x26c),
+               rd(gIntf, 0xac), rd(gIntf, 0xb0));
+        IOSleep(50);
+    }
+}
+
 void stage3() {
     const unsigned pin = (unsigned)(axrpuck_dp_state & 0x3f);
     gLanes = (pin == 3 || pin == 5) ? 4 : 2;
@@ -811,7 +857,12 @@ void stage3() {
     frameWatch();
     blockDump("p0", kP0, 40);
     blockDump("link", kLink, 32);
-    if (!videoRetry()) blockDump("p0 retry", kP0, 40);
+    if (!mdpClock()) return;
+    clockReport();
+    if (videoRetry()) return;
+    frameWatch();
+    intfPath();
+    frameWatch();
 }
 
 void stage2() {
