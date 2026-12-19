@@ -32,6 +32,28 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 #define ALTMODE_PAN_ACK 0x11u
 #define DP_SVID 0xff01u
 
+/* The UCSI client (boot-arg ucsi=1) on the same channel: Linux drivers/usb/typec/ucsi/ucsi_glink.c (a reference only). The DSP is the
+ * UCSI PPM; we play a minimal OPM. A write carries the 48-byte UCSI data structure (VERSION 0, CCI 4, CONTROL 8, MESSAGE_IN 16,
+ * MESSAGE_OUT 32) plus a reserved word, a read request is the bare header and its answer the structure plus a return code, and
+ * the PPM signals with UC_UCSI_USBC_NOTIFY_IND {cci, receiver, reserved}. Android's port 0 (the DP-out port) went USB-attach, then
+ * DP alternate mode, only with its UCSI stack running; without one the DSP attached the sink and reported nothing. */
+#define OWNER_UC 32779u
+#define UC_READ_BUF_REQ 0x11u
+#define UC_WRITE_BUF_REQ 0x12u
+#define UC_NOTIFY_IND 0x13u
+#define UCSI_PPM_RESET 0x01u
+#define UCSI_ACK_CC_CI 0x04u
+#define UCSI_SET_NOTIFICATION_ENABLE 0x05u
+#define UCSI_GET_CONNECTOR_STATUS 0x12u
+#define CCI_RESET_COMPLETE (1u << 27)
+#define CCI_BUSY (1u << 28)
+#define CCI_ACK_COMPLETE (1u << 29)
+#define CCI_ERROR (1u << 30)
+#define CCI_COMMAND_COMPLETE (1u << 31)
+enum {UC_OFF, UC_RESET, UC_ENABLE, UC_ACK, UC_IDLE, UC_STATUS, UC_READ, UC_ACK_CHANGE};
+static int gUcsi, gUcState;
+static uint32_t gUcPending, gUcConnector, gUcNotifies, gUcLastCci;
+
 /* [0] channel ups, [1] messages in, [2] messages of other owners, [3] write acks, [4] notifications, [5] PAN_EN sent, [6] PAN_ACK
  * sent, [7] sends refused, [8] last port, [9] orientation, [10] mux, [11] svid, [12] DP byte (pin | hpd << 6 | irq << 7),
  * [13] the last 0x13 word, [14] the last other owner, [15] its opcode */
@@ -64,6 +86,100 @@ static void request(uint32_t cmd, uint32_t arg)
     else native_altmode_stats[6]++;
 }
 
+static void ucsi_send(const uint8_t control[8])
+{
+    uint8_t m[12 + 48 + 4] = {0};
+    put32(m + 0, OWNER_UC);
+    put32(m + 4, TYPE_REQ_RESP);
+    put32(m + 8, UC_WRITE_BUF_REQ);
+    for (unsigned i = 0; i < 8; ++i) m[12 + 8 + i] = control[i];
+    if (axrpuck_adsp_send(gChannel, m, sizeof m)) printf("axrpuck ucsi: command %#x refused by the queue\n", control[0]);
+}
+static void ucsi_command(uint8_t command, uint8_t b2, uint8_t b3)
+{
+    const uint8_t control[8] = {command, 0, b2, b3, 0, 0, 0, 0};
+    ucsi_send(control);
+}
+static void ucsi_read(void)
+{
+    uint8_t m[12] = {0};
+    put32(m + 0, OWNER_UC);
+    put32(m + 4, TYPE_REQ_RESP);
+    put32(m + 8, UC_READ_BUF_REQ);
+    (void)axrpuck_adsp_send(gChannel, m, sizeof m);
+}
+/* Next step when the PPM is idle: a connector that changed gets GET_CONNECTOR_STATUS. */
+static void ucsi_next(void)
+{
+    if (gUcState != UC_IDLE || !gUcPending) return;
+    for (unsigned c = 1; c < 32; ++c) {
+        if (!(gUcPending & (1u << c))) continue;
+        gUcPending &= ~(1u << c);
+        gUcConnector = c;
+        gUcState = UC_STATUS;
+        ucsi_command(UCSI_GET_CONNECTOR_STATUS, (uint8_t)c, 0);
+        return;
+    }
+}
+static void ucsi_notify(uint32_t cci)
+{
+    const uint32_t connector = (cci >> 1) & 0x7fu;
+    gUcNotifies++;
+    gUcLastCci = cci;
+    printf("axrpuck ucsi: cci %#x (connector %u) state %d\n", cci, connector, gUcState);
+    if (connector) gUcPending |= 1u << connector;
+    switch (gUcState) {
+    case UC_RESET:
+        if (cci & CCI_RESET_COMPLETE) {
+            gUcState = UC_ENABLE;
+            ucsi_command(UCSI_SET_NOTIFICATION_ENABLE, 0xe7, 0xdb);  /* Linux UCSI_ENABLE_NTFY_ALL, control bits 31:16 */
+        }
+        break;
+    case UC_ENABLE:
+        if (cci & (CCI_COMMAND_COMPLETE | CCI_ERROR)) {
+            gUcState = UC_ACK;
+            ucsi_command(UCSI_ACK_CC_CI, 0x2, 0);                     /* command complete acknowledge */
+        }
+        break;
+    case UC_ACK:
+    case UC_ACK_CHANGE:
+        if (cci & CCI_ACK_COMPLETE) gUcState = UC_IDLE;
+        break;
+    case UC_STATUS:
+        if (cci & (CCI_COMMAND_COMPLETE | CCI_ERROR)) {
+            gUcState = UC_READ;
+            ucsi_read();
+        }
+        break;
+    default:
+        break;
+    }
+    ucsi_next();
+}
+static void ucsi_receive(const uint8_t *data, uint32_t length, uint32_t opcode)
+{
+    if (opcode == UC_NOTIFY_IND && length >= 16) {
+        ucsi_notify(le32(data + 12));
+    } else if (opcode == UC_READ_BUF_REQ && length >= 12 + 48) {
+        static const char digits[] = "0123456789abcdef";
+        char hex[2 * 16 + 1];
+        for (unsigned i = 0; i < 16; ++i) {
+            hex[2 * i] = digits[data[12 + 16 + i] >> 4];
+            hex[2 * i + 1] = digits[data[12 + 16 + i] & 15];
+        }
+        hex[32] = 0;
+        printf("axrpuck ucsi: connector %u status cci %#x message_in %s\n", gUcConnector, le32(data + 12 + 4), hex);
+        if (gUcState == UC_READ) {
+            gUcState = UC_ACK_CHANGE;
+            ucsi_command(UCSI_ACK_CC_CI, 0x3, 0);                     /* connector change and command complete acknowledge */
+        }
+    } else if (opcode == UC_WRITE_BUF_REQ) {
+        if (length >= 16 && le32(data + 12)) printf("axrpuck ucsi: write answered %#x\n", le32(data + 12));
+    } else {
+        printf("axrpuck ucsi: opcode %#x length %u\n", opcode, length);
+    }
+}
+
 static void hexdump(const uint8_t *data, uint32_t length)
 {
     static const char digits[] = "0123456789abcdef";
@@ -84,7 +200,13 @@ static void state(void *context, int up)
         native_altmode_stats[0]++;
         gUpAt = gBeatAt = mach_absolute_time();
         if (!gDelaySeconds) request(ALTMODE_PAN_EN, 0);
-    }
+        if (gUcsi) {
+            gUcState = UC_RESET;
+            gUcPending = 0;
+            ucsi_command(UCSI_PPM_RESET, 0, 0);
+            printf("axrpuck ucsi: PPM_RESET sent\n");
+        }
+    } else gUcState = UC_OFF;
     gChanged = 1;
 }
 
@@ -94,6 +216,10 @@ static void receive(void *context, const uint8_t *data, uint32_t length)
     native_altmode_stats[1]++;
     if (length < 12) return;
     const uint32_t owner = le32(data), opcode = le32(data + 8);
+    if (owner == OWNER_UC && gUcsi) {
+        ucsi_receive(data, length, opcode);
+        return;
+    }
     if (owner != OWNER_USBC_PAN) {
         native_altmode_stats[2]++;
         native_altmode_stats[14] = (int32_t)owner;
@@ -142,6 +268,7 @@ void axrpuck_altmode_start(void)
     static const AxrpuckAdspClient client = {state, receive};
     native_altmode_stats[8] = native_altmode_stats[9] = native_altmode_stats[10] = native_altmode_stats[12] = -1;
     if (!PE_parse_boot_argn("altmode-delay", &gDelaySeconds, sizeof gDelaySeconds)) gDelaySeconds = 0;
+    if (!PE_parse_boot_argn("ucsi", &gUcsi, sizeof gUcsi)) gUcsi = 0;
     if (gDelaySeconds) printf("axrpuck altmode: PAN_EN %s%d s after channel up\n", gDelaySeconds < 0 ? "never; " : "", gDelaySeconds);
     gChannel = axrpuck_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, NULL);
     printf("axrpuck altmode: channel %s\n", gChannel ? "registered" : "refused");
