@@ -237,6 +237,72 @@ extern "C" int native_ram_block_gpu_addon(const uint8_t **data,uint64_t *bytes)
     return 1;
 }
 
+
+// The hang report's memory views (NativeAdrenoVm::sampleWord and auditRange, Adreno830Start.cpp hangWords and the "hang ib1"
+// audit): DRAM through a throwaway uncached mapping, the CPU's view through the kernel's cacheable physical aperture. Ported from
+// the sheng board (UniXNU-sheng GpuPowerProbe.cpp, int-070/099/100). Read-only apart from DC CIVAC of a line that differs, which
+// writes a dirty line back exactly as an eviction would. Lab log 60: BV's ROQ held zeros at the tail of an IB line the CPU's
+// mapping showed written, so the report has to say which of the two memory views the GPU read.
+extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr,vm_size_t size,unsigned int flags);
+extern "C" void ml_io_unmap(vm_offset_t addr,vm_size_t size);
+extern "C" vm_offset_t phystokv(uint64_t pa);
+extern "C" boolean_t pmap_valid_address(uint64_t pa);
+extern "C" unsigned int pmap_cache_attributes(unsigned int pn);
+extern "C" {
+extern int (*native_adreno_dram_read32)(uint64_t physical,uint32_t *value);
+extern int (*native_adreno_cached_read32)(uint64_t physical,uint32_t *value);
+extern int (*native_adreno_line_audit)(uint64_t physical,size_t bytes,uint32_t *dirty,uint32_t *stale);
+// The XNU cache attribute of the first page that held a dirty line (0x100 | attribute), for the report.
+volatile uint32_t axrpuck_audit_attr;
+}
+namespace {
+constexpr unsigned kWimgIo=0x7;   // VM_WIMG_IO: device memory, uncached
+int dramRead32(uint64_t pa,uint32_t *value)
+{
+    if((pa&3) || !pmap_valid_address(pa))return 1;
+    const vm_offset_t page=ml_io_map_unmappable(vm_offset_t(pa&~uint64_t(0xfff)),0x1000,kWimgIo);
+    if(!page)return 1;
+    *value=*reinterpret_cast<const volatile uint32_t *>(page+(pa&0xffc));
+    ml_io_unmap(page,0x1000);
+    return 0;
+}
+int cachedRead32(uint64_t pa,uint32_t *value)
+{
+    if((pa&3) || !pmap_valid_address(pa))return 1;
+    const vm_offset_t va=phystokv(pa);
+    if(!va)return 1;
+    *value=*reinterpret_cast<const volatile uint32_t *>(va);
+    // Drop the line this read brought in: a stale clean copy would later differ from DRAM and look like a dirty one.
+    __asm__ volatile("dsb sy\n\tdc civac, %0\n\tdsb sy"::"r"(va):"memory");
+    return 0;
+}
+int lineAudit(uint64_t pa,size_t bytes,uint32_t *dirty,uint32_t *stale)
+{
+    if(!bytes || ((pa|bytes)&63) || (pa&0xfff)+bytes>0x1000 || !pmap_valid_address(pa))return 1;
+    const vm_offset_t page=ml_io_map_unmappable(vm_offset_t(pa&~uint64_t(0xfff)),0x1000,kWimgIo);
+    const vm_offset_t cached=phystokv(pa);
+    if(!page || !cached) {if(page)ml_io_unmap(page,0x1000);return 1;}
+    const vm_offset_t dram=page+vm_offset_t(pa&0xfff);
+    for(size_t at=0;at<bytes;at+=64) {
+        const volatile uint64_t *c=reinterpret_cast<const volatile uint64_t *>(cached+at);
+        const volatile uint64_t *d=reinterpret_cast<const volatile uint64_t *>(dram+at);
+        uint64_t copy[8];
+        bool differs=false;
+        for(unsigned i=0;i<8;++i) {copy[i]=c[i];if(copy[i]!=d[i])differs=true;}
+        if(!differs)continue;
+        __asm__ volatile("dsb sy\n\tdc civac, %0\n\tdsb sy"::"r"(cached+at):"memory");
+        bool written=true;
+        for(unsigned i=0;i<8;++i)if(d[i]!=copy[i])written=false;
+        if(written) {
+            if(!*dirty && !axrpuck_audit_attr)axrpuck_audit_attr=0x100|(pmap_cache_attributes(unsigned(pa>>12))&0xff);
+            ++*dirty;
+        } else ++*stale;
+    }
+    ml_io_unmap(page,0x1000);
+    return 0;
+}
+}
+
 extern "C" void axrpuck_gpu_start(void)
 {
     uint32_t enabled=0;
@@ -245,6 +311,9 @@ extern "C" void axrpuck_gpu_start(void)
     pendingLock=IOSimpleLockAlloc();
     pending=static_cast<char (*)[kLineBytes]>(IOMallocZeroData(sizeof(char[kPendingLines][kLineBytes])));
     __atomic_store_n(&pendingReady,pendingLock!=nullptr && pending!=nullptr,__ATOMIC_RELEASE);
+    native_adreno_dram_read32=dramRead32;
+    native_adreno_cached_read32=cachedRead32;
+    native_adreno_line_audit=lineAudit;
     fillBoard(&board);
     parseKnobs(&board);
     printf("a830: niobe-gpu=1: Adreno 831 chip %#x SoC %u, stop %d, profile %u, gmu fw %llu B, sqe %llu B, zap %llu B\n",
