@@ -1,0 +1,37 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1716,6 +1716,11 @@
+    case 8: {
+       device->dev_info = info;
+       device->info = &device->dev_info;
++      /* A831 (axrpuck): new clients hang with BV OPCODEERROR inside runs of generic (event blit) clears (lab log 59).
++       * TU_DEBUG=nogenericclear takes the pre-generic clear paths (CP blits, sysmem/GMEM attachment clears) instead.
++       */
++      if (TU_DEBUG(NO_GENERIC_CLEAR))
++         device->dev_info.props.has_generic_clear = false;
+ 
+       device->usable_gmem_size_gmem =
+          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,7 @@
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "linearstorage", TU_DEBUG_LINEAR_STORAGE },
++   { "nogenericclear", TU_DEBUG_NO_GENERIC_CLEAR },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,7 @@
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_LINEAR_STORAGE           = BITFIELD64_BIT(38),
++   TU_DEBUG_NO_GENERIC_CLEAR         = BITFIELD64_BIT(39),
+ };
+ 
+ struct tu_env {

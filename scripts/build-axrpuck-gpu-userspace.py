@@ -56,7 +56,8 @@ SPLICE = {
     'patches/mesa/turnip-host-import-images.patch': ['turnip-a830-memory.patch'],
 }
 TAIL = ['freedreno-a831-gpu-id.patch', 'turnip-darwin-submit-dsb.patch', 'turnip-darwin-shared-wc.patch',
-        'turnip-early-large-constants.patch', 'turnip-a831-cche-after-ucche.patch', 'turnip-a831-linear-storage.patch']
+        'turnip-early-large-constants.patch', 'turnip-a831-cche-after-ucche.patch', 'turnip-a831-linear-storage.patch',
+        'turnip-a831-no-generic-clear.patch']
 
 
 def run(*command, **kwargs):
