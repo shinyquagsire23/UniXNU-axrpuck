@@ -22,6 +22,8 @@
 #include <libkern/libkern.h>
 #include <pexpert/pexpert.h>
 #include <kern/debug.h>
+#include <kern/clock.h>
+#include <mach/mach_time.h>
 #include "AxrpuckAdsp.h"
 
 namespace {
@@ -50,6 +52,9 @@ constexpr uint32_t kEe = 0, kPpid = 0x8fd;
 // Android with a working link reads 0x11 / 0x01 / 0x11.
 constexpr uint32_t kPpidUsbin = 0x829;
 constexpr uint8_t kApsdStatus = 0x0a, kApsdResult = 0x0b, kUsbinPlugin = 0x10;
+// The two chargers' type-C blocks (SCHG base 0x2500 + 0x600): SID 7 serves port 0 (the DP-out port), SID 8 port 1. Read only,
+// dumped at boot and after the audio DSP starts, to compare with Android's (whether port 0 is left sink-only, for example).
+constexpr uint32_t kPpidTypec[2] = {0x72b, 0x82b};
 constexpr uint32_t kObsEeStride = 0x8000, kObsApidStride = 0x20, kChnApidStride = 0x1000, kApidMap = 0x2000;
 constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kRdata0 = 0x18;
 constexpr uint32_t kOpRead = 1;
@@ -82,6 +87,8 @@ struct {
     volatile uint8_t *obs, *chn;  // this APID's observer (read) and read/write channels
     volatile uint8_t *usbin;      // the charger USBIN APID's observer channel (read only)
     int usbinApid;
+    volatile uint8_t *typec[2];   // the type-C blocks' observer channels (read only)
+    int typecApid[2];
     uint32_t version, apids, owner;
     int apid;
     uint8_t baseStatus, baseEn, base50;
@@ -217,6 +224,10 @@ int uefiReinit() {
 }
 }  // namespace
 
+namespace {
+void typecDump(const char *when);
+}  // namespace
+
 // Thread context: maps the arbiter, finds and qualifies the repeater's APID, and records the baseline. Read-only.
 extern "C" void axrpuck_usb_repeater_prepare(void) {
     if (gR.prepared) return;
@@ -225,6 +236,7 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
     Window core = {}, cnfg = {}, obs = {}, chn = {};
     gR.apid = -1;
     gR.usbinApid = -1;
+    gR.typecApid[0] = gR.typecApid[1] = -1;
     if (!mapWindow(core, kSpmiCore, kSpmiCoreBytes) || !mapWindow(cnfg, kSpmiCnfg, kSpmiCnfgBytes)) {
         snprintf(gR.why, sizeof gR.why, "map");
     } else {
@@ -236,6 +248,8 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
             for (uint32_t i = 0; i < gR.apids; ++i) {
                 const uint32_t map = rd(core.va + kApidMap + 4 * i);
                 if (map && ((map >> 8) & 0xfff) == kPpidUsbin && gR.usbinApid < 0) gR.usbinApid = int(i);
+                for (int t = 0; t < 2; ++t)
+                    if (map && ((map >> 8) & 0xfff) == kPpidTypec[t] && gR.typecApid[t] < 0) gR.typecApid[t] = int(i);
                 if (!map || ((map >> 8) & 0xfff) != kPpid) continue;
                 const uint32_t owner = rd(cnfg.va + 4 * i) & 7u;
                 if (gR.apid < 0 || owner == kEe) {gR.apid = int(i); gR.owner = owner;}
@@ -250,6 +264,12 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
             gR.obs = obs.va + (o & 0xfff);
             gR.chn = chn.va;
         } else snprintf(gR.why, sizeof gR.why, "channel map");
+    }
+    for (int t = 0; t < 2; ++t) {
+        if (gR.typecApid[t] < 0) continue;
+        Window w = {};
+        const uint64_t o = kSpmiObs + kObsEeStride * kEe + kObsApidStride * uint32_t(gR.typecApid[t]);
+        if (mapWindow(w, o & ~0xfffull, 0x1000)) gR.typec[t] = w.va + (o & 0xfff);
     }
     if (gR.usbinApid >= 0) {
         Window u = {};
@@ -296,6 +316,7 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
     printf("axrpuck usb repeater: arbiter %#x apids %u apid %d owner %u type %#x/%#x %s%s; %s%s; usbin apid %d rc %d apsd %#x "
            "result %#x plugin %#x\n", gR.version, gR.apids, gR.apid, gR.owner, type, subtype, gR.verified ? "verified" : "refused: ",
            gR.verified ? "" : gR.why, text, phy, gR.usbinApid, urc, apsd, result, plugin);
+    typecDump("at boot");
 }
 
 // The gadget's link lines (QcomXnuUsbDebug.c), kept for the DSP thread to print: while the link is down the console's only
@@ -317,8 +338,37 @@ extern "C" void qcom_usb_debug_board_link_note(const char *line, size_t length) 
     __atomic_store_n(&gNoteHead, head + 1, __ATOMIC_RELEASE);
 }
 
+namespace {
+// Thread context, read only: both type-C blocks, 0x00-0x7f, one line each.
+void typecDump(const char *when) {
+    static const char digits[] = "0123456789abcdef";
+    for (int t = 0; t < 2; ++t) {
+        if (!gR.typec[t]) {printf("axrpuck typec %s: sid %u apid %d unmapped\n", when, 7u + unsigned(t), gR.typecApid[t]); continue;}
+        char hex[2 * 128 + 1];
+        int rc = 0;
+        if (!lock()) {printf("axrpuck typec %s: sid %u busy\n", when, 7u + unsigned(t)); continue;}
+        for (unsigned i = 0; i < 128; ++i) {
+            uint8_t v = 0;
+            rc |= readAt(gR.typec[t], uint8_t(i), &v);
+            hex[2 * i] = digits[v >> 4];
+            hex[2 * i + 1] = digits[v & 15];
+        }
+        unlock();
+        hex[256] = 0;
+        printf("axrpuck typec %s: sid %u 0x2b00 rc %d %s\n", when, 7u + unsigned(t), rc, hex);
+    }
+}
+uint64_t gTypecLaterAt;
+bool gTypecLaterDone;
+}  // namespace
+
 // DSP thread: prints new link lines, and ends the boot if the link stays lost (usb-lost-panic).
 extern "C" void axrpuck_usb_link_service(void) {
+    if (gTypecLaterAt && !gTypecLaterDone) {
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time() - gTypecLaterAt, &ns);
+        if (ns > 15000000000ull) {gTypecLaterDone = true; typecDump("15 s after the DSP");}
+    }
     if (!gNotes) return;
     while (gNoteTail != __atomic_load_n(&gNoteHead, __ATOMIC_ACQUIRE)) {
         printf("axrpuck usb link: %s", gNotes + (gNoteTail % kNotes) * kNoteBytes);
@@ -329,6 +379,7 @@ extern "C" void axrpuck_usb_link_service(void) {
         panic("axrpuck: USB debug link lost, %u recovery attempts without the host (usb-lost-panic)", attempts);
 }
 
+
 // Thread context, read-only: the repeater and PHY state now (e.g. after the DSP has started).
 extern "C" void axrpuck_usb_repeater_report(const char *when) {
     if (!gR.obs) return;
@@ -338,6 +389,8 @@ extern "C" void axrpuck_usb_repeater_report(const char *when) {
     unlock();
     describePhy(phy, sizeof phy);
     printf("axrpuck usb repeater %s: %s%s\n", when, text, phy);
+    typecDump(when);
+    if (!gTypecLaterAt) gTypecLaterAt = mach_absolute_time();
 }
 
 // The gadget's link-recovery hook (QcomXnuUsbDebug.c). Stages 1 and 2 only report the repeater; 3 and later repeat the
