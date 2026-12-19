@@ -1084,11 +1084,11 @@ void dispDomainFaults(const char *when) {
 }
 
 // SSPP DMA0 fetching the GOP framebuffer (linear XRGB8888 = B,G,R,X bytes; upstream dpu_hw_sspp setup_format/rects/pe/address).
-void dma0Fetch() {
-    const uint32_t d = kMdpDma0;
-    wr(gMdp, d + 0x00, 0x04380780);   // SRC_SIZE
+void dma0Fetch(uint32_t w = 1920, uint32_t h = 1080) {
+    const uint32_t d = kMdpDma0, size = (h << 16) | w;
+    wr(gMdp, d + 0x00, size);         // SRC_SIZE
     wr(gMdp, d + 0x08, 0);            // SRC_XY
-    wr(gMdp, d + 0x0c, 0x04380780);   // OUT_SIZE
+    wr(gMdp, d + 0x0c, size);         // OUT_SIZE
     wr(gMdp, d + 0x10, 0);            // OUT_XY
     wr(gMdp, d + 0x14, kGopPa);       // SRC0_ADDR
     wr(gMdp, d + 0x18, 0);
@@ -1101,7 +1101,7 @@ void dma0Fetch() {
     wr(gMdp, d + 0x38, 0x80000000);   // OP_MODE: PE_OVERRIDE
     static constexpr uint32_t kPeZero[] = {0x100, 0x104, 0x110, 0x114, 0x120, 0x124}, kPeReq[] = {0x108, 0x118, 0x128};
     for (uint32_t off : kPeZero) wr(gMdp, d + off, 0);
-    for (uint32_t off : kPeReq) wr(gMdp, d + off, 0x04380780);  // REQ_PIXELS
+    for (uint32_t off : kPeReq) wr(gMdp, d + off, size);  // REQ_PIXELS
     wr(gMdp, d + 0x138, 1u << 31);
     // LM0 stage 0 (v12): opaque DMA0 over the border.
     wr(gMdp, kMdpLm0 + 0x40, 0x100);        // BLEND0_OP: FG const, BG const
@@ -1142,13 +1142,19 @@ void dpuScanout() {
     printf("axrpuck dp: border colour up; fetch in 20 s\n");
     IOSleep(20000);
     if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
-    dma0Fetch();
-    IOSleep(100);
-    dpuStatus("fetch");
-    dispDomainFaults("fetch");
-    IOSleep(1000);
-    dpuStatus("fetch +1s");
-    dispDomainFaults("fetch +1s");
+    // Step the fetch up (the first full-frame fetch ended in an interrupts-masked timeout panic): 64x64, half, full.
+    static const struct {uint32_t w, h; const char *name;} kSteps[] = {{64, 64, "fetch 64x64"}, {1920, 540, "fetch 1920x540"},
+                                                                        {1920, 1080, "fetch 1920x1080"}};
+    for (const auto &step : kSteps) {
+        printf("axrpuck dp: %s\n", step.name);
+        dma0Fetch(step.w, step.h);
+        IOSleep(200);
+        dpuStatus(step.name);
+        dispDomainFaults(step.name);
+        IOSleep(4000);
+        dpuStatus(step.name);
+        dispDomainFaults(step.name);
+    }
 }
 
 void stage3() {
