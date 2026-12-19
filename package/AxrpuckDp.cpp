@@ -237,7 +237,9 @@ void hostInit() {
     wr(gCtrl, kAhb + 0x28, 0x24924000);
     wr(gCtrl, kAhb + 0x34, 0x24);
     wr(gCtrl, kAhb + 0x38, 0x4cc);
-    gPhyVersion = rd(gPhy, kDpPhy + 0xc) << 24 | rd(gPhy, kDpPhy + 0x8) << 16 | rd(gPhy, kDpPhy + 0x4) << 8 | rd(gPhy, kDpPhy + 0x0);
+    // 8-bit PHY registers read back with the byte copied into every lane of the word.
+    gPhyVersion = (rd(gPhy, kDpPhy + 0xc) & 0xff) << 24 | (rd(gPhy, kDpPhy + 0x8) & 0xff) << 16 | (rd(gPhy, kDpPhy + 0x4) & 0xff) << 8 |
+                  (rd(gPhy, kDpPhy + 0x0) & 0xff);
     // dp_catalog_aux_setup_v420
     wr(gPhy, kDpPhy + 0x18, 0x67);
     if (gPhyVersion >= 0x60000000u) wr(gPhy, kSerdes + 0xdc, 0x17);
@@ -451,6 +453,8 @@ bool redriverDp() {
     // 4 lanes: all DP (0xf5). 2 lanes CC1: A,B DP and C,D USB (0xf3); CC2: A,B USB and C,D DP (0xf1).
     const uint8_t mode = gLanes == 4 ? 0xf5 : (gOrientation ? 0xf1 : 0xf3);
     int rc = i2cWrite(0x00, mode);
+    // AUX_SWITCH: the boot firmware leaves 0x03 (AUX off: the DPCD read timed out); Android runs with 0 (normal), never written there.
+    rc |= i2cWrite(0x09, 0x00);
     for (unsigned ch = 0; ch < 4 && !rc; ++ch) {
         const bool isDp = gLanes == 4 || (gOrientation ? ch >= 2 : ch < 2);
         const Chan &c = isDp ? dp[ch] : usb[ch];
