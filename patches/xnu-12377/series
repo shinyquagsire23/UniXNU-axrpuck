@@ -40,3 +40,5 @@ zzwc-native-adreno-sandbox-grant-all.patch
 niobe-thread-top.patch
 # niobe exit: the signal and exit reason of every process that did not simply exit().
 niobe-exit-reason.patch
+# hw.perflevelN cache sysctls: a cluster type with no started core answers with the boot CPU geometry.
+niobe-cacheinfo-unstarted-cluster.patch

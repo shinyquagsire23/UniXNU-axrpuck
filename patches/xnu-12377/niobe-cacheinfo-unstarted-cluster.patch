@@ -1,0 +1,21 @@
+niobe: cache_info_type() answers a cluster type none of whose cores has started with the boot CPU geometry
+(hw.perflevelN cache sysctls hung forever without smp=1; the puck cores are identical A78Cs).
+
+--- a/osfmk/arm/cpuid.c
++++ b/osfmk/arm/cpuid.c
+@@ -590,6 +590,15 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * niobe: a cluster type none of whose cores has run do_cacheid() is answered with the boot CPU's geometry. With
++	 * secondary startup off (no smp=1) the P cores never start, and hw.perflevel0.l2cachesize (Accelerate's LAPACK
++	 * setup, reached from backboardd's render server) waited here forever. The puck's six cores are identical A78Cs.
++	 */
++	if (!os_atomic_load(&ret->c_valid, acquire)) {
++		return cpuid_cache_info_boot_cpu;
++	}
++
+ 	while (!os_atomic_load(&ret->c_valid, acquire)) {
+ 		assert_wait((event_t)&ret->c_valid, THREAD_UNINT);
+ 		if (os_atomic_load(&ret->c_valid, relaxed)) {
