@@ -71,7 +71,7 @@ constexpr uint32_t kDispLinkDiv = 0x8188, kDispPixel0 = 0x8050, kDispPixel0Rcg =
 bool clockOn(uint32_t cbcr) {return !(cbcr >> 31);}
 bool gdscOn(uint32_t gdscr) {return gdscr >> 31;}
 
-Window gGcc, gTcsr, gTlmm, gDisp, gQup, gSe, gPhy, gCtrl, gIntf;
+Window gGcc, gTcsr, gTlmm, gDisp, gQup, gSe, gPhy, gCtrl, gIntf, gMdp, gSmmu;
 unsigned gMode;
 bool gDcxVoted;
 
@@ -683,7 +683,7 @@ void streamFlush(const char *when) {
     printf("axrpuck dp: flush %s (%#x -> %#x, 1 ms later %#x)\n", when, before, soon, rd(gCtrl, kLink + 0x2f8));
 }
 
-bool video() {
+bool video(bool tpg = true) {
     wr(gCtrl, kLink + 0x1c, 0x04650898);  // TOTAL_HOR_VER
     wr(gCtrl, kLink + 0x20, 0x002900c0);  // START_HOR_VER_FROM_SYNC
     wr(gCtrl, kLink + 0x24, 0x0005002c);  // HSYNC_VSYNC_WIDTH_POLARITY (both active high)
@@ -697,7 +697,13 @@ bool video() {
     wr(gCtrl, kLink + 0x30, gRate == 0x14 ? 0x26000e : 0xf0021);
     wr(gCtrl, kLink + 0x4c, gRate == 0x14 ? 0x1f : 0x27);
     wr(gCtrl, kLink + 0x34, gRate == 0x14 ? 0x41001b : 0x0);
+    if (!tpg) {
+        // Pixels come from the DPU's INTF_0: controller BIST and its own timing engine off, stream enable (bit 8) kept.
+        wr(gCtrl, kP0 + 0x00, 0);
+        wr(gCtrl, kP0 + 0x10, 0x100);
+    }
     // Test pattern generator.
+    if (tpg) {
     wr(gCtrl, kP0 + 0x18, 0x0898002c);
     wr(gCtrl, kP0 + 0x1c, 0x0025c3f8);
     wr(gCtrl, kP0 + 0x24, 0x00002af8);
@@ -713,6 +719,7 @@ bool video() {
     wr(gCtrl, kP0 + 0x64, 0x5);
     wr(gCtrl, kP0 + 0x00, 0x1);
     setBits(gCtrl, kP0 + 0x10, 1);
+    }
     // dp_catalog_panel_config_ctrl (stream 0): CONFIGURATION_CTRL, then P0+0x88 = MAINLINK_CTRL bit 8 and P0+0x10 bit 8 (the
     // stream's enable next to TIMING_ENGINE_EN; traced from the vendor binary).
     wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
@@ -849,6 +856,188 @@ void intfPath() {
     }
 }
 
+// ---- DPU scanout (dp=4). Offsets are vendor DT sde-*-off values, relative to MDSS 0xae00000 (upstream's MDP base is +0x1000).
+// niobe's DPU reports v11 (MDSS HW_VERSION 0xb0000000) but uses the v12 mixer/CTL scheme: Android's live LM reads the
+// BG/FG_SRC_SEL reset value 0xc0c0 at 0x14/0x44 and its CTL_LAYER registers stay 0 (tmp/dp-recipe/android-live/sde-blocks.txt).
+constexpr uint32_t kMdpCtl0 = 0x16000, kMdpDma0 = 0x25000, kMdpIntf0 = 0x35000, kMdpLm0 = 0x45000;
+constexpr uint32_t kGopPa = 0xb8000000, kGopStride = 1920 * 4;
+
+// dispcc PLL1 (Lucid OLE, 600 MHz: clk_lucid_ole_pll_configure + alpha_pll_lucid_evo_enable with the niobe config) and the
+// MDP clock at PLL1/3 = 200 MHz (map_6 src 4; LOW_SVS on disp_cx and mx, inside the dcx SVS vote).
+bool mdpClockPll() {
+    constexpr uint32_t pll = 0x1000;
+    const uint32_t mode = rd(gDisp, pll);
+    printf("axrpuck dp: disp pll1 mode %#x opmode %#x l %#x\n", mode, rd(gDisp, pll + 0x04), rd(gDisp, pll + 0x10));
+    if ((mode & 0x80000001u) != 0x80000001u) {
+        wr(gDisp, pll + 0x10, 0x4444001f);   // L 31 | CAL_L 0x44 << 16 | RINGOSC_CAL_L 0x44 << 24
+        wr(gDisp, pll + 0x14, 0x4000);       // ALPHA: 19.2 MHz * 31.25 = 600 MHz
+        wr(gDisp, pll + 0x20, 0x20485699);
+        wr(gDisp, pll + 0x24, 0x00182261);
+        wr(gDisp, pll + 0x28, 0x82aa299c);
+        wr(gDisp, pll + 0x1c, 0x5);          // USER_CTL_U (USER_CTL and TEST_CTL are 0: write_config skips zeros)
+        wr(gDisp, pll + 0x30, 0x3);
+        wr(gDisp, pll + 0x34, 0x9000);
+        wr(gDisp, pll + 0x38, 0x34);
+        wr(gDisp, pll, rd(gDisp, pll) & ~1u);  // OUTCTRL off
+        wr(gDisp, pll + 0x04, 0);              // STANDBY
+        wr(gDisp, pll, rd(gDisp, pll) | 4u);   // RESET_N
+        wr(gDisp, pll + 0x04, 1);              // RUN
+        if (!poll(gDisp, pll, 0x80000000u, 0x80000000u, 5000)) {
+            printf("axrpuck dp: disp pll1 did not lock (mode %#x)\n", rd(gDisp, pll));
+            return false;
+        }
+        wr(gDisp, pll + 0x18, rd(gDisp, pll + 0x18) | 0x7);  // PLL_OUT_MASK
+        wr(gDisp, pll, rd(gDisp, pll) | 1u);                 // OUTCTRL
+    }
+    bool ok = rcgSet(gDisp, 0x80d8, 0x405, "mdp pll1/3");
+    ok &= branchEnable(gDisp, 0x800c, "mdp");
+    printf("axrpuck dp: disp pll1 mode %#x; mdp clock %s\n", rd(gDisp, pll), ok ? "on" : "FAILED");
+    return ok;
+}
+
+void intfTiming() {
+    const uint32_t i = kMdpIntf0;
+    wr(gMdp, i + 0x08, 0x0898002c);
+    wr(gMdp, i + 0x0c, 0x0025c3f8);
+    wr(gMdp, i + 0x14, 0x00002af8);
+    wr(gMdp, i + 0x3c, 0x083f00c0);
+    wr(gMdp, i + 0x1c, 0x00016118);
+    wr(gMdp, i + 0x24, 0x0025a13f);
+    wr(gMdp, i + 0x40, 0x083f00c0);
+    wr(gMdp, i + 0x2c, 0x00016118);
+    wr(gMdp, i + 0x34, 0x0025a257);
+    wr(gMdp, i + 0x44, 0);
+    wr(gMdp, i + 0x48, 0xff);      // underflow colour
+    wr(gMdp, i + 0x4c, 0);
+    wr(gMdp, i + 0x50, 0);
+    wr(gMdp, i + 0xa8, 0x3);
+    wr(gMdp, i + 0x04, rd(gMdp, i + 0x04) | (3u << 29));
+    wr(gMdp, i + 0x90, 0x213f);
+    wr(gMdp, i + 0x60, 0x10);
+    wr(gMdp, i + 0x64, 0x083f00c0);
+    wr(gMdp, i + 0x68, 0);
+    wr(gMdp, i + 0x25c, (rd(gMdp, i + 0x25c) & ~0xfu) | 0x0);  // INTF_MUX: PINGPONG_0 (Android: 0x000f0004 for PP4)
+}
+
+// CTL0 flush (upstream dpu_hw_ctl_trigger_flush_v1): INTF_0 and its DP peripheral, LM0, the CTL itself, optionally DMA0.
+void ctlFlush(bool dma0) {
+    wr(gMdp, kMdpCtl0 + 0x110, 1);   // CTL_INTF_FLUSH: INTF_0
+    wr(gMdp, kMdpCtl0 + 0x128, 1);   // CTL_PERIPH_FLUSH: INTF_0 (DP)
+    wr(gMdp, kMdpCtl0 + 0x18, (1u << 31) | (1u << 30) | (1u << 17) | (1u << 6) | (dma0 ? (1u << 11) : 0));
+}
+
+void dpuStatus(const char *when) {
+    printf("axrpuck dp dpu %s: intf te %#x status %#x frames %#x line %#x; ctl flush %#x; lm out %#x fg0 %#x; dma0 fmt %#x addr %#x\n",
+           when, rd(gMdp, kMdpIntf0), rd(gMdp, kMdpIntf0 + 0x26c), rd(gMdp, kMdpIntf0 + 0xac), rd(gMdp, kMdpIntf0 + 0xb0),
+           rd(gMdp, kMdpCtl0 + 0x18), rd(gMdp, kMdpLm0 + 0x04), rd(gMdp, kMdpLm0 + 0x44), rd(gMdp, kMdpDma0 + 0x30),
+           rd(gMdp, kMdpDma0 + 0x14));
+}
+
+// Read-only: where does the apps SMMU send MDSS0's unsecure stream (DT smmu_sde_unsec iommus <0x1c00 0x2>; the SMMU node lists
+// qcom,handoff-smrs <0x1c00 0x2 ...>, i.e. the boot loader's splash setup)? True only when a fetch of a physical address
+// can work: SMMU off, a bypass S2CR, or a context bank with translation disabled.
+bool smmuDisplayPhysical() {
+    if (!gSmmu.va && !mapWindow(gSmmu, 0x15000000, 0x100000)) {printf("axrpuck dp smmu: map failed\n"); return false;}
+    const uint32_t cr0 = rd(gSmmu, 0), id0 = rd(gSmmu, 0x20), id1 = rd(gSmmu, 0x24);
+    const bool exids = (cr0 >> 3) & 1;
+    const unsigned nsmr = id0 & 0xff, ncb = id1 & 0xff;
+    const uint32_t shift = (id1 >> 31) ? 16 : 12, pages = 2u << ((id1 >> 28) & 7);
+    printf("axrpuck dp smmu: cr0 %#x id0 %#x id1 %#x smrs %u banks %u%s\n", cr0, id0, id1, nsmr, ncb, exids ? " exids" : "");
+    if (cr0 & 1) return true;  // CLIENTPD: every stream bypasses
+    const uint32_t idMask = exids ? 0xffffu : 0x7fffu;
+    bool matched = false, physical = true;
+    for (unsigned n = 0; n < nsmr && n < 256; ++n) {
+        const uint32_t smr = rd(gSmmu, 0x800 + 4 * n), s2cr = rd(gSmmu, 0xc00 + 4 * n);
+        if (exids ? !((s2cr >> 10) & 1) : !(smr >> 31)) continue;
+        const uint32_t id = smr & idMask, mask = (smr >> 16) & idMask;
+        if (((0x1c00u ^ id) & ~mask & idMask) && ((0x1c02u ^ id) & ~mask & idMask)) continue;
+        matched = true;
+        const unsigned type = (s2cr >> 16) & 3, cb = s2cr & 0xff;
+        if (type == 0 && cb < ncb && (((uint64_t)pages + cb + 1) << shift) <= gSmmu.size) {
+            const uint32_t base = (pages + cb) << shift;
+            const uint32_t sctlr = rd(gSmmu, base), cbar = rd(gSmmu, (1u << shift) + 4 * cb);
+            printf("axrpuck dp smmu: smr[%u] %#x s2cr %#x -> cb %u cbar %#x sctlr %#x ttbr0 %#x_%08x tcr %#x fsr %#x\n", n, smr, s2cr, cb,
+                   cbar, sctlr, rd(gSmmu, base + 0x24), rd(gSmmu, base + 0x20), rd(gSmmu, base + 0x30), rd(gSmmu, base + 0x58));
+            if (sctlr & 1) physical = false;
+        } else {
+            printf("axrpuck dp smmu: smr[%u] %#x s2cr %#x type %u\n", n, smr, s2cr, type);
+            if (type != 1) physical = false;
+        }
+    }
+    if (!matched) {
+        printf("axrpuck dp smmu: no SMR for 0x1c00; unmatched streams %s\n", (cr0 >> 10) & 1 ? "fault" : "bypass");
+        physical = !((cr0 >> 10) & 1);
+    }
+    return physical;
+}
+
+// SSPP DMA0 fetching the GOP framebuffer (linear XRGB8888 = B,G,R,X bytes; upstream dpu_hw_sspp setup_format/rects/pe/address).
+void dma0Fetch() {
+    const uint32_t d = kMdpDma0;
+    wr(gMdp, d + 0x00, 0x04380780);   // SRC_SIZE
+    wr(gMdp, d + 0x08, 0);            // SRC_XY
+    wr(gMdp, d + 0x0c, 0x04380780);   // OUT_SIZE
+    wr(gMdp, d + 0x10, 0);            // OUT_XY
+    wr(gMdp, d + 0x14, kGopPa);       // SRC0_ADDR
+    wr(gMdp, d + 0x18, 0);
+    wr(gMdp, d + 0x1c, 0);
+    wr(gMdp, d + 0x20, 0);
+    wr(gMdp, d + 0x24, kGopStride);   // SRC_YSTRIDE0
+    wr(gMdp, d + 0x28, 0);
+    wr(gMdp, d + 0x30, 0x000236ff);   // SRC_FORMAT: 8 bpc x4, 4 bytes, tight, unpack count 4
+    wr(gMdp, d + 0x34, 0x03020001);   // UNPACK: B, G, R, A
+    wr(gMdp, d + 0x38, 0x80000000);   // OP_MODE: PE_OVERRIDE
+    static constexpr uint32_t kPeZero[] = {0x100, 0x104, 0x110, 0x114, 0x120, 0x124}, kPeReq[] = {0x108, 0x118, 0x128};
+    for (uint32_t off : kPeZero) wr(gMdp, d + off, 0);
+    for (uint32_t off : kPeReq) wr(gMdp, d + off, 0x04380780);  // REQ_PIXELS
+    wr(gMdp, d + 0x138, 1u << 31);
+    // LM0 stage 0 (v12): opaque DMA0 over the border.
+    wr(gMdp, kMdpLm0 + 0x40, 0x100);        // BLEND0_OP: FG const, BG const
+    wr(gMdp, kMdpLm0 + 0x48, 0x03ff0000);   // CONST_ALPHA_V12: fg 0x3ff, bg 0
+    wr(gMdp, kMdpLm0 + 0x44, 0xc000);       // FG_SRC_SEL: rec0 = DMA0 (type 0, id 0), rec1 none
+    wr(gMdp, kMdpCtl0 + 0x12c, 1);          // CTL_PIPE_ACTIVE: DMA0
+    wr(gMdp, kMdpCtl0 + 0xfc, 1);           // CTL_FETCH_PIPE_ACTIVE: DMA0
+    ctlFlush(true);
+}
+
+void dpuScanout() {
+    if (!mdpClockPll()) return;
+    if (!gMdp.va && !mapWindow(gMdp, 0xae00000, 0x80000)) {printf("axrpuck dp: mdp map failed\n"); return;}
+    clockReport();
+    printf("axrpuck dp: mdss hw %#x\n", rd(gMdp, 0));
+    intfTiming();
+    // LM0: 1920x1080, nothing staged, purple border (v12 border colour: c0 G, c1 B, c2 R, c3 A; 10 bits each).
+    wr(gMdp, kMdpLm0 + 0x00, 0);
+    wr(gMdp, kMdpLm0 + 0x04, 0x04380780);
+    wr(gMdp, kMdpLm0 + 0x14, 0xc0c0);
+    wr(gMdp, kMdpLm0 + 0x1c, 0x03ff0000);
+    wr(gMdp, kMdpLm0 + 0x20, 0x03ff03ff);
+    for (uint32_t stage = 0; stage < 11; ++stage) wr(gMdp, kMdpLm0 + 0x40 + 0x30 * stage + 4, 0xc0c0);
+    wr(gMdp, kMdpCtl0 + 0x14, 0xf0000000);  // CTL_TOP: video mode, group id 0xf
+    wr(gMdp, kMdpCtl0 + 0xf4, 1);           // CTL_INTF_ACTIVE: INTF_0
+    wr(gMdp, kMdpCtl0 + 0x130, 1);          // CTL_LAYER_ACTIVE: LM_0
+    wr(gMdp, kMdpCtl0 + 0x12c, 0);
+    wr(gMdp, kMdpCtl0 + 0xfc, 0);
+    ctlFlush(false);
+    IOSleep(1);
+    wr(gMdp, kMdpIntf0 + 0x00, 1);          // INTF timing engine on
+    IOSleep(40);
+    dpuStatus("border");
+    const bool ready = video(false);
+    frameWatch();
+    dpuStatus("sent");
+    if (!ready) return;
+    printf("axrpuck dp: border colour up; fetch in 20 s\n");
+    IOSleep(20000);
+    if (!smmuDisplayPhysical()) {printf("axrpuck dp: display stream is translated; not fetching (needs a DPU SMMU domain)\n"); return;}
+    dma0Fetch();
+    IOSleep(100);
+    dpuStatus("fetch");
+    IOSleep(1000);
+    dpuStatus("fetch +1s");
+    smmuDisplayPhysical();
+}
+
 void stage3() {
     const unsigned pin = (unsigned)(axrpuck_dp_state & 0x3f);
     gLanes = (pin == 3 || pin == 5) ? 4 : 2;
@@ -869,6 +1058,7 @@ void stage3() {
     sourceLink();
     if (!train()) return;
     clockReport();
+    if (gMode >= 4) {dpuScanout(); return;}
     if (video()) return;
     frameWatch();
     blockDump("p0", kP0, 40);
