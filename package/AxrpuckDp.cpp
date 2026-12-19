@@ -267,6 +267,7 @@ void ackIntr() {wr(gCtrl, kIntrStatus, (kIntr1Status << 1) | (kIntr1Status << 2)
 
 // One native AUX transaction (upstream dp_aux.c FIFO protocol). Returns the reply bytes read, or a negative code:
 // -1 timeout, -2 controller error (status in *status), -3 NACK/DEFER reply.
+uint32_t gAuxReply;  // the last reply command byte
 int auxNative(bool read, uint32_t address, uint8_t *buffer, unsigned length, uint32_t *status) {
     if (!length || length > 16) return -4;
     const uint8_t header[4] = {(uint8_t)(((address >> 16) & 0xf) | (read ? 0x10 : 0)), (uint8_t)(address >> 8), (uint8_t)address,
@@ -290,12 +291,19 @@ int auxNative(bool read, uint32_t address, uint8_t *buffer, unsigned length, uin
     ackIntr();
     if (value & kAuxErrors) return -2;
     if (!(value & 8u)) return -1;
-    if (!read) return 0;
+    if (!read) {
+        // A write's reply: one entry, the reply command.
+        wr(gCtrl, kAux + 0x38, rd(gCtrl, kAux + 0x38) & ~(1u << 9));
+        wr(gCtrl, kAux + 0x34, 0x80000001u);
+        gAuxReply = (rd(gCtrl, kAux + 0x34) >> 8) & 0xff;
+        return (gAuxReply >> 4) & 3 ? -3 : 0;
+    }
     wr(gCtrl, kAux + 0x38, rd(gCtrl, kAux + 0x38) & ~(1u << 9));
     wr(gCtrl, kAux + 0x34, 0x80000001u);
     const uint32_t reply = rd(gCtrl, kAux + 0x34);
     for (unsigned i = 0; i < length; ++i) buffer[i] = (uint8_t)(rd(gCtrl, kAux + 0x34) >> 8);
-    if ((reply >> 8) & 0xff & 3) return -3;  // AUX_NACK 1, AUX_DEFER 2 in the reply command's low bits
+    gAuxReply = (reply >> 8) & 0xff;
+    if ((gAuxReply >> 4) & 3) return -3;  // the reply command in bits 7:4: AUX_NACK 1, AUX_DEFER 2
     return (int)length;
 }
 
@@ -432,15 +440,22 @@ int dpcdWrite(uint32_t address, const uint8_t *bytes, unsigned count) {
     for (unsigned i = 0; i < count && i < 16; ++i) copy[i] = bytes[i];
     uint32_t status = 0;
     int rc = -1;
-    for (unsigned attempt = 0; attempt < 5 && rc < 0; ++attempt) rc = auxNative(false, address, copy, count, &status);
-    if (rc < 0) printf("axrpuck dp aux: write %#x rc %d intr %#x\n", address, rc, status);
+    // DP 1.4 2.11.3.1: at least 7 retries on DEFER; a deferring sink usually answers within a few hundred microseconds.
+    for (unsigned attempt = 0; attempt < 32 && rc < 0; ++attempt) {
+        if (attempt) IODelay(500);
+        rc = auxNative(false, address, copy, count, &status);
+    }
+    if (rc < 0) printf("axrpuck dp aux: write %#x rc %d intr %#x reply %#x\n", address, rc, status, gAuxReply);
     return rc;
 }
 int dpcdRead(uint32_t address, uint8_t *bytes, unsigned count) {
     uint32_t status = 0;
     int rc = -1;
-    for (unsigned attempt = 0; attempt < 5 && rc < 0; ++attempt) rc = auxNative(true, address, bytes, count, &status);
-    if (rc < 0) printf("axrpuck dp aux: read %#x rc %d intr %#x\n", address, rc, status);
+    for (unsigned attempt = 0; attempt < 32 && rc < 0; ++attempt) {
+        if (attempt) IODelay(500);
+        rc = auxNative(true, address, bytes, count, &status);
+    }
+    if (rc < 0) printf("axrpuck dp aux: read %#x rc %d intr %#x reply %#x\n", address, rc, status, gAuxReply);
     return rc;
 }
 
