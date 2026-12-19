@@ -93,7 +93,7 @@ chip_id = "8142"
 unique_chip_id = "required"
 # XNU's memory window. The 256 MiB default cannot hold the kernel and a 232 MiB RAM root. 2 GiB fits only above 4 GiB
 # (HLOS_RAM_8 0x8c0000000, 5 GiB, is the first run that large); DarwinBoot picks the largest conventional run.
-owned_memory_size = "0x80000000"
+owned_memory_size = "0x100000000"
 # Bridge root: the OS partition of tools/puck_usbdisk's composite disk (GPT partition GUID uuid5(NS, "partition\0OS\0size")
 # of the visionOS 24N124 System image). IOGUIDPartitionScheme publishes it as the "UUID" of disk0s1; APFS mounts the
 # container through it. Overrides the iPadOS profile's OS volume UUID.
