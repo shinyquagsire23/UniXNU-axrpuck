@@ -14,11 +14,11 @@
 // Runs on its own thread; never touches the USB debug gadget's port (port 1) or its PHY.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckAdsp.h"
 
-extern "C" vm_offset_t ml_static_vtop(vm_offset_t);
 
 namespace {
 
@@ -977,7 +977,8 @@ bool smmuDisplayPhysical() {
 // a free context bank and SMR slot (nothing else covers the SID, bank unreferenced, translation off, FSR idle), the same
 // CBA2R/CBAR/TCR2/TCR/MAIR/SCTLR values, the same write order (bank, TLBIASID + sync, SCTLR, S2CR, SMR, verify, SMR valid).
 // The tables map only the GOP framebuffer: IOVA 0xb8000000 = PA, 4 x 2 MiB read-only non-cacheable blocks. No bypass.
-alignas(4096) uint8_t gDispTables[8192];
+// Run-time tables: a static 8 KiB array grows __DATA into a retained prelink segment.
+IOBufferMemoryDescriptor *gDispTableMemory;
 struct DispDomain {bool live; unsigned slot, cb; uint16_t asid; uint32_t cbBase;} gDispDomain;
 void wr64(const Window &w, uint32_t offset, uint64_t value) {
     *reinterpret_cast<volatile uint64_t *>(w.va + offset) = value;
@@ -988,13 +989,19 @@ uint64_t rd64(const Window &w, uint32_t offset) {return *reinterpret_cast<volati
 bool dispDomainInstall() {
     if (gDispDomain.live) return true;
     if (!gSmmu.va && !mapWindow(gSmmu, 0x15000000, 0x100000)) return false;
-    const uint64_t l1 = ml_static_vtop((vm_offset_t)gDispTables), l2 = ml_static_vtop((vm_offset_t)(gDispTables + 4096));
-    if (!l1 || l2 != l1 + 4096 || (l1 & 0xfff)) {printf("axrpuck dp smmu: tables not contiguous (%#llx %#llx)\n", l1, l2); return false;}
+    if (!gDispTableMemory)
+        gDispTableMemory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+            IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), 8192, 0x0000fffffffff000ull);
+    if (!gDispTableMemory || gDispTableMemory->prepare() != kIOReturnSuccess) {printf("axrpuck dp smmu: no table memory\n"); return false;}
+    uint8_t *gDispTables = static_cast<uint8_t *>(gDispTableMemory->getBytesNoCopy());
+    IOByteCount segment = 0;
+    const uint64_t l1 = gDispTableMemory->getPhysicalSegment(0, &segment, kIOMemoryMapperNone), l2 = l1 + 4096;
+    if (!gDispTables || !l1 || (l1 & 0xfff) || segment < 8192) {printf("axrpuck dp smmu: tables not contiguous (%#llx, %llu)\n", l1, (unsigned long long)segment); return false;}
     uint64_t *t = reinterpret_cast<uint64_t *>(gDispTables);
-    memset(gDispTables, 0, sizeof gDispTables);
+    memset(gDispTables, 0, 8192);
     t[(kGopPa >> 30) & 3] = l2 | 3;
     for (unsigned b = 0; b < 4; ++b) t[512 + ((kGopPa >> 21) & 511) + b] = (uint64_t)(kGopPa + (b << 21)) | 0x0060000000000ec5ull;
-    for (uintptr_t a = (uintptr_t)gDispTables; a < (uintptr_t)gDispTables + sizeof gDispTables; a += 64)
+    for (uintptr_t a = (uintptr_t)gDispTables; a < (uintptr_t)gDispTables + 8192; a += 64)
         __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
 
