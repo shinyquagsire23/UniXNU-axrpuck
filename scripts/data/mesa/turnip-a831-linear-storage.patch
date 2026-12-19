@@ -1,0 +1,40 @@
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -701,6 +701,14 @@
+       force_linear_tile = true;
+    }
+ 
++   /* A831 (axrpuck): wakeboardd's CP hang follows stib stores into TILE6_3 R16F images that 2D blits just rewrote
++    * (lab log 50). TU_DEBUG=linearstorage lays storage images out linear, an experiment that takes the tiled
++    * store path out of the picture.
++    */
++   if (TU_DEBUG(LINEAR_STORAGE) && (image->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
++       !(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT))
++      force_linear_tile = true;
++
+    if (force_linear_tile) {
+       tile_mode = TILE6_LINEAR;
+       ubwc_enabled = false;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@
+    { "nocb", TU_DEBUG_NO_CONCURRENT_BINNING },
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
++   { "linearstorage", TU_DEBUG_LINEAR_STORAGE },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@
+    TU_DEBUG_NO_CONCURRENT_BINNING    = BITFIELD64_BIT(35),
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
++   TU_DEBUG_LINEAR_STORAGE           = BITFIELD64_BIT(38),
+ };
+ 
+ struct tu_env {
