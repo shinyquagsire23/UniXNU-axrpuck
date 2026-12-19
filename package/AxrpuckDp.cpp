@@ -670,6 +670,17 @@ bool train() {
 }
 
 // 1920x1080@60 (CEA VIC 16) from the controller's timing engine and test pattern (dp_catalog_panel_timing_cfg, _tpg_cfg).
+// dp_catalog_panel_dp_flush (vendor): stream 0's timing/MSA/TU registers are double-buffered and latch only after
+// LINK+0x2f8 bit0 (stream 1: 0x2fc) is set.
+void streamFlush(const char *when) {
+    const uint32_t before = rd(gCtrl, kLink + 0x2f8);
+    wr(gCtrl, kLink + 0x2f8, before | 1);
+    IODelay(100);
+    const uint32_t soon = rd(gCtrl, kLink + 0x2f8);
+    IODelay(1000);
+    printf("axrpuck dp: flush %s (%#x -> %#x, 1 ms later %#x)\n", when, before, soon, rd(gCtrl, kLink + 0x2f8));
+}
+
 bool video() {
     wr(gCtrl, kLink + 0x1c, 0x04650898);  // TOTAL_HOR_VER
     wr(gCtrl, kLink + 0x20, 0x002900c0);  // START_HOR_VER_FROM_SYNC
@@ -705,6 +716,7 @@ bool video() {
     wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
     wr(gCtrl, kP0 + 0x88, (rd(gCtrl, kLink + 0x00) >> 8) & 1);
     setBits(gCtrl, kP0 + 0x10, 0x100);
+    streamFlush("tpg");
     wr(gCtrl, kLink + 0x04, 0x100);  // SEND_VIDEO
     const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 250000);  // upstream waits up to 200 ms for READY_FOR_VIDEO
     printf("axrpuck dp: video %s (mainlink_ready %#x state %#x intr %#x/%#x p0 bist %#x te %#x intf %#x)\n", ok ? "ON" : "not ready",
@@ -781,6 +793,7 @@ bool videoRetry() {
     IOSleep(1);
     wr(gCtrl, kP0 + 0x00, 0x1);
     wr(gCtrl, kP0 + 0x10, 0x101);
+    streamFlush("retry");
     const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 250000);
     printf("axrpuck dp: video retry %s (mainlink_ready %#x state %#x intr2 %#x)\n", ok ? "ON" : "not ready", rd(gCtrl, kLink + 0x40),
            rd(gCtrl, kLink + 0x04), rd(gCtrl, kAhb + 0x24));
@@ -825,6 +838,7 @@ void intfPath() {
     wr(gIntf, 0x68, 0);
     wr(gIntf, 0x00, 1);
     IOSleep(1);
+    streamFlush("intf");
     wr(gCtrl, kLink + 0x04, 0x100);
     for (unsigned pass = 0; pass < 2; ++pass) {
         printf("axrpuck dp intf0 %c: te %#x status %#x frames %#x line %#x\n", pass ? 'b' : 'a', rd(gIntf, 0x0), rd(gIntf, 0x26c),
