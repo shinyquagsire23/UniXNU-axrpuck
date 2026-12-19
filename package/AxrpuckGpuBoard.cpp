@@ -128,8 +128,8 @@ void runAsync(void *,wait_result_t)
     flushPending();
     const Adreno830Status &st=adreno830_status;
     printf("a830: adreno830_start returned %#x (stage %u state %u step %#x reason %u) soc %u feature %#x speed-bin %#x "
-           "%u MHz gmu-level %u aux0 %#llx\n",result,st.stage,st.state,st.step,st.reason,st.soc_id,st.feature_code,
-           st.speed_bin,st.mhz,st.gmu_level,(unsigned long long)st.aux[0]);
+           "%u MHz gmu-level %u aux0 %#llx qmp %u\n",result,st.stage,st.state,st.step,st.reason,st.soc_id,st.feature_code,
+           st.speed_bin,st.mhz,st.gmu_level,(unsigned long long)st.aux[0],st.qmp);
     thread_terminate(current_thread());
 }
 }
