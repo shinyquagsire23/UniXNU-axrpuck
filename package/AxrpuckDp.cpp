@@ -1175,33 +1175,51 @@ void dpuScanout() {
     for (unsigned i = 0; i < 10; ++i) {cpuCopyRate("border"); IOSleep(2000);}
     if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
     // Step the fetch up (the first full-frame fetch ended in an interrupts-masked timeout panic): 64x64, half, full.
-    // Underflow test: the full-frame fetch showed a uniform (0,0,67), Android's INTF_0 underflow colour is 0xff (blue). Paint
-    // underflow green; hold half a frame long enough to capture; run the full frame briefly, then back to the border.
-    dpuStatus("pre-fetch");
-    cpuCopyRate("pre-fetch");
-    wr(gMdp, kMdpIntf0 + 0x48, 0x0000ff00);
-    static const struct {uint32_t w, h, ms; const char *name;} kSteps[] = {{64, 64, 4000, "fetch 64x64"},
-        {1920, 540, 6000, "fetch 1920x540"}, {1920, 1080, 6000, "fetch 1920x1080"}};
-    for (const auto &step : kSteps) {
-        printf("axrpuck dp: %s for %u ms\n", step.name, step.ms);
-        dma0Fetch(step.w, step.h);
-        if (step.w == 64) {IOSleep(50); cpuCopyRate("64x64 +50ms");}
-        IOSleep(200);
-        dpuStatus(step.name);
-        dispDomainFaults(step.name);
-        cpuCopyRate(step.name);
-        IOSleep(step.ms);
-        cpuCopyRate(step.name);
-        dpuStatus(step.name);
-        dispDomainFaults(step.name);
+    // QoS test. Any SSPP fetch, even 64x64, cut the CPU's memcpy from ~12 GB/s to ~80 MB/s (ALU unaffected), and it stayed
+    // there after the fetch stopped: DMA0's danger/safe signalling at reset values throttling the CPUs. Paint bars into the GOP,
+    // fetch the full frame, then step DMA0's QoS: reset values, upstream SM8750 linear LUTs with danger/safe on, danger/safe off.
+    Window gop{};
+    if (mapWindow(gop, kGopPa, 1920 * 4 * 270)) {
+        static constexpr uint32_t kBars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x202020};
+        for (uint32_t y = 0; y < 270; ++y)
+            for (uint32_t x = 0; x < 1920; ++x)
+                *reinterpret_cast<volatile uint32_t *>(gop.va + y * kGopStride + x * 4) = kBars[x / 240];
+        __asm__ volatile("dsb sy" ::: "memory");
+        printf("axrpuck dp: bars painted into the top quarter of the GOP\n");
     }
+    auto qos = [](const char *when) {
+        printf("axrpuck dp qos %s: danger %#x safe %#x; dma0 danger_lut %#x safe_lut %#x creq %#x %#x/%#x qos_ctrl %#x\n", when,
+               rd(gMdp, 0x1000 + 0x360), rd(gMdp, 0x1000 + 0x364), rd(gMdp, kMdpDma0 + 0x60), rd(gMdp, kMdpDma0 + 0x64),
+               rd(gMdp, kMdpDma0 + 0x68), rd(gMdp, kMdpDma0 + 0x74), rd(gMdp, kMdpDma0 + 0x78), rd(gMdp, kMdpDma0 + 0x6c));
+        cpuCopyRate(when);
+    };
+    qos("pre-fetch");
+    dma0Fetch();
+    IOSleep(300);
+    dpuStatus("fetch");
+    dispDomainFaults("fetch");
+    qos("fetch, reset qos");
+    wr(gMdp, kMdpDma0 + 0x60, 0x3ffff);
+    wr(gMdp, kMdpDma0 + 0x64, 0xfe00);
+    wr(gMdp, kMdpDma0 + 0x74, 0x22335777);
+    wr(gMdp, kMdpDma0 + 0x78, 0x00112222);
+    wr(gMdp, kMdpDma0 + 0x6c, 1);
+    IOSleep(300);
+    qos("fetch, upstream luts");
+    wr(gMdp, kMdpDma0 + 0x6c, 0);
+    IOSleep(300);
+    qos("fetch, danger/safe off");
+    IOSleep(12000);
+    dpuStatus("fetch +12s");
+    dispDomainFaults("fetch +12s");
+    qos("fetch +12s");
     wr(gMdp, kMdpLm0 + 0x44, 0xc0c0);
     wr(gMdp, kMdpCtl0 + 0x12c, 0);
     wr(gMdp, kMdpCtl0 + 0xfc, 0);
     ctlFlush(true);
-    IOSleep(200);
+    IOSleep(300);
     dpuStatus("fetch off");
-    cpuCopyRate("fetch off");
+    qos("fetch off");
     printf("axrpuck dp: fetch off; border again\n");
 }
 
