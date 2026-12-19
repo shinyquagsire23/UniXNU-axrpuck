@@ -202,6 +202,75 @@ void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *
     for(unsigned i=0;i<4;++i){native_legacy_frame_colors[n][i]=colors[i];native_legacy_frame_color_counts[n][i]=counts[i];}
     native_legacy_frame_color_other[n]=other;
 }
+// What the CPU copy reads (legacy-content=N, GopFramebuffer's native_legacy_source_observed): the whole source surface, not just the
+// display window the copy takes from its top-left corner. One console line for each of the first 48 copies of every new source shape
+// (size, format, stride), then every Nth copy:
+//   "axrpuck content #<copy>.<in shape> <process> src WxH '<fourcc>' stride S bpp B step K: rgb N/T alpha-only A win W
+//    bbox x0,y0-x1,y1 max M mean P grid <8 rows of 8 cells>"
+// rgb counts sampled pixels with a non-zero colour channel, alpha-only those that are colourless but not transparent; max is the largest
+// channel (8-bit, or a half's top byte), mean is the mean of each pixel's largest channel x1000; each grid cell is the largest channel in
+// that eighth of the surface, >>4, as one hex digit. A raised black level shows as small non-zero values rather than as lit pixels.
+extern "C" void proc_selfname(char *buf,int size);
+namespace {
+uint32_t contentEvery,contentCopies,contentInShape,contentShape[4];
+bool contentParsed;
+}
+extern "C" void native_legacy_source_observed(const void *source,uint64_t length,uint64_t stride,uint32_t width,uint32_t height,
+    uint32_t format,uint32_t planes,uint32_t window_width,uint32_t window_height)
+{
+    if(!contentParsed) {contentParsed=true;uint32_t every=0;if(PE_parse_boot_argn("legacy-content",&every,sizeof every))contentEvery=every;}
+    if(!contentEvery || !source || !width || !height || !stride)return;
+    const uint32_t shape[4]={width,height,format,(uint32_t)stride};
+    if(memcmp(shape,contentShape,sizeof shape)) {memcpy(contentShape,shape,sizeof shape);contentInShape=0;}
+    const uint32_t copy=contentCopies++,inShape=contentInShape++;
+    if(inShape>=48 && copy%contentEvery)return;
+    const unsigned bpp=stride>=uint64_t(width)*8?8:4;   // RGhA-style half floats, else a 4-byte format
+    if(uint64_t(height-1)*stride+uint64_t(width)*bpp>length)return;
+    const uint32_t step=width>1024?width/1024:1;        // about a million samples at most
+    uint64_t total=0,rgb=0,alphaOnly=0,inWindow=0,sum=0;
+    uint32_t maxc=0,x0=width,y0=height,x1=0,y1=0;
+    uint8_t grid[8][8]={};
+    const uint8_t *base=static_cast<const uint8_t *>(source);
+    for(uint32_t y=0;y<height;y+=step) {
+        const uint8_t *row=base+uint64_t(y)*stride;
+        for(uint32_t x=0;x<width;x+=step) {
+            uint32_t c=0;bool alpha=false;
+            if(bpp==4) {
+                const uint32_t v=*reinterpret_cast<const volatile uint32_t *>(row+uint64_t(x)*4);
+                const uint32_t b0=v&0xff,b1=(v>>8)&0xff,b2=(v>>16)&0xff;
+                c=b0>b1?b0:b1;c=c>b2?c:b2;alpha=(v>>24)!=0;
+            } else {
+                const volatile uint16_t *p=reinterpret_cast<const volatile uint16_t *>(row+uint64_t(x)*8);
+                const uint32_t h0=p[0]&0x7fff,h1=p[1]&0x7fff,h2=p[2]&0x7fff;
+                uint32_t h=h0>h1?h0:h1;h=h>h2?h:h2;
+                c=h?((h>>8)?(h>>8):1):0;alpha=p[3]!=0;
+            }
+            ++total;
+            if(c) {
+                ++rgb;sum+=c;if(c>maxc)maxc=c;
+                if(x<x0)x0=x;
+                if(y<y0)y0=y;
+                if(x>x1)x1=x;
+                if(y>y1)y1=y;
+                if(x<window_width && y<window_height)++inWindow;
+                uint8_t &cell=grid[uint64_t(y)*8/height][uint64_t(x)*8/width];
+                if(c>cell)cell=uint8_t(c>255?255:c);
+            } else if(alpha)++alphaOnly;
+        }
+    }
+    char name[20]={};proc_selfname(name,sizeof name);
+    char fourcc[5]={char(format>>24),char(format>>16),char(format>>8),char(format),0};
+    for(char &ch:fourcc)if(ch && (ch<0x20 || ch>0x7e))ch='?';
+    char cells[8*9+1]={};unsigned at=0;
+    for(unsigned r=0;r<8;++r) {
+        for(unsigned col=0;col<8;++col)cells[at++]="0123456789abcdef"[grid[r][col]>>4];
+        if(r<7)cells[at++]='/';
+    }
+    printf("axrpuck content #%u.%u %s src %ux%u '%s' planes %u stride %llu bpp %u step %u: rgb %llu/%llu alpha-only %llu win %llu "
+           "bbox %u,%u-%u,%u max %u mean %llu grid %s\n",copy,inShape,name,width,height,fourcc,planes,(unsigned long long)stride,bpp,step,
+           (unsigned long long)rgb,(unsigned long long)total,(unsigned long long)alphaOnly,(unsigned long long)inWindow,
+           rgb?x0:0,rgb?y0:0,x1,y1,maxc,(unsigned long long)(total?sum*1000/total:0),cells);
+}
 // The life of every accepted swap, from the kernel's side: validated (the client submitted it), offered to the GPU copy (or started on the CPU),
 // and retired. Times are microseconds since boot; the last 64 are kept.
 struct SwapEvent {uint64_t submitted,offered,done;uint32_t number;};

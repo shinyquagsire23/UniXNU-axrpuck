@@ -1,0 +1,55 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -9,6 +9,9 @@
+ 
+ #include "tu_device.h"
+ #include <stdlib.h>
++#ifdef __APPLE__
++#include <os/log.h>
++#endif
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ #include "git_sha1.h"
+@@ -3528,6 +3531,12 @@
+    uint64_t mem_heap_used = p_atomic_add_return(&mem_heap->used, bo->size);
+    if (mem_heap_used > mem_heap->size) {
+       p_atomic_add(&mem_heap->used, -bo->size);
++#ifdef __APPLE__
++      /* axrpuck: which limit refused a large allocation (the visionOS boot logo's 357 MiB sprite sheet), on the unified log. */
++      os_log_error(OS_LOG_DEFAULT, "turnip oom: heap used %llu + %llu > size %llu (va %llu)",
++                   (unsigned long long)(mem_heap_used - bo->size), (unsigned long long)bo->size,
++                   (unsigned long long)mem_heap->size, (unsigned long long)dev->physical_device->va_size);
++#endif
+       tu_bo_finish(dev, bo);
+       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "Out of heap memory");
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -35,6 +35,7 @@
+ #include "tu_knl.h"
+ #include "tu_queue.h"
+ #include "tu_rmv.h"
++#include <os/log.h>
+ 
+ /* 'NTNL': first word of a tunnelled call, as served by the driver (NativeAdrenoPublish.cpp). */
+ #define DW_TUNNEL_MAGIC 0x4e544e4cu
+@@ -716,6 +717,9 @@
+       *iova = darwin_va_alloc(va, size, os_page_size, false);
+    }
+    pthread_mutex_unlock(&darwin_process_va_lock);
++   if (!*iova)
++      os_log_error(OS_LOG_DEFAULT, "turnip oom: no %llu bytes of GPU address space (window %llu at %llx)", (unsigned long long)size,
++                   (unsigned long long)dev->physical_device->va_size, (unsigned long long)dev->physical_device->va_start);
+    return *iova ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ }
+ 
+@@ -1170,6 +1174,7 @@
+             if (any)
+                continue;
+          }
++         os_log_error(OS_LOG_DEFAULT, "turnip oom: kernel BoAlloc of %llu bytes failed: 0x%x", (unsigned long long)alloc_size, kr);
+          return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "BoAlloc failed: 0x%x", kr);
+       }
+ 
