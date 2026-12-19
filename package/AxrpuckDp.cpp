@@ -16,6 +16,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckAdsp.h"
 
@@ -1085,6 +1086,23 @@ void dispDomainFaults(const char *when) {
     printf("axrpuck dp smmu %s: fsr %#x far %#llx fsynr0 %#x\n", when, rd(gSmmu, b + 0x58), rd64(gSmmu, b + 0x60), rd(gSmmu, b + 0x68));
 }
 
+// CPU memory bandwidth probe: best of 4 copies of 4 MiB (cached, so DRAM-bound), in MB/s.
+void cpuCopyRate(const char *when) {
+    static uint8_t *buf;
+    constexpr size_t kBytes = 4u << 20;
+    if (!buf) buf = static_cast<uint8_t *>(IOMallocData(2 * kBytes));
+    if (!buf) return;
+    uint64_t best = ~0ull;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint64_t t0 = mach_absolute_time();
+        memcpy(buf + kBytes, buf, kBytes);
+        uint64_t ns;
+        absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+        if (ns < best) best = ns;
+    }
+    printf("axrpuck dp cpu copy %s: 4 MiB in %llu us (%llu MB/s)\n", when, best / 1000, best ? (4ull << 20) * 1000 / best : 0);
+}
+
 // SSPP DMA0 fetching the GOP framebuffer (linear XRGB8888 = B,G,R,X bytes; upstream dpu_hw_sspp setup_format/rects/pe/address).
 void dma0Fetch(uint32_t w = 1920, uint32_t h = 1080) {
     const uint32_t d = kMdpDma0, size = (h << 16) | w;
@@ -1148,16 +1166,19 @@ void dpuScanout() {
     // Underflow test: the full-frame fetch showed a uniform (0,0,67), Android's INTF_0 underflow colour is 0xff (blue). Paint
     // underflow green; hold half a frame long enough to capture; run the full frame briefly, then back to the border.
     dpuStatus("pre-fetch");
+    cpuCopyRate("pre-fetch");
     wr(gMdp, kMdpIntf0 + 0x48, 0x0000ff00);
     static const struct {uint32_t w, h, ms; const char *name;} kSteps[] = {{64, 64, 4000, "fetch 64x64"},
-        {1920, 540, 12000, "fetch 1920x540"}, {1920, 1080, 1500, "fetch 1920x1080"}};
+        {1920, 540, 6000, "fetch 1920x540"}, {1920, 1080, 6000, "fetch 1920x1080"}};
     for (const auto &step : kSteps) {
         printf("axrpuck dp: %s for %u ms\n", step.name, step.ms);
         dma0Fetch(step.w, step.h);
         IOSleep(200);
         dpuStatus(step.name);
         dispDomainFaults(step.name);
+        cpuCopyRate(step.name);
         IOSleep(step.ms);
+        cpuCopyRate(step.name);
         dpuStatus(step.name);
         dispDomainFaults(step.name);
     }
@@ -1167,6 +1188,7 @@ void dpuScanout() {
     ctlFlush(true);
     IOSleep(200);
     dpuStatus("fetch off");
+    cpuCopyRate("fetch off");
     printf("axrpuck dp: fetch off; border again\n");
 }
 
