@@ -933,6 +933,8 @@ void dpuStatus(const char *when) {
            when, rd(gMdp, kMdpIntf0), rd(gMdp, kMdpIntf0 + 0x26c), rd(gMdp, kMdpIntf0 + 0xac), rd(gMdp, kMdpIntf0 + 0xb0),
            rd(gMdp, kMdpCtl0 + 0x18), rd(gMdp, kMdpLm0 + 0x04), rd(gMdp, kMdpLm0 + 0x44), rd(gMdp, kMdpDma0 + 0x30),
            rd(gMdp, kMdpDma0 + 0x14));
+    printf("axrpuck dp dpu %s: intf underflow colour %#x intr en %#x status %#x raw %#x\n", when, rd(gMdp, kMdpIntf0 + 0x48),
+           rd(gMdp, kMdpIntf0 + 0x1c0), rd(gMdp, kMdpIntf0 + 0x1c4), rd(gMdp, kMdpIntf0 + 0x1c8));
 }
 
 // Read-only: where does the apps SMMU send MDSS0's unsecure stream (DT smmu_sde_unsec iommus <0x1c00 0x2>; the SMMU node lists
@@ -1143,18 +1145,29 @@ void dpuScanout() {
     IOSleep(20000);
     if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
     // Step the fetch up (the first full-frame fetch ended in an interrupts-masked timeout panic): 64x64, half, full.
-    static const struct {uint32_t w, h; const char *name;} kSteps[] = {{64, 64, "fetch 64x64"}, {1920, 540, "fetch 1920x540"},
-                                                                        {1920, 1080, "fetch 1920x1080"}};
+    // Underflow test: the full-frame fetch showed a uniform (0,0,67), Android's INTF_0 underflow colour is 0xff (blue). Paint
+    // underflow green; hold half a frame long enough to capture; run the full frame briefly, then back to the border.
+    dpuStatus("pre-fetch");
+    wr(gMdp, kMdpIntf0 + 0x48, 0x0000ff00);
+    static const struct {uint32_t w, h, ms; const char *name;} kSteps[] = {{64, 64, 4000, "fetch 64x64"},
+        {1920, 540, 12000, "fetch 1920x540"}, {1920, 1080, 1500, "fetch 1920x1080"}};
     for (const auto &step : kSteps) {
-        printf("axrpuck dp: %s\n", step.name);
+        printf("axrpuck dp: %s for %u ms\n", step.name, step.ms);
         dma0Fetch(step.w, step.h);
         IOSleep(200);
         dpuStatus(step.name);
         dispDomainFaults(step.name);
-        IOSleep(4000);
+        IOSleep(step.ms);
         dpuStatus(step.name);
         dispDomainFaults(step.name);
     }
+    wr(gMdp, kMdpLm0 + 0x44, 0xc0c0);
+    wr(gMdp, kMdpCtl0 + 0x12c, 0);
+    wr(gMdp, kMdpCtl0 + 0xfc, 0);
+    ctlFlush(true);
+    IOSleep(200);
+    dpuStatus("fetch off");
+    printf("axrpuck dp: fetch off; border again\n");
 }
 
 void stage3() {
