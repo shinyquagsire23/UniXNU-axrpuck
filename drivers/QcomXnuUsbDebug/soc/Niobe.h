@@ -71,6 +71,10 @@
  * (core-relative, so the same literal as SM8550). */
 #define QUD_QSCRATCH_HS_PHY_CTRL_OFFSET 0xf8810u
 #define QUD_QSCRATCH_VBUS_MASK ((1u << 20) | (1u << 28))
+/* dwc3-msm SS_PHY_CTRL_REG = QSCRATCH + 0x30, LANE0_PWR_PRESENT BIT(24): the boot firmware's UsbfnDwc3Dxe clears it with
+ * the HS VBUS overrides on detach and sets it again on attach (VbusOverrideOff/On). */
+#define QUD_QSCRATCH_SS_PHY_CTRL_OFFSET 0xf8830u
+#define QUD_QSCRATCH_SS_LANE0_PWR_PRESENT (1u << 24)
 
 /* PSCI SYSTEM_RESET (0x84000009) through SMC to Gunyah is qualified on this board: the axrpuck panic path
  * (niobe-panic-psci-reset.patch) issued it in xnu11b and xnu13-15 and ABL booted its default (Android) each time.

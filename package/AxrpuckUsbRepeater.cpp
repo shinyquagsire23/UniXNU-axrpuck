@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The data port's eUSB2 repeater, for the USB debug gadget's link recovery (drivers/QcomXnuUsbDebug, link watchdog).
+// The data port's USB link recovery for the debug gadget (drivers/QcomXnuUsbDebug, link watchdog), plus read-only reports of
+// the port's PMIC eUSB2 repeater.
 //
-// When the audio DSP's USB-C stack starts (adsp=2) the host loses the debug device and the link never returns: the PHY and
-// repeater bring-up was the boot chain's and nothing redid it. Android redoes it on every connect: msm_eusb2_phy_init calls
-// msm_eusb2_repeater_reset_and_init (repeater-qti-pmic-eusb2.c, CodeLinaro msm-5.15 kernel.lnx.5.15.c21), which sets
-// EN_CTL1.RPTR_EN, writes the devicetree's qcom,param-override-seq, clears the host-mode 19.2 MHz clock forces and polls
-// RPTR_STATUS.OK ("eUSB2 repeater status:OK" in the Android log at every "DWC3 exited from low power mode" of a400000).
-// The PHY's suspend path holds the repeater in reset (RPTR_EN clear) on cable disconnect.
+// The gadget loses the host after ANY physical re-attach (a cable replug, or the audio DSP's USB-C stack restarting the port
+// when adsp=2 starts it): the host sees the connect but no packet gets through. Soft reconnects, a DWC3 core soft reset, the
+// GCC PHY block reset with Linux's msm_eusb2_phy_init, full speed, and Linux's repeater init over SPMI all failed (lab log 54).
+// The boot firmware survives a replug at 480 Mbit/s. Its sequence (UsbConfigDxe/UsbfnDwc3Dxe of BOOT.MXF.2.5.2-00301,
+// decompiled in tmp/ghidra-uefi-usb) on every attach of the sec core is, and stage 3 of the hook below repeats it:
+//   SSUsb2InitCommon(sec, reinit): pulse GCC_USB30_SEC_BCR (GCC 0x1a5000), pulse GCC_QUSB2PHY_SEC_BCR (0x112004) and the
+//   QMP PHY BCRs, InitHSUSBPhySec (another 0x112004 pulse, then a fixed write list on 0x88e9000), the HS-only
+//   PIPE_UTMI_CLK_SEL sequence in QSCRATCH_GENERAL_CFG, and a common tail on the wrapper and DWC3 globals;
+//   UsbfnDwcCoreCableStatus: the QSCRATCH VBUS/session overrides go off on detach and on at attach (the gadget does that part),
+//   then UsbfnDwcCoreInitImpl (core soft reset and device programming: dwc3_reinit).
+// The firmware never touches the PMIC repeater for this core. Neither does this hook any more; the repeater is only read.
+// The QMP (USB3/DP combo) PHY BCRs are left alone: the gadget is USB2-only and the combo PHY also carries DisplayPort.
 //
-// Facts (captures/dt/android-live.dts): dwc3@a400000 uses eusb2_phy1 hsphy@88e9000, whose usb-repeater is
-// qcom,pm8550b_i@8 / qcom,repeater@fd00 (SPMI SID 8, peripheral 0xfd, PPID 0x8fd) with qcom,param-override-seq <0x03 0x50>.
-// The SPMI arbiter is qcom,spmi@c42d000: cnfg 0xc42d000, core 0xc400000, chnls 0xc500000, obsrvr 0xc440000, EE 0. The
-// register layout is the arbiter's version 7 as UniXNU-sheng's BootResetCore.h uses it.
-//
-// Writes are the ones Linux makes on every USB start; the repeater's registers do not survive a reset (AGENTS.md rule 3,
-// approved by the user on 2026-12-18 for this recovery). Fail-closed: no write unless the arbiter is version 7, the APID
-// serving PPID 0x8fd belongs to EE 0, and the repeater read enabled and OK at the baseline (before the DSP starts).
 // The recovery hook runs with interrupts masked under the gadget's lock: it only touches pre-mapped registers, never sleeps
-// or allocates, and skips (reports "busy") if a thread-context report holds the arbiter channel.
+// or allocates, and skips the repeater read (reports "busy") if a thread-context report holds the arbiter channel.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <libkern/libkern.h>
@@ -31,18 +30,22 @@ constexpr uint64_t kSpmiObs = 0xc440000, kSpmiChn = 0xc500000, kPhy = 0x88e9000;
 // GCC_QUSB2PHY_SEC_BCR (vendor gcc-niobe.c gcc_niobe_resets[], index 28 = the DT's resets <&gcc 0x1c> of hsphy@88e9000):
 // GCC 0x100000 + 0x12004, bit 0 BLK_ARES.
 constexpr uint64_t kPhyBcrPage = 0x112000, kPhyBcr = 0x004;
+// GCC_USB30_SEC_BCR: GCC 0x100000 + 0xa5000 (gcc-niobe.c; UsbConfigDxe's gcc_usb30_sec_master_clk reset).
+constexpr uint64_t kCoreBcrPage = 0x1a5000, kCoreBcr = 0x000;
+// DWC3 (0xa400000): the global registers' page and the QSCRATCH wrapper's (dwc3-msm QSCRATCH_REG_OFFSET 0xf8800).
+constexpr uint64_t kDwcGlobals = 0xa40c000, kDwcLink = 0xa40d000, kQscratch = 0xa4f8000;
+constexpr uint32_t kGsbuscfg0 = 0x100, kGsbuscfg1 = 0x104, kGctl = 0x110, kGuctl1 = 0x11c, kGusb2phycfg = 0x200,
+                   kGusb3pipectl = 0x2c0, kLu3lfpsrxtim = 0x010, kQsGeneralCfg = 0x808, kQs28 = 0x828;
 constexpr uint32_t kEe = 0, kPpid = 0x8fd;
 constexpr uint32_t kObsEeStride = 0x8000, kObsApidStride = 0x20, kChnApidStride = 0x1000, kApidMap = 0x2000;
-constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kWdata0 = 0x10, kRdata0 = 0x18;
-constexpr uint32_t kOpWrite = 0, kOpRead = 1;
+constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kRdata0 = 0x18;
+constexpr uint32_t kOpRead = 1;
 // Repeater registers (repeater-qti-pmic-eusb2.c).
 constexpr uint8_t kRptrStatus = 0x08, kRptrOk = 0x80, kInfraStatus = 0x09, kDropout = 0x0a, kModeCtl = 0x40, kHizCtl = 0x41,
-                  kEnCtl1 = 0x46, kRptrEn = 0x80, kTuneCrossover = 0x50, kOverride50 = 0x03, kForceEn5 = 0xe8,
-                  kForceVal5 = 0xed, kClk19p2 = 0x40, kType = 0x04, kSubtype = 0x05;
+                  kEnCtl1 = 0x46, kRptrEn = 0x80, kTuneCrossover = 0x50, kForceEn5 = 0xe8, kForceVal5 = 0xed,
+                  kType = 0x04, kSubtype = 0x05;
 // eUSB2 PHY registers (phy-msm-snps-eusb2.c).
-constexpr uint32_t kPhyUtmiCtrl0 = 0x3c, kPhyUtmiCtrl5 = 0x50, kPhyCommon0 = 0x54, kPhyCfgCtrl1 = 0x58, kPhyCfgCtrl2 = 0x5c,
-                   kPhyCfgCtrl3 = 0x60, kPhyCtrl2 = 0x64, kPhyCfgCtrl4 = 0x68, kPhyCfgCtrl5 = 0x6c, kPhyCfgCtrl6 = 0x70,
-                   kPhyCfg0 = 0x94, kPhyCmnCtrl0 = 0x98, kPhyFselSel = 0xb8, kPhyApbCmd = 0x130;
+constexpr uint32_t kPhyUtmiCtrl0 = 0x3c, kPhyUtmiCtrl5 = 0x50, kPhyCommon0 = 0x54, kPhyCtrl2 = 0x64, kPhyCfg0 = 0x94;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
@@ -62,12 +65,12 @@ void spin(uint32_t us) {
 }
 
 struct {
-    Window phy, gcc;
+    Window phy, gcc, coreBcr, dwc, link, qs;
     volatile uint8_t *obs, *chn;  // this APID's observer (read) and read/write channels
     uint32_t version, apids, owner;
     int apid;
     uint8_t baseStatus, baseEn, base50;
-    bool prepared, verified;
+    bool prepared, verified;  // verified: the repeater read enabled and OK at the baseline (reports only)
     char why[48];
 } gR;
 volatile uint32_t gBusy;
@@ -93,18 +96,6 @@ int read8(uint8_t address, uint8_t *value) {
     if (!rc) *value = uint8_t(rd(gR.obs + kRdata0));
     return rc;
 }
-int write8(uint8_t address, uint8_t value) {
-    if (!gR.verified) return 9;
-    wr(gR.chn + kWdata0, value);
-    wr(gR.chn + kCmd, command(kOpWrite, address));
-    return waitDone(gR.chn);
-}
-int masked(uint8_t address, uint8_t mask, uint8_t value) {
-    uint8_t now = 0;
-    int rc = read8(address, &now);
-    return rc ? rc : write8(address, uint8_t((now & ~mask) | (value & mask)));
-}
-
 // Registers as "st 0x.. infra 0x.. drop 0x.. mode 0x.. hiz 0x.. en 0x.. t50 0x.. f5 0x../0x..".
 size_t describe(char *text, size_t capacity) {
     static const uint8_t regs[] = {kRptrStatus, kInfraStatus, kDropout, kModeCtl, kHizCtl, kEnCtl1, kTuneCrossover, kForceEn5, kForceVal5};
@@ -122,63 +113,72 @@ size_t describePhy(char *text, size_t capacity) {
                            rd(gR.phy.va + kPhyCtrl2)));
 }
 
-// Linux's eusb2_repeater_init in device mode, optionally preceded by the disconnect path's hold in reset.
-int reinit(bool toggle) {
-    int rc = 0;
-    if (toggle) {
-        rc = masked(kEnCtl1, kRptrEn, 0);
-        if (rc) return 10 + rc;
-        spin(1000);
-    }
-    if ((rc = masked(kEnCtl1, kRptrEn, kRptrEn))) return 20 + rc;
-    if ((rc = write8(kTuneCrossover, kOverride50))) return 30 + rc;
-    if ((rc = masked(kForceEn5, kClk19p2, 0))) return 40 + rc;
-    if ((rc = masked(kForceVal5, kClk19p2, 0))) return 50 + rc;
-    for (unsigned n = 0; n < 20; ++n) {
-        uint8_t status = 0;
-        if (!read8(kRptrStatus, &status) && (status & kRptrOk)) return 0;
-        spin(20);
-    }
-    return 60;
-}
-// Linux's msm_eusb2_phy_init after the repeater init (device mode, no parameter override: hsphy@88e9000 has none): the GCC
-// block reset, then the init writes. The 38.4 MHz reference is the board's: COMMON0.FSEL
-// reads 4 at the baseline. The gadget holds the controller halted (soft disconnect) around this. MMIO of the APPS PHY only.
-void phyUpdate(uint32_t at, uint32_t mask, uint32_t value) {
-    wr(gR.phy.va + at, (rd(gR.phy.va + at) & ~mask) | value);
-}
-int phyInit() {
-    if (!gR.phy.va || !gR.gcc.va || !gR.verified) return 70;
-    // msm_eusb2_phy_reset: assert the block reset, 100-150 us, deassert (before the init writes, after the repeater init).
-    wr(gR.gcc.va + kPhyBcr, rd(gR.gcc.va + kPhyBcr) | 1u);
-    spin(120);
-    wr(gR.gcc.va + kPhyBcr, rd(gR.gcc.va + kPhyBcr) & ~1u);
+void update(volatile uint8_t *at, uint32_t clear, uint32_t set) {wr(at, (rd(at) & ~clear) | set);}
+void pulse(volatile uint8_t *bcr) {
+    wr(bcr, rd(bcr) | 1u);   // BLK_ARES
     spin(10);
-    phyUpdate(kPhyCfg0, 1u << 1, 1u << 1);                       // CMN_CTRL_OVERRIDE_EN
-    phyUpdate(kPhyUtmiCtrl5, 1u << 1, 1u << 1);                  // POR
+    wr(bcr, rd(bcr) & ~1u);
     spin(10);
-    phyUpdate(kPhyCommon0, (1u << 0) | (1u << 3), (1u << 0) | (1u << 3));  // PHY_ENABLE | RETENABLEN
-    phyUpdate(kPhyApbCmd, 1u << 2, 1u << 2);                     // APB_LOGIC_RESET
-    phyUpdate(kPhyCmnCtrl0, 1u << 6, 0);                         // TESTBURNIN off
-    phyUpdate(kPhyFselSel, 1u << 0, 1u << 0);                    // FSEL_SEL
-    phyUpdate(kPhyCommon0, 0x7u << 4, 0x4u << 4);                // FSEL 38.4 MHz
-    phyUpdate(kPhyCfgCtrl2, 0xffu, 0xc8u);                       // PLL_FB_DIV_7_0
-    phyUpdate(kPhyCfgCtrl3, 0xfu, 0x0u);                         // PLL_FB_DIV_11_8
-    phyUpdate(kPhyCfgCtrl3, 0xfu << 4, 0);                       // PLL_REF_DIV
-    phyUpdate(kPhyCfgCtrl1, 0xfeu, 0x1u << 1);                   // PLL_CPBIAS_CNTRL
-    phyUpdate(kPhyCfgCtrl4, 0xfcu, 0x8u << 2);                   // PLL_INT_CNTRL
-    phyUpdate(kPhyCfgCtrl4, 0x3u, 0x1u);                         // PLL_GMP_CNTRL
-    phyUpdate(kPhyCfgCtrl5, 0x1fu, 0x10u);                       // PLL_PROP_CNTRL
-    phyUpdate(kPhyCfgCtrl6, 0x7u, 0x0u);                         // PLL_VCO_CNTRL
-    phyUpdate(kPhyCfgCtrl5, 0x3u << 6, 0x1u << 6);               // PLL_VREF_TUNE
-    phyUpdate(kPhyCtrl2, 1u << 4, 1u << 4);                      // VBUS_DET_EXT_SEL
-    phyUpdate(kPhyCtrl2, (1u << 3) | (1u << 2), (1u << 3) | (1u << 2));  // USB2_SUSPEND_N_SEL | USB2_SUSPEND_N
-    phyUpdate(kPhyUtmiCtrl0, 1u << 0, 1u << 0);                  // SLEEPM
-    phyUpdate(kPhyCommon0, 1u << 1, 1u << 1);                    // SIDDQ_SEL
-    phyUpdate(kPhyCommon0, 1u << 2, 0);                          // SIDDQ off
-    phyUpdate(kPhyUtmiCtrl5, 1u << 1, 0);                        // POR off
-    phyUpdate(kPhyCtrl2, 1u << 3, 0);                            // USB2_SUSPEND_N_SEL off
-    phyUpdate(kPhyCfg0, 1u << 1, 0);                             // CMN_CTRL_OVERRIDE_EN off
+}
+// The boot firmware's attach re-init of the sec core (SSUsb2InitCommon with reinit, HS-only branch), in its order. The gadget
+// has halted the controller and cleared the VBUS overrides before, and sets them and runs dwc3_reinit after. MMIO only.
+int uefiReinit() {
+    if (!gR.phy.va || !gR.gcc.va || !gR.coreBcr.va || !gR.dwc.va || !gR.link.va || !gR.qs.va) return 70;
+    volatile uint8_t *const phy = gR.phy.va, *const g = gR.dwc.va, *const qs = gR.qs.va;
+    pulse(gR.coreBcr.va + kCoreBcr);   // GCC_USB30_SEC_BCR: the whole controller and wrapper back to reset values
+    pulse(gR.gcc.va + kPhyBcr);        // GCC_QUSB2PHY_SEC_BCR (InitCommon)
+    pulse(gR.gcc.va + kPhyBcr);        // and again at the start of InitHSUSBPhySec
+    // InitHSUSBPhySec's write list (plain stores), 0x88e9000.
+    wr(phy + 0x94, 2);                 // CFG0 CMN_CTRL_OVERRIDE_EN
+    wr(phy + 0x50, 2);                 // UTMI_CTRL5 POR
+    spin(100);
+    wr(phy + 0x54, 9); wr(phy + 0x54, 9);
+    wr(phy + 0x130, 4);                // APB_LOGIC_RESET
+    wr(phy + 0x98, 0);
+    wr(phy + 0xb8, 1);                 // FSEL_SEL
+    wr(phy + 0x54, 0x49);              // FSEL 38.4 MHz
+    wr(phy + 0x5c, 0xc8);
+    wr(phy + 0x60, 0); wr(phy + 0x60, 0);
+    wr(phy + 0x58, 2);
+    wr(phy + 0x68, 0x21); wr(phy + 0x68, 0x21);
+    wr(phy + 0x6c, 0x50);
+    wr(phy + 0x70, 0);
+    wr(phy + 0x6c, 0x50);
+    wr(phy + 0x64, 0x17); wr(phy + 0x64, 0x17);
+    wr(phy + 0x7c, 0xc8); wr(phy + 0x78, 0x18); wr(phy + 0x7c, 0xc8); wr(phy + 0x78, 0x18); wr(phy + 0x7c, 0xc8);
+    wr(phy + 0x64, 0x1f); wr(phy + 0x64, 0x1f);
+    wr(phy + 0x3c, 1);                 // UTMI_CTRL0 SLEEPM
+    wr(phy + 0x54, 0x4b); wr(phy + 0x54, 0x4b);
+    wr(phy + 0x50, 0);                 // POR released
+    wr(phy + 0x64, 0x17);
+    wr(phy + 0x94, 0);
+    spin(200);
+    // HS-only: clock the pipe domain from UTMI (QSCRATCH_GENERAL_CFG PIPE_UTMI_CLK_DIS/SEL, PIPE3_PHYSTATUS_SW).
+    update(qs + kQsGeneralCfg, 0, 1u << 8);
+    spin(100);
+    update(qs + kQsGeneralCfg, 0, 1u << 0);
+    update(qs + kQsGeneralCfg, 0, 1u << 3);
+    update(qs + kQsGeneralCfg, 1u << 9, 0);
+    spin(100);
+    update(qs + kQsGeneralCfg, 1u << 8, 0);
+    // InitCommon's tail.
+    update(qs + kQs28, 0, 1u << 1);
+    update(g + kGctl, 0, 1u << 0);                         // DSBLCLKGTNG
+    update(g + kGusb3pipectl, 0, 1u << 10);
+    update(g + kGusb3pipectl, 0, 1u << 27);                // UX_EXIT_PX
+    update(gR.link.va + kLu3lfpsrxtim, 0xffu, 5u);
+    update(gR.link.va + kLu3lfpsrxtim, 0xff0000u, 0x60000u);
+    update(g + kGuctl1, 0, 1u << 24);                      // DEV_L1_EXIT_BY_HW
+    update(g + kGuctl1, 0, 1u << 31);                      // DEV_DECOUPLE_L1L2_EVT
+    update(g + kGuctl1, 0xe00000u, 0x600000u);
+    update(g + kGusb2phycfg, 1u << 8, 0);                  // ENBLSLPM off
+    // UsbfnDwcCoreInitImpl's global programming (dwc3_reinit does the soft reset and the device registers).
+    update(g + kGsbuscfg0, 0, 0xeu);                       // INCR16/8/4 bursts
+    update(g + kGsbuscfg1, 0xf00u, 0xe00u);
+    update(g + kGusb2phycfg, (1u << 8) | (1u << 6), 0);    // ENBLSLPM, SUSPHY off
+    update(g + kGusb3pipectl, 1u << 0, 0);
+    update(g + kGctl, 1u << 16, 0);
+    update(g + kGctl, 0xfff80000u, 0x100000u);             // PWRDNSCALE 2
     return 0;
 }
 }  // namespace
@@ -217,6 +217,10 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
     }
     (void)mapWindow(gR.phy, kPhy, 0x1000);
     (void)mapWindow(gR.gcc, kPhyBcrPage, 0x1000);
+    (void)mapWindow(gR.coreBcr, kCoreBcrPage, 0x1000);
+    (void)mapWindow(gR.dwc, kDwcGlobals, 0x1000);
+    (void)mapWindow(gR.link, kDwcLink, 0x1000);
+    (void)mapWindow(gR.qs, kQscratch, 0x1000);
     // The core and cnfg windows were only for discovery; the channel windows stay mapped for the hook.
     if (core.map) core.map->release();
     if (cnfg.map) cnfg.map->release();
@@ -279,29 +283,25 @@ extern "C" void axrpuck_usb_repeater_report(const char *when) {
     printf("axrpuck usb repeater %s: %s%s\n", when, text, phy);
 }
 
-// The gadget's link-recovery hook (QcomXnuUsbDebug.c). Stage 0 and 1 report only; 2 re-inits; 3 holds in reset first;
-// 4 and later also reset and bring up the eUSB2 PHY (the gadget then reprograms the controller at 5).
+// The gadget's link-recovery hook (QcomXnuUsbDebug.c). Stages 1 and 2 only report the repeater; 3 and later repeat the
+// boot firmware's attach re-init of the controller and PHY (uefiReinit), then report what it left.
 extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text, size_t capacity) {
     if (!capacity) return -1;
     text[0] = 0;
-    if (!gR.obs) {snprintf(text, capacity, "rptr unprepared"); return -1;}
-    if (!lock()) {snprintf(text, capacity, "rptr busy"); return -2;}
-    size_t at = size_t(snprintf(text, capacity, "rptr "));
-    if (at < capacity) at += describe(text + at, capacity - at);
+    size_t at = 0;
+    if (gR.obs && lock()) {
+        at = size_t(snprintf(text, capacity, "rptr "));
+        if (at < capacity) at += describe(text + at, capacity - at);
+        unlock();
+    } else at = size_t(snprintf(text, capacity, "rptr %s", gR.obs ? "busy" : "unprepared"));
     int rc = 0;
-    if (stage >= 2) {
-        if (!gR.verified) rc = -3;
-        else {
-            rc = reinit(stage >= 3);
-            const int phy = stage >= 4 ? phyInit() : 0;
-            if (at < capacity)
-                at += size_t(snprintf(text + at, capacity - at, " %s rc %d%s%d -> ", stage >= 3 ? "toggle+init" : "init", rc,
-                                      stage >= 4 ? " phy " : "", stage >= 4 ? phy : 0));
-            if (!rc) rc = phy;
-            if (at < capacity) at += describe(text + at, capacity - at);
-        }
+    if (stage >= 3) {
+        rc = uefiReinit();
+        if (at < capacity && gR.qs.va && gR.dwc.va)
+            at += size_t(snprintf(text + at, capacity - at, " uefi rc %d gencfg %#x hsctl %#x gctl %#x u2cfg %#x pipe %#x", rc,
+                                  rd(gR.qs.va + kQsGeneralCfg), rd(gR.qs.va + 0x810), rd(gR.dwc.va + kGctl),
+                                  rd(gR.dwc.va + kGusb2phycfg), rd(gR.dwc.va + kGusb3pipectl)));
     }
-    unlock();
     if (at < capacity) describePhy(text + at, capacity - at);
     return rc;
 }

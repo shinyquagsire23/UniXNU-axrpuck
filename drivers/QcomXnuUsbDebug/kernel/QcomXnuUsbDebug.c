@@ -1064,15 +1064,15 @@ static int poll_owned_budget(unsigned int budget)
     return 1;
 }
 static int poll_owned(void) { return poll_owned_budget(1); }
-/* Link watchdog. When the audio DSP's USB-C stack starts (UniXNU-axrpuck adsp=2) it takes the data port over and the
- * host loses the device. The PHY and eUSB2 repeater bring-up is the boot chain's, so nothing here redid it and the link
- * never came back. Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops,
- * for LINK_STALL_SECONDS is reconnected in escalating stages: 1 a soft reconnect, 2 that plus the board's repeater
- * re-init, 3 that plus a repeater enable toggle, 4 that plus the board's PHY block reset and bring-up, 5 (and every
- * attempt) that plus a controller core reset and full re-programming (dwc3_reinit), 6 (every later attempt) the same at
- * full speed only. The board hook (weak here; a board archive may define it) gets the stage
- * and reports its registers; stage 0 asks for a read-only report. Each attempt leaves a line in the backlog, which
- * drains once the host is back. */
+/* Link watchdog. After any physical re-attach of the data port (a cable replug, or the audio DSP's USB-C stack restarting
+ * the port when UniXNU-axrpuck adsp=2 starts it) the host sees the device connect but no packet gets through (lab log 54).
+ * Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops, for
+ * LINK_STALL_SECONDS is reconnected the way the boot firmware handles a detach and attach (UsbfnDwc3Dxe): every attempt
+ * turns the QSCRATCH VBUS overrides off for 100 ms with the pull-up off, then on again. Stage 1 then just reconnects;
+ * 2 also soft-resets the core and programs it again (dwc3_reinit); 3 (every later attempt) first has the board repeat
+ * the firmware's block reset and re-init of the controller and PHY. The board hook (weak here; a board archive may
+ * define it) gets the stage and reports its registers. Each attempt leaves a line in the backlog, which drains once the
+ * host is back. */
 #define LINK_STALL_SECONDS 2u
 #define LINK_RETRY_SECONDS 4u
 #define LINK_ATTEMPTS 40u
@@ -1102,29 +1102,39 @@ static char *append_signed(char *to, int value)
 static void link_recover_owned(unsigned int attempt)
 {
     char board[320], line[520], *p;
-    const unsigned int stage = attempt < 6u ? attempt : 6u;
+    const unsigned int stage = attempt < 3u ? attempt : 3u;
     uint32_t events[4];
-    QUSB_U32 dsts = 0, dctl = 0, phycfg = 0, vbus = 0, vbus_after = 0;
+    QUSB_U32 dsts = 0, dctl = 0, phycfg = 0, vbus = 0, vbus_after = 0, ss = 0;
     int off, rc, on;
     unsigned int i;
     (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
     (void)physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &dctl);
     (void)physical_read(0, QUSB_DWC3_BASE + USB_GUSB2PHYCFG, &phycfg);
     off = dwc3_soft_disconnect(native.core);
+    /* A detach as the boot firmware sees one (UsbfnDwc3Dxe VbusOverrideOff): the QSCRATCH VBUS/session-valid overrides
+     * and the SS lane power-present go off, held for 100 ms with the pull-up off. */
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus);
+    (void)physical_write(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, vbus & ~USB_SW_VBUS_MASK);
+#ifdef QUD_QSCRATCH_SS_PHY_CTRL_OFFSET
+    if (physical_read(0, QUSB_DWC3_BASE + QUD_QSCRATCH_SS_PHY_CTRL_OFFSET, &ss))
+        (void)physical_write(0, QUSB_DWC3_BASE + QUD_QSCRATCH_SS_PHY_CTRL_OFFSET, ss & ~QUD_QSCRATCH_SS_LANE0_PWR_PRESENT);
+#endif
+    for (i = 0; i < 10u; i++) delay_us(0, 10000u);
+    /* Stage 3 on: the board repeats the firmware's controller and PHY re-init (a block reset of both). */
     rc = qcom_usb_debug_board_link_recover(stage, board, sizeof(board));
-    /* The QSCRATCH software VBUS/session-valid bits the device mode depends on (acquire_vbus). */
-    if (physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus) &&
-        (vbus & USB_SW_VBUS_MASK) != USB_SW_VBUS_MASK)
-        (void)physical_write(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, vbus | USB_SW_VBUS_MASK);
+    /* The attach (VbusOverrideOn): the overrides on again. */
     (void)physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus_after);
-    /* Hold the pull-up off long enough for the host to see the disconnect. */
-    for (i = 0; i < 5u; i++) delay_us(0, 10000u);
+    (void)physical_write(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, vbus_after | USB_SW_VBUS_MASK);
+#ifdef QUD_QSCRATCH_SS_PHY_CTRL_OFFSET
+    if (physical_read(0, QUSB_DWC3_BASE + QUD_QSCRATCH_SS_PHY_CTRL_OFFSET, &ss))
+        (void)physical_write(0, QUSB_DWC3_BASE + QUD_QSCRATCH_SS_PHY_CTRL_OFFSET, ss | QUD_QSCRATCH_SS_LANE0_PWR_PRESENT);
+#endif
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus_after);
     native.status.io_failed = 0;
     dwc3_link_events(native.core, events);
-    /* Stage 5: the PHY was reset under the controller, so the core is reset and programmed again as at init. Stage 6
-     * does the same limited to full speed, which skips the high-speed chirp. */
-    if (stage >= 5u) {
-        on = dwc3_reinit(native.core, stage >= 6u);
+    /* Stage 2 on: a core soft reset and the device programming again (the firmware's UsbfnDwcCoreInitImpl). */
+    if (stage >= 2u) {
+        on = dwc3_reinit(native.core, 0);
         if (!on) on = dwc3_start(native.core);
     } else {
         on = dwc3_recover(native.core);
