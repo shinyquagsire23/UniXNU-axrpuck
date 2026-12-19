@@ -700,11 +700,16 @@ bool video() {
     wr(gCtrl, kP0 + 0x64, 0x5);
     wr(gCtrl, kP0 + 0x00, 0x1);
     setBits(gCtrl, kP0 + 0x10, 1);
+    // dp_catalog_panel_config_ctrl (stream 0): CONFIGURATION_CTRL, then P0+0x88 = MAINLINK_CTRL bit 8 and P0+0x10 bit 8 (the
+    // stream's enable next to TIMING_ENGINE_EN; traced from the vendor binary).
     wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
+    wr(gCtrl, kP0 + 0x88, (rd(gCtrl, kLink + 0x00) >> 8) & 1);
+    setBits(gCtrl, kP0 + 0x10, 0x100);
     wr(gCtrl, kLink + 0x04, 0x100);  // SEND_VIDEO
-    const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 8000);
-    printf("axrpuck dp: video %s (mainlink_ready %#x state %#x intr %#x/%#x)\n", ok ? "ON" : "not ready", rd(gCtrl, kLink + 0x40),
-           rd(gCtrl, kLink + 0x04), rd(gCtrl, kAhb + 0x20), rd(gCtrl, kAhb + 0x24));
+    const bool ok = poll(gCtrl, kLink + 0x40, 1, 1, 250000);  // upstream waits up to 200 ms for READY_FOR_VIDEO
+    printf("axrpuck dp: video %s (mainlink_ready %#x state %#x intr %#x/%#x p0 bist %#x te %#x intf %#x)\n", ok ? "ON" : "not ready",
+           rd(gCtrl, kLink + 0x40), rd(gCtrl, kLink + 0x04), rd(gCtrl, kAhb + 0x20), rd(gCtrl, kAhb + 0x24), rd(gCtrl, kP0 + 0x00),
+           rd(gCtrl, kP0 + 0x10), rd(gCtrl, kP0 + 0x14));
     return ok;
 }
 
