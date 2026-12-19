@@ -291,19 +291,14 @@ int auxNative(bool read, uint32_t address, uint8_t *buffer, unsigned length, uin
     ackIntr();
     if (value & kAuxErrors) return -2;
     if (!(value & 8u)) return -1;
-    if (!read) {
-        // A write's reply: one entry, the reply command.
-        wr(gCtrl, kAux + 0x38, rd(gCtrl, kAux + 0x38) & ~(1u << 9));
-        wr(gCtrl, kAux + 0x34, 0x80000001u);
-        gAuxReply = (rd(gCtrl, kAux + 0x34) >> 8) & 0xff;
-        return (gAuxReply >> 4) & 3 ? -3 : 0;
-    }
+    // NACK and DEFER replies raise NACK_DEFER (bit 12, in kAuxErrors); upstream reads no reply byte (a write's first FIFO entry
+    // read 0x12 on an ACKed write).
+    if (!read) return 0;
     wr(gCtrl, kAux + 0x38, rd(gCtrl, kAux + 0x38) & ~(1u << 9));
     wr(gCtrl, kAux + 0x34, 0x80000001u);
     const uint32_t reply = rd(gCtrl, kAux + 0x34);
     for (unsigned i = 0; i < length; ++i) buffer[i] = (uint8_t)(rd(gCtrl, kAux + 0x34) >> 8);
-    gAuxReply = (reply >> 8) & 0xff;
-    if ((gAuxReply >> 4) & 3) return -3;  // the reply command in bits 7:4: AUX_NACK 1, AUX_DEFER 2
+    gAuxReply = (reply >> 8) & 0xff;  // discarded, as upstream does
     return (int)length;
 }
 
