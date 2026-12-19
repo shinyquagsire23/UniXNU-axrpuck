@@ -130,8 +130,9 @@ void survey(const char *when) {
     } else printf("axrpuck dp phy: skipped, USB3 PHY GDSC or com_aux off, or a PHY BCR asserted\n");
 
     if (dispAhb && gdscOn(rd(gDisp, kDispGdsc)) && clockOn(rd(gDisp, kDispAhb)) && clockOn(rd(gDisp, kDispAux))) {
-        static const uint32_t ctrl[] = {0x0, 0x4, 0x8, 0x10, 0x14, 0x20, 0x24, 0x28, 0x230, 0x244, 0x1000, 0x1004, 0x1008, 0x1040};
-        line("ctrl", gCtrl, ctrl, 14);
+        // AHB and AUX only: the LINK block may need the link clock.
+        static const uint32_t ctrl[] = {0x0, 0x4, 0x8, 0x10, 0x14, 0x20, 0x24, 0x28, 0x230, 0x244};
+        line("ctrl", gCtrl, ctrl, 10);
     } else printf("axrpuck dp ctrl: skipped, MDSS GDSC/AHB/AUX off\n");
 }
 
@@ -317,8 +318,8 @@ constexpr uint32_t kI2cWrite = 1, kI2cRead = 2, kStopStretch = 1u << 2;
 constexpr uint8_t kRedriver = 0x1c;
 
 bool gI2cReady;
-// Wrapper and SE clocks on (already voted by the boot firmware here), pins to qup2_se6 (func 1, pull-up, 2 mA), 100 kHz from
-// 19.2 MHz (geni_i2c_clk_map {100 kHz, 7, 10, 11, 26}), FIFO mode, byte packing (geni_se_config_packing 8 bits, 4 per word, MSB first).
+// Wrapper and SE clocks on and pins on qup2_se6 (func 1, pull-up, 2 mA): all left so by the boot firmware. FIFO mode, byte
+// packing (geni_se_config_packing 8 bits, 4 per word, MSB first).
 bool i2cInit() {
     const uint32_t fw = rd(gSe, kGeniFw);
     if (((fw >> 8) & 0xff) != 3) {
@@ -329,9 +330,12 @@ bool i2cInit() {
         const uint32_t cfg = rd(gTlmm, pin * 0x1000);
         if (((cfg >> 2) & 0xf) != 1) wr(gTlmm, pin * 0x1000, (cfg & ~0x3ffu) | (1u << 2) | 3u);
     }
-    wr(gSe, kGeniClkSel, 0);
-    wr(gSe, kGeniMClkCfg, (7u << 4) | 1u);
-    wr(gSe, kI2cScl, (10u << 20) | (11u << 10) | 26u);
+    // The boot firmware leaves the SE at 400 kHz (M_CLK_CFG 0x21, SCL counters 0x503018: geni_i2c_clk_map {400 kHz, 2, 5, 12, 24}).
+    if (rd(gSe, kGeniMClkCfg) != 0x21 || rd(gSe, kI2cScl) != 0x503018) {
+        wr(gSe, kGeniClkSel, 0);
+        wr(gSe, kGeniMClkCfg, (7u << 4) | 1u);              // else 100 kHz: {100 kHz, 7, 10, 11, 26}
+        wr(gSe, kI2cScl, (10u << 20) | (11u << 10) | 26u);
+    }
     wr(gSe, kGeniDmaMode, 0);
     wr(gSe, kGeniTxPack0, 0x7f8fe);
     wr(gSe, kGeniTxPack1, 0xffefe);
