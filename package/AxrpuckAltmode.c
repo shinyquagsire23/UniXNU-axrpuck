@@ -50,9 +50,13 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 #define CCI_ACK_COMPLETE (1u << 29)
 #define CCI_ERROR (1u << 30)
 #define CCI_COMMAND_COMPLETE (1u << 31)
-enum {UC_OFF, UC_RESET, UC_ENABLE, UC_ACK, UC_IDLE, UC_STATUS, UC_READ, UC_ACK_CHANGE};
-static int gUcsi, gUcState;
-static uint32_t gUcPending, gUcConnector, gUcNotifies, gUcLastCci;
+#define UCSI_GET_CAPABILITY 0x06u
+/* The OPM's script, Linux ucsi_init's order: each step is a command, answered by the PPM's write ack; then we read the CCI
+ * (READ_BUF) until the step's completion bit, and acknowledge a command completion with ACK_CC_CI before the next step. */
+enum {UC_OFF, UC_COMMAND, UC_ACK, UC_IDLE};
+static int gUcsi, gUcState, gUcStep, gUcReads;
+static uint8_t gUcCommand, gUcArg;
+static uint32_t gUcPending, gUcNotifies;
 
 /* [0] channel ups, [1] messages in, [2] messages of other owners, [3] write acks, [4] notifications, [5] PAN_EN sent, [6] PAN_ACK
  * sent, [7] sends refused, [8] last port, [9] orientation, [10] mux, [11] svid, [12] DP byte (pin | hpd << 6 | irq << 7),
@@ -108,73 +112,78 @@ static void ucsi_read(void)
     put32(m + 8, UC_READ_BUF_REQ);
     (void)axrpuck_adsp_send(gChannel, m, sizeof m);
 }
-/* Next step when the PPM is idle: a connector that changed gets GET_CONNECTOR_STATUS. */
+static void ucsi_issue(uint8_t command, uint8_t arg)
+{
+    gUcCommand = command;
+    gUcArg = arg;
+    gUcReads = 0;
+    gUcState = UC_COMMAND;
+    if (command == UCSI_SET_NOTIFICATION_ENABLE) ucsi_command(command, 0xe7, 0xdb);  /* Linux UCSI_ENABLE_NTFY_ALL, bits 31:16 */
+    else ucsi_command(command, arg, 0);
+}
+/* The next command once the PPM is idle: the init script, then a connector status for each connector change. */
 static void ucsi_next(void)
 {
-    if (gUcState != UC_IDLE || !gUcPending) return;
+    if (gUcState != UC_IDLE) return;
+    switch (gUcStep++) {
+    case 0: ucsi_issue(UCSI_SET_NOTIFICATION_ENABLE, 0); return;
+    case 1: ucsi_issue(UCSI_GET_CAPABILITY, 0); return;
+    case 2: gUcPending |= 6u; break;                                    /* both connectors' status once */
+    default: gUcStep = 3; break;
+    }
     for (unsigned c = 1; c < 32; ++c) {
         if (!(gUcPending & (1u << c))) continue;
         gUcPending &= ~(1u << c);
-        gUcConnector = c;
-        gUcState = UC_STATUS;
-        ucsi_command(UCSI_GET_CONNECTOR_STATUS, (uint8_t)c, 0);
+        ucsi_issue(UCSI_GET_CONNECTOR_STATUS, (uint8_t)c);
         return;
     }
 }
-static void ucsi_notify(uint32_t cci)
+/* A CCI from a read (with the data structure) or from a notification. */
+static void ucsi_cci(uint32_t cci, const uint8_t *structure)
 {
     const uint32_t connector = (cci >> 1) & 0x7fu;
-    gUcNotifies++;
-    gUcLastCci = cci;
-    printf("axrpuck ucsi: cci %#x (connector %u) state %d\n", cci, connector, gUcState);
     if (connector) gUcPending |= 1u << connector;
-    switch (gUcState) {
-    case UC_RESET:
-        if (cci & CCI_RESET_COMPLETE) {
-            gUcState = UC_ENABLE;
-            ucsi_command(UCSI_SET_NOTIFICATION_ENABLE, 0xe7, 0xdb);  /* Linux UCSI_ENABLE_NTFY_ALL, control bits 31:16 */
+    if (gUcState == UC_COMMAND && (cci & CCI_RESET_COMPLETE) && gUcCommand == UCSI_PPM_RESET) {
+        printf("axrpuck ucsi: reset complete\n");
+        gUcState = UC_IDLE;
+    } else if (gUcState == UC_COMMAND && (cci & (CCI_COMMAND_COMPLETE | CCI_ERROR)) && gUcCommand != UCSI_PPM_RESET) {
+        static const char digits[] = "0123456789abcdef";
+        char hex[2 * 16 + 1] = "";
+        if (structure) {
+            for (unsigned i = 0; i < 16; ++i) {
+                hex[2 * i] = digits[structure[16 + i] >> 4];
+                hex[2 * i + 1] = digits[structure[16 + i] & 15];
+            }
+            hex[32] = 0;
         }
-        break;
-    case UC_ENABLE:
-        if (cci & (CCI_COMMAND_COMPLETE | CCI_ERROR)) {
-            gUcState = UC_ACK;
-            ucsi_command(UCSI_ACK_CC_CI, 0x2, 0);                     /* command complete acknowledge */
-        }
-        break;
-    case UC_ACK:
-    case UC_ACK_CHANGE:
-        if (cci & CCI_ACK_COMPLETE) gUcState = UC_IDLE;
-        break;
-    case UC_STATUS:
-        if (cci & (CCI_COMMAND_COMPLETE | CCI_ERROR)) {
-            gUcState = UC_READ;
-            ucsi_read();
-        }
-        break;
-    default:
-        break;
+        printf("axrpuck ucsi: command %#x/%u cci %#x%s message_in %s\n", gUcCommand, gUcArg, cci, cci & CCI_ERROR ? " ERROR" : "", hex);
+        gUcState = UC_ACK;
+        gUcReads = 0;
+        ucsi_command(UCSI_ACK_CC_CI, connector ? 0x3 : 0x2, 0);  /* command complete (and connector change) acknowledge */
+        return;
+    } else if (gUcState == UC_ACK && (cci & CCI_ACK_COMPLETE)) {
+        gUcState = UC_IDLE;
+    } else if (!structure) {
+        printf("axrpuck ucsi: notify cci %#x state %d\n", cci, gUcState);
+        if (gUcState == UC_COMMAND || gUcState == UC_ACK) ucsi_read();
+        return;
+    } else if (gUcState == UC_COMMAND || gUcState == UC_ACK) {
+        if (++gUcReads < 200) ucsi_read();                              /* not complete yet: read again */
+        else printf("axrpuck ucsi: command %#x gave up, cci %#x state %d\n", gUcCommand, cci, gUcState);
+        return;
     }
     ucsi_next();
 }
 static void ucsi_receive(const uint8_t *data, uint32_t length, uint32_t opcode)
 {
     if (opcode == UC_NOTIFY_IND && length >= 16) {
-        ucsi_notify(le32(data + 12));
+        gUcNotifies++;
+        ucsi_cci(le32(data + 12), NULL);
     } else if (opcode == UC_READ_BUF_REQ && length >= 12 + 48) {
-        static const char digits[] = "0123456789abcdef";
-        char hex[2 * 16 + 1];
-        for (unsigned i = 0; i < 16; ++i) {
-            hex[2 * i] = digits[data[12 + 16 + i] >> 4];
-            hex[2 * i + 1] = digits[data[12 + 16 + i] & 15];
-        }
-        hex[32] = 0;
-        printf("axrpuck ucsi: connector %u status cci %#x message_in %s\n", gUcConnector, le32(data + 12 + 4), hex);
-        if (gUcState == UC_READ) {
-            gUcState = UC_ACK_CHANGE;
-            ucsi_command(UCSI_ACK_CC_CI, 0x3, 0);                     /* connector change and command complete acknowledge */
-        }
+        ucsi_cci(le32(data + 12 + 4), data + 12);
     } else if (opcode == UC_WRITE_BUF_REQ) {
         if (length >= 16 && le32(data + 12)) printf("axrpuck ucsi: write answered %#x\n", le32(data + 12));
+        if (gUcState == UC_COMMAND || gUcState == UC_ACK) ucsi_read();
     } else {
         printf("axrpuck ucsi: opcode %#x length %u\n", opcode, length);
     }
@@ -201,9 +210,9 @@ static void state(void *context, int up)
         gUpAt = gBeatAt = mach_absolute_time();
         if (!gDelaySeconds) request(ALTMODE_PAN_EN, 0);
         if (gUcsi) {
-            gUcState = UC_RESET;
+            gUcStep = 0;
             gUcPending = 0;
-            ucsi_command(UCSI_PPM_RESET, 0, 0);
+            ucsi_issue(UCSI_PPM_RESET, 0);
             printf("axrpuck ucsi: PPM_RESET sent\n");
         }
     } else gUcState = UC_OFF;
