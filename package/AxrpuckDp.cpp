@@ -1186,72 +1186,37 @@ void dpuScanout() {
     frameWatch();
     dpuStatus("sent");
     if (!ready) return;
-    printf("axrpuck dp: border colour up; fetch in 20 s\n");
-    for (unsigned i = 0; i < 10; ++i) {cpuCopyRate("border"); IOSleep(2000);}
+    printf("axrpuck dp: border colour up\n");
     if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
-    // Step the fetch up (the first full-frame fetch ended in an interrupts-masked timeout panic): 64x64, half, full.
-    // QoS test. Any SSPP fetch, even 64x64, cut the CPU's memcpy from ~12 GB/s to ~80 MB/s (ALU unaffected), and it stayed
-    // there after the fetch stopped: DMA0's danger/safe signalling at reset values throttling the CPUs. Paint bars into the GOP,
-    // fetch the full frame, then step DMA0's QoS: reset values, upstream SM8750 linear LUTs with danger/safe on, danger/safe off.
-    Window gop{};
-    if (mapWindow(gop, kGopPa, 1920 * 4 * 270)) {
-        static constexpr uint32_t kBars[8] = {0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x202020};
-        for (uint32_t y = 0; y < 270; ++y)
-            for (uint32_t x = 0; x < 1920; ++x)
-                *reinterpret_cast<volatile uint32_t *>(gop.va + y * kGopStride + x * 4) = kBars[x / 240];
-        __asm__ volatile("dsb sy" ::: "memory");
-        printf("axrpuck dp: bars painted into the top quarter of the GOP\n");
-    }
-    auto qos = [](const char *when) {
-        printf("axrpuck dp qos %s: danger %#x safe %#x; dma0 danger_lut %#x safe_lut %#x creq %#x %#x/%#x qos_ctrl %#x\n", when,
-               rd(gMdp, 0x1000 + 0x360), rd(gMdp, 0x1000 + 0x364), rd(gMdp, kMdpDma0 + 0x60), rd(gMdp, kMdpDma0 + 0x64),
-               rd(gMdp, kMdpDma0 + 0x68), rd(gMdp, kMdpDma0 + 0x74), rd(gMdp, kMdpDma0 + 0x78), rd(gMdp, kMdpDma0 + 0x6c));
-        cpuCopyRate(when);
-    };
-    qos("pre-fetch");
     // Display bandwidth, sized like Android's mdss_mdp votes (interconnect_summary): 2.5 GB/s peak on the hf path into the LLCC,
     // 800 MB/s on DDR. Upstream sm8750.c: MM0 = qns_mem_noc_hf (32 B), SH0 = qns_llcc (16 B), MC0 = ebi (4 B); ACV and SH1
-    // (qnm_mnoc_hf, chm_apps) are enable-mask BCMs. User-approved per-boot votes, 2026-12-19.
+    // (qnm_mnoc_hf, chm_apps) are enable-mask BCMs. Without them the full frame underflows and any fetch throttles CPU memory
+    // ~140x (lab log 56). User-approved per-boot votes, 2026-12-19.
     int bw = axrpuck_rpmh_bcm_vote("SH1", 0, 0, 1);
     bw |= axrpuck_rpmh_bcm_vote("ACV", 0, 0, 1);
     bw |= axrpuck_rpmh_bcm_vote("MC0", 800000, 4, 0);
     bw |= axrpuck_rpmh_bcm_vote("SH0", 2500000, 16, 0);
     bw |= axrpuck_rpmh_bcm_vote("MM0", 2500000, 32, 0);
-    IOSleep(50);
-    qos(bw ? "bandwidth vote failed" : "bandwidth voted");
-    dma0Dump("as left");
-    dma0Fetch();
-    dma0Dump("ours");
-    IOSleep(300);
-    dpuStatus("fetch");
-    dispDomainFaults("fetch");
-    qos("fetch, reset qos");
-    wr(gMdp, kMdpDma0 + 0x60, 0x3ffff);
-    wr(gMdp, kMdpDma0 + 0x64, 0xfe00);
-    wr(gMdp, kMdpDma0 + 0x74, 0x22335777);
-    wr(gMdp, kMdpDma0 + 0x78, 0x00112222);
+    if (bw) {printf("axrpuck dp: bandwidth vote failed (%d); not fetching\n", bw); return;}
+    // DMA0 QoS as Android programs every DMA pipe (tmp/dp-recipe/android-live/sde-qos.txt).
+    wr(gMdp, kMdpDma0 + 0x60, 0x55aaff);
+    wr(gMdp, kMdpDma0 + 0x64, 0xf000);
+    wr(gMdp, kMdpDma0 + 0x74, 0x44556677);
+    wr(gMdp, kMdpDma0 + 0x78, 0x00112233);
     wr(gMdp, kMdpDma0 + 0x6c, 1);
-    IOSleep(300);
-    qos("fetch, upstream luts");
-    wr(gMdp, kMdpDma0 + 0x6c, 0);
-    IOSleep(300);
-    qos("fetch, danger/safe off");
-    printf("axrpuck dp: stride 7680 window\n");
-    IOSleep(12000);
-    dma0Fetch(1920, 1080, kGopStride + 128);
-    printf("axrpuck dp: stride 7808 window\n");
-    IOSleep(12000);
-    dpuStatus("fetch +12s");
-    dispDomainFaults("fetch +12s");
-    qos("fetch +12s");
-    wr(gMdp, kMdpLm0 + 0x44, 0xc0c0);
-    wr(gMdp, kMdpCtl0 + 0x12c, 0);
-    wr(gMdp, kMdpCtl0 + 0xfc, 0);
-    ctlFlush(true);
-    IOSleep(300);
-    dpuStatus("fetch off");
-    qos("fetch off");
-    printf("axrpuck dp: fetch off; border again\n");
+    cpuCopyRate("before scanout");
+    dma0Fetch();
+    IOSleep(500);
+    dpuStatus("scanout");
+    dispDomainFaults("scanout");
+    dma0Dump("scanout");
+    cpuCopyRate("scanout");
+    printf("axrpuck dp: scanning out the GOP framebuffer (%#x, 1920x1080 XRGB8888)\n", kGopPa);
+    for (unsigned i = 0; i < 12; ++i) {
+        IOSleep(10000);
+        dpuStatus("scanout");
+        dispDomainFaults("scanout");
+    }
 }
 
 void stage3() {
