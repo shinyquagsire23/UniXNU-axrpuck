@@ -42,6 +42,7 @@ struct dwc3 {
     uint8_t control_state, control_three_stage, configured, dtr;
     uint8_t zlp_pending, running, initialized, full_speed, usb31, force_full_speed;
     uint32_t link_events[4]; /* USB reset, connect done, disconnect, last connect speed (dwc3_link_events) */
+    uint32_t setups, command_failures; /* SETUP packets received, endpoint commands that failed (dwc3_link_counts) */
     int failed;
     uint32_t events, commands, last_event;
     uint64_t dropped;
@@ -216,6 +217,7 @@ static int ep_command(struct dwc3 *d, unsigned ep, uint32_t cmd,
         d->resource[ep] = DWC3_DEPCMD_GET_RSC_IDX(result);
 out:
     if (phy & suspend) wr(d, DWC3_GUSB2PHYCFG(0), phy);
+    if (ret) d->command_failures++;
     return ret;
 }
 static int end_transfer(struct dwc3 *d, unsigned ep)
@@ -424,6 +426,7 @@ static int control_complete(struct dwc3 *d, unsigned ep, uint32_t residual)
     switch (d->control_state) {
     case CTRL_SETUP:
         if (ep != 0 || residual) return stall(d);
+        d->setups++;
         sync(d, buffer(d, 0), EP_BUFFER_BYTES, DWC3_FROM_DEVICE);
         return setup_request(d);
     case CTRL_IN_ACTIVE:
@@ -787,6 +790,11 @@ void dwc3_link_events(const struct dwc3 *d, uint32_t out[4])
 {
     unsigned i;
     for (i = 0; i < 4; i++) out[i] = d ? d->link_events[i] : 0;
+}
+void dwc3_link_counts(const struct dwc3 *d, uint32_t *setups, uint32_t *command_failures)
+{
+    if (setups) *setups = d ? d->setups : 0;
+    if (command_failures) *command_failures = d ? d->command_failures : 0;
 }
 int dwc3_configured(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured; }
 /* DSTS.SOFFN (bits 17:3): the host's (micro)frame number, which only advances while a host drives the bus. */

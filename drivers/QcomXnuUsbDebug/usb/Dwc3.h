@@ -88,6 +88,8 @@ int dwc3_stop(struct dwc3 *dev);
 int dwc3_recover(struct dwc3 *dev);
 /* Link recovery: soft disconnect (dwc3_recover reconnects), the configured state without the CDC DTR, and the
  * SOF frame number. */
+/* SETUP packets received and endpoint commands that failed, since init (link diagnostics). */
+void dwc3_link_counts(const struct dwc3 *dev, uint32_t *setups, uint32_t *command_failures);
 int dwc3_soft_disconnect(struct dwc3 *dev);
 int dwc3_reinit(struct dwc3 *dev, int full_speed);
 /* Device events since init: [0] USB resets, [1] connect-done, [2] disconnects, [3] the last connect speed (DSTS). */

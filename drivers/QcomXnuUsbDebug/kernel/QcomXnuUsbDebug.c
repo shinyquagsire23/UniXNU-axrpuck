@@ -1107,7 +1107,7 @@ static struct {
     unsigned int seen, attempts, recoveries, detached;
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
-    uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd;
+    uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd, observe_setups, observe_failures, observe_pollerr;
     unsigned int observing, beaconing, frame_moved, detach_seen, attach_seen, bit, on, gap;
     unsigned int usbin_and, usbin_or, usbin_error;   /* every USBIN status read since the link was last good */
 } link;
@@ -1214,54 +1214,44 @@ static void link_recover_owned(unsigned int attempt)
     qcom_usb_debug_board_link_note(line, (size_t)(p - line));
 }
 /* The beacon. After a re-attach fails to enumerate, the device has no console, but the host still sees its pull-up
- * (the qcom-usb-link-park test). Each bit is an off period between 6 s on periods; while the pull-up is on the host
- * tries to enumerate and logs a SET_ADDRESS failure every 2-4 s (macOS: AppleUSBXHCICommandRing::setAddress), so the
- * gaps between those log lines carry the bits: off 6 s = 0, off 14 s = 1, off 26 s = start of a word.
- * tmp/scripts/beacon_decode.py decodes it on the host. The word, least significant bit first, most telling first:
- *   0-3 USB resets and 4-7 connect-dones in the 8 s after the re-init (saturating), 8 the host's frame number moved
- *   (SOFs reached the controller), 9-10 connect speed, 11-14 DSTS.USBLNKST at the end of those 8 s,
- *   15 detach seen (USBIN plug-in clear), 16 attach seen, 17 APSD done, 18 APSD SDP, 19 APSD CDP, 20 other APSD result,
- *   21 USBIN bit 4 (plug-in) was clear in some read, 22 USBIN bit 0 was clear in some read, 23 a USBIN read failed,
- *   24-27 USB resets during the beacon's own on periods so far, 28-30 the number of set bits in 0-27, mod 8. */
-#define LINK_OBSERVE_SECONDS 8u
-#define LINK_BEACON_BITS 31u
-static uint32_t link_sat4(uint32_t value) { return value > 15u ? 15u : value; }
+ * (the qcom-usb-link-park test). Each bit is an off period between 5 s on periods; while the pull-up is on the host
+ * tries to enumerate and logs a SET_ADDRESS failure every 1-4 s (macOS: AppleUSBXHCICommandRing::setAddress), so the
+ * gaps between those log lines carry the bits: off 6 s = 0, off 13 s = 1, off 24 s = start of a word.
+ * tmp/scripts/beacon_decode.py decodes it on the host. The word is short (the system tends to panic a minute or two
+ * after its USB disk goes away) and leads with what matters most, least significant bit first, all about the 6 s
+ * after the re-init: 0 a SETUP packet arrived, 1 the host's frame number moved (SOFs reached the controller),
+ * 2 the last connect-done was high speed, 3 an endpoint command failed, 4 a poll failed, 5 detach seen (USBIN plug-in
+ * clear), 6 attach seen, 7 APSD done, 8 USBIN plug-in clear in some read, 9 a USBIN read failed, 10-11 the number of
+ * set bits in 0-9, mod 4. (Earlier finding, 2026-12-18: 15+ USB resets and some connect-dones in that window.) */
+#define LINK_OBSERVE_SECONDS 6u
+#define LINK_BEACON_BITS 12u
 static uint32_t link_word(void)
 {
-    uint32_t events[4], w, count = 0, i;
-    const uint32_t result = (link.apsd >> 8) & 0xffu;
-    dwc3_link_events(native.core, events);
-    w = link.word & 0x7fffu;                 /* observed counts, frame, speed, line state (link_beacon_start) */
-    w |= link.detach_seen ? 1u << 15 : 0u;
-    w |= link.attach_seen ? 1u << 16 : 0u;
-    w |= ((link.apsd >> 16) & 1u) << 17;
-    w |= (result & 1u) << 18;
-    w |= ((result >> 2) & 1u) << 19;
-    w |= (result & ~5u) ? (1u << 20) : 0u;
-    w |= (link.usbin_and & LINK_USBIN_PLUGIN) ? 0u : 1u << 21;
-    w |= (link.usbin_and & 1u) ? 0u : 1u << 22;
-    w |= link.usbin_error ? 1u << 23 : 0u;
-    w |= link_sat4(events[0] - link.beacon_rst_base) << 24;
-    for (i = 0; i < 28u; i++) count += (w >> i) & 1u;
-    return w | ((count & 7u) << 28);
+    uint32_t w, count = 0, i;
+    w = link.word & 0x1fu;                   /* the controller's view, from link_beacon_start */
+    w |= link.detach_seen ? 1u << 5 : 0u;
+    w |= link.attach_seen ? 1u << 6 : 0u;
+    w |= ((link.apsd >> 16) & 1u) << 7;
+    w |= (link.usbin_and & LINK_USBIN_PLUGIN) ? 0u : 1u << 8;
+    w |= link.usbin_error ? 1u << 9 : 0u;
+    for (i = 0; i < 10u; i++) count += (w >> i) & 1u;
+    return w | ((count & 3u) << 10);
 }
 static void link_beacon_start(uint64_t now)
 {
-    uint32_t events[4];
-    QUSB_U32 dsts = 0;
+    uint32_t events[4], setups = 0, failures = 0;
     char line[96], *p;
     dwc3_link_events(native.core, events);
-    (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
-    link.word = link_sat4(events[0] - link.observe_events[0]) |
-                link_sat4(events[1] - link.observe_events[1]) << 4 |
-                (link.frame_moved ? 1u << 8 : 0u) | (events[3] & 3u) << 9 |
-                ((dsts >> 18) & 0xfu) << 11;
+    dwc3_link_counts(native.core, &setups, &failures);
+    link.word = (setups != link.observe_setups ? 1u : 0u) | (link.frame_moved ? 2u : 0u) |
+                (events[1] != link.observe_events[1] && events[3] == 0u ? 4u : 0u) |
+                (failures != link.observe_failures ? 8u : 0u) | (usb_poll_errors != link.observe_pollerr ? 16u : 0u);
     link.beacon_rst_base = events[0];
     link.word = link_word();
     link.beaconing = 1;
     link.bit = 0;
     link.on = 0;
-    link.gap = 26u;
+    link.gap = 24u;
     link.beacon_at = now;
     link_hold = 1;
     (void)dwc3_soft_disconnect(native.core);
@@ -1276,12 +1266,14 @@ static void link_observe_start(void)
     link.observing = 1;
     link.observe_at = counter();
     dwc3_link_events(native.core, link.observe_events);
+    dwc3_link_counts(native.core, &link.observe_setups, &link.observe_failures);
+    link.observe_pollerr = usb_poll_errors;
     link.observe_frame = dwc3_frame(native.core);
     link.frame_moved = 0;
 }
 static void link_beacon_owned(uint64_t now, uint64_t frequency)
 {
-    if (now - link.beacon_at < frequency * (link.on ? 6u : link.gap)) return;
+    if (now - link.beacon_at < frequency * (link.on ? 5u : link.gap)) return;
     link.beacon_at = now;
     if (!link.on) {
         link.on = 1;
@@ -1293,10 +1285,10 @@ static void link_beacon_owned(uint64_t now, uint64_t frequency)
     if (link.bit == LINK_BEACON_BITS) {
         link.bit = 0;
         link.word = link_word();
-        link.gap = 26u;
+        link.gap = 24u;
         return;
     }
-    link.gap = ((link.word >> link.bit) & 1u) ? 14u : 6u;
+    link.gap = ((link.word >> link.bit) & 1u) ? 13u : 6u;
     link.bit++;
 }
 static void link_watch_owned(void)
