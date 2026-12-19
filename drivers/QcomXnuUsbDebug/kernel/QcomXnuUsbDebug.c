@@ -334,6 +334,9 @@ static uint32_t usb_recoveries;
 static uint32_t usb_poll_errors;
 static int usb_poll_last_error;
 static uint64_t usb_recover_at;
+/* Boot-arg qcom-usb-link-park=1: on the first link loss, take the pull-up away (RUN_STOP off) and never reconnect or
+ * recover. A test of who holds the line after a re-attach: if the host still sees a device, it is not this controller. */
+static unsigned int link_park, link_parked;
 static void usb_diag_update(void)
 {
     qcom_usb_diag_phase = (uint32_t)native.status.phase;
@@ -933,7 +936,8 @@ int qcom_usb_debug_init(void)
     {
         unsigned int features = 0;
 #if QUD_USB_BLOCK
-        int block = 0;
+        int block = 0, park = 0;
+        if (PE_parse_boot_argn("qcom-usb-link-park", &park, sizeof(park)) && park == 1) link_park = 1;
         /* Read here, not later: the vendor interface has to be in the descriptors before the host enumerates. */
         if (PE_parse_boot_argn("qcom-usb-block", &block, sizeof(block)) && block == 1)
             features |= DWC3_FEATURE_VENDOR_BULK;
@@ -1042,6 +1046,10 @@ static int poll_owned_budget(unsigned int budget)
          * "persistent enumeration failures"). After the first 64, recover at most every 250 ms, without end. */
         usb_poll_errors++;
         usb_poll_last_error = ret;
+        if (link_parked) {
+            native.status.io_failed = 0;
+            return 1;
+        }
         if (usb_recoveries >= 64u && native.status.counter_frequency &&
             counter() - usb_recover_at < native.status.counter_frequency / 4u) {
             native.status.io_failed = 0;
@@ -1154,6 +1162,13 @@ static void link_recover_owned(unsigned int attempt)
     p = append_text(p, "->0x"); p = append_hex(p, vbus_after);
     p = append_text(p, " off "); p = append_signed(p, off);
     p = append_text(p, " on "); p = append_signed(p, on);
+    {
+        QUSB_U32 post_dsts = 0, post_dctl = 0;
+        (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &post_dsts);
+        (void)physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &post_dctl);
+        p = append_text(p, " post dsts 0x"); p = append_hex(p, post_dsts);
+        p = append_text(p, " dctl 0x"); p = append_hex(p, post_dctl);
+    }
     p = append_text(p, " pollerr "); p = append_decimal(p, usb_poll_errors);
     p = append_text(p, " last "); p = append_signed(p, usb_poll_last_error);
     p = append_text(p, " recov "); p = append_decimal(p, usb_recoveries);
@@ -1197,6 +1212,15 @@ static void link_watch_owned(void)
     if (!link.seen) return;
     if (!link.stall_since) { link.stall_since = now; return; }
     if (now - link.stall_since < frequency * LINK_STALL_SECONDS) return;
+    if (link_park) {
+        if (!link_parked) {
+            static const char parked[] = "QCOM USB LINK lost: parked, pull-up off for good (qcom-usb-link-park)\n";
+            link_parked = 1;
+            (void)dwc3_soft_disconnect(native.core);
+            (void)backlog_write(parked, sizeof(parked) - 1);
+        }
+        return;
+    }
     if (link.attempts >= LINK_ATTEMPTS) return;
     if (link.attempts && now - link.last_attempt < frequency * LINK_RETRY_SECONDS) return;
     link_recover_owned(++link.attempts);

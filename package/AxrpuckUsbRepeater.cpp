@@ -34,6 +34,12 @@ constexpr uint64_t kPhyBcrPage = 0x112000, kPhyBcr = 0x004;
 constexpr uint64_t kCoreBcrPage = 0x1a5000, kCoreBcr = 0x000;
 // DWC3 (0xa400000): the global registers' page and the QSCRATCH wrapper's (dwc3-msm QSCRATCH_REG_OFFSET 0xf8800).
 constexpr uint64_t kDwcGlobals = 0xa40c000, kDwcLink = 0xa40d000, kQscratch = 0xa4f8000;
+// Shared IMEM (DT qcom,msm-imem@14680000, 4 KiB): the boot chain and Linux use 0x10-0x18, 0x1c, 0xc8-0x190, 0x6b0-0x6e0
+// and 0x94c-0xa14. Boot-arg usb-imem-log=1 keeps the link notes in the unused 0xc00-0xfff so Android can read them after
+// the board resets (physdump): a 16-byte header, then the first and the latest note, 504 bytes each. Test of whether
+// IMEM survives that reset at all; DRAM does not (lab log 23).
+constexpr uint64_t kImem = 0x14680000;
+constexpr uint32_t kImemLog = 0xc00, kImemSlot = 504, kImemMagic = 0x4b4c5855;  // "UXLK"
 constexpr uint32_t kGsbuscfg0 = 0x100, kGsbuscfg1 = 0x104, kGctl = 0x110, kGuctl1 = 0x11c, kGusb2phycfg = 0x200,
                    kGusb3pipectl = 0x2c0, kLu3lfpsrxtim = 0x010, kQsGeneralCfg = 0x808, kQs28 = 0x828;
 constexpr uint32_t kEe = 0, kPpid = 0x8fd;
@@ -65,7 +71,7 @@ void spin(uint32_t us) {
 }
 
 struct {
-    Window phy, gcc, coreBcr, dwc, link, qs;
+    Window phy, gcc, coreBcr, dwc, link, qs, imem;
     volatile uint8_t *obs, *chn;  // this APID's observer (read) and read/write channels
     uint32_t version, apids, owner;
     int apid;
@@ -77,7 +83,20 @@ volatile uint32_t gBusy;
 constexpr unsigned kNotes = 8, kNoteBytes = 520;
 char *gNotes;                         // kNotes x kNoteBytes, from prepare
 uint32_t gNoteHead, gNoteTail, gNoteAttempts, gNoteBack;  // head/attempts/back: written by the hook, read atomically
-uint32_t gLostPanic;
+uint32_t gLostPanic, gImemLog;
+// Header words: magic, boot stamp (low 32 bits of the counter at prepare), notes seen, "back" notes seen.
+void imemNote(const char *line, size_t length, bool back) {
+    if (!gR.imem.va) return;
+    volatile uint32_t *h = reinterpret_cast<volatile uint32_t *>(gR.imem.va + kImemLog);
+    const uint32_t seen = h[2];
+    if (back) h[3] = h[3] + 1;
+    else h[2] = seen + 1;
+    volatile uint8_t *slot = gR.imem.va + kImemLog + 16 + ((back || seen) ? kImemSlot : 0);
+    size_t n = length < kImemSlot - 1 ? length : kImemSlot - 1;
+    for (size_t i = 0; i < n; ++i) slot[i] = uint8_t(line[i]);
+    slot[n] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 
 bool lock() {uint32_t expected = 0; return __atomic_compare_exchange_n(&gBusy, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);}
 void unlock() {__atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);}
@@ -221,6 +240,13 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
     (void)mapWindow(gR.dwc, kDwcGlobals, 0x1000);
     (void)mapWindow(gR.link, kDwcLink, 0x1000);
     (void)mapWindow(gR.qs, kQscratch, 0x1000);
+    if (PE_parse_boot_argn("usb-imem-log", &gImemLog, sizeof gImemLog) && gImemLog == 1 && mapWindow(gR.imem, kImem, 0x1000)) {
+        for (uint32_t i = 0; i < 1024; i += 4) wr(gR.imem.va + kImemLog + i, 0);
+        volatile uint32_t *h = reinterpret_cast<volatile uint32_t *>(gR.imem.va + kImemLog);
+        h[1] = uint32_t(ticks());
+        h[0] = kImemMagic;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
     // The core and cnfg windows were only for discovery; the channel windows stay mapped for the hook.
     if (core.map) core.map->release();
     if (cnfg.map) cnfg.map->release();
@@ -255,8 +281,10 @@ extern "C" void qcom_usb_debug_board_link_note(const char *line, size_t length) 
     size_t n = length < kNoteBytes - 1 ? length : kNoteBytes - 1;
     for (size_t i = 0; i < n; ++i) slot[i] = line[i];
     slot[n] = 0;
-    if (n > 24 && line[14] == 'b') __atomic_fetch_add(&gNoteBack, 1u, __ATOMIC_RELAXED);  // "QCOM USB LINK back after ..."
+    const bool back = n > 24 && line[14] == 'b';  // "QCOM USB LINK back after ..."
+    if (back) __atomic_fetch_add(&gNoteBack, 1u, __ATOMIC_RELAXED);
     else __atomic_fetch_add(&gNoteAttempts, 1u, __ATOMIC_RELAXED);
+    imemNote(line, n, back);
     __atomic_store_n(&gNoteHead, head + 1, __ATOMIC_RELEASE);
 }
 
