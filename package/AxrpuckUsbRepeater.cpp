@@ -43,6 +43,12 @@ constexpr uint32_t kImemLog = 0xc00, kImemSlot = 504, kImemMagic = 0x4b4c5855;  
 constexpr uint32_t kGsbuscfg0 = 0x100, kGsbuscfg1 = 0x104, kGctl = 0x110, kGuctl1 = 0x11c, kGusb2phycfg = 0x200,
                    kGusb3pipectl = 0x2c0, kLu3lfpsrxtim = 0x010, kQsGeneralCfg = 0x808, kQs28 = 0x828;
 constexpr uint32_t kEe = 0, kPpid = 0x8fd;
+// The data port's charger USBIN block on the same PMIC (SID 8, SCHG base 0x2500 type 0x02/0xa8, USBIN 0x2900; the boot
+// firmware's PmicDxe EFI_PmicSchgGetChargerPortType, decompiled in tmp/ghidra-pmic). Read only: 0x0a APSD_STATUS (bit 0
+// BC1.2 detection done), 0x0b APSD_RESULT (bit 0 SDP, 1 OCP, 2 CDP, 3 DCP, 4 float, 5/6 QC), 0x10 bit 0 USB plugged in.
+// Android with a working link reads 0x11 / 0x01 / 0x11.
+constexpr uint32_t kPpidUsbin = 0x829;
+constexpr uint8_t kApsdStatus = 0x0a, kApsdResult = 0x0b, kUsbinPlugin = 0x10;
 constexpr uint32_t kObsEeStride = 0x8000, kObsApidStride = 0x20, kChnApidStride = 0x1000, kApidMap = 0x2000;
 constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kRdata0 = 0x18;
 constexpr uint32_t kOpRead = 1;
@@ -73,6 +79,8 @@ void spin(uint32_t us) {
 struct {
     Window phy, gcc, coreBcr, dwc, link, qs, imem;
     volatile uint8_t *obs, *chn;  // this APID's observer (read) and read/write channels
+    volatile uint8_t *usbin;      // the charger USBIN APID's observer channel (read only)
+    int usbinApid;
     uint32_t version, apids, owner;
     int apid;
     uint8_t baseStatus, baseEn, base50;
@@ -109,6 +117,12 @@ int waitDone(volatile uint8_t *ch) {
     return 1;
 }
 uint32_t command(uint32_t op, uint8_t address) {return (op << 27) | (uint32_t(address) << 4);}
+int readAt(volatile uint8_t *obs, uint8_t address, uint8_t *value) {
+    wr(obs + kCmd, command(kOpRead, address));
+    const int rc = waitDone(obs);
+    if (!rc) *value = uint8_t(rd(obs + kRdata0));
+    return rc;
+}
 int read8(uint8_t address, uint8_t *value) {
     wr(gR.obs + kCmd, command(kOpRead, address));
     const int rc = waitDone(gR.obs);
@@ -209,6 +223,7 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
     gNotes = static_cast<char *>(IOMallocZero(kNotes * kNoteBytes));
     Window core = {}, cnfg = {}, obs = {}, chn = {};
     gR.apid = -1;
+    gR.usbinApid = -1;
     if (!mapWindow(core, kSpmiCore, kSpmiCoreBytes) || !mapWindow(cnfg, kSpmiCnfg, kSpmiCnfgBytes)) {
         snprintf(gR.why, sizeof gR.why, "map");
     } else {
@@ -219,6 +234,7 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
         else {
             for (uint32_t i = 0; i < gR.apids; ++i) {
                 const uint32_t map = rd(core.va + kApidMap + 4 * i);
+                if (map && ((map >> 8) & 0xfff) == kPpidUsbin && gR.usbinApid < 0) gR.usbinApid = int(i);
                 if (!map || ((map >> 8) & 0xfff) != kPpid) continue;
                 const uint32_t owner = rd(cnfg.va + 4 * i) & 7u;
                 if (gR.apid < 0 || owner == kEe) {gR.apid = int(i); gR.owner = owner;}
@@ -233,6 +249,11 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
             gR.obs = obs.va + (o & 0xfff);
             gR.chn = chn.va;
         } else snprintf(gR.why, sizeof gR.why, "channel map");
+    }
+    if (gR.usbinApid >= 0) {
+        Window u = {};
+        const uint64_t o = kSpmiObs + kObsEeStride * kEe + kObsApidStride * uint32_t(gR.usbinApid);
+        if (mapWindow(u, o & ~0xfffull, 0x1000)) gR.usbin = u.va + (o & 0xfff);
     }
     (void)mapWindow(gR.phy, kPhy, 0x1000);
     (void)mapWindow(gR.gcc, kPhyBcrPage, 0x1000);
@@ -265,8 +286,15 @@ extern "C" void axrpuck_usb_repeater_prepare(void) {
     gR.prepared = true;
     char phy[120] = "";
     describePhy(phy, sizeof phy);
-    printf("axrpuck usb repeater: arbiter %#x apids %u apid %d owner %u type %#x/%#x %s%s; %s%s\n", gR.version, gR.apids, gR.apid,
-           gR.owner, type, subtype, gR.verified ? "verified" : "refused: ", gR.verified ? "" : gR.why, text, phy);
+    uint8_t apsd = 0, result = 0, plugin = 0;
+    int urc = -1;
+    if (gR.usbin && lock()) {
+        urc = readAt(gR.usbin, kApsdStatus, &apsd) | readAt(gR.usbin, kApsdResult, &result) | readAt(gR.usbin, kUsbinPlugin, &plugin);
+        unlock();
+    }
+    printf("axrpuck usb repeater: arbiter %#x apids %u apid %d owner %u type %#x/%#x %s%s; %s%s; usbin apid %d rc %d apsd %#x "
+           "result %#x plugin %#x\n", gR.version, gR.apids, gR.apid, gR.owner, type, subtype, gR.verified ? "verified" : "refused: ",
+           gR.verified ? "" : gR.why, text, phy, gR.usbinApid, urc, apsd, result, plugin);
 }
 
 // The gadget's link lines (QcomXnuUsbDebug.c), kept for the DSP thread to print: while the link is down the console's only
@@ -332,4 +360,25 @@ extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text,
     }
     if (at < capacity) describePhy(text + at, capacity - at);
     return rc;
+}
+
+// The gadget's attach/detach hooks (QcomXnuUsbDebug.c link watchdog), run under its lock with interrupts masked: SPMI
+// observer reads of the charger's USBIN block only. vbus: 1 plugged in, 0 not, negative unknown (no channel or busy).
+extern "C" int qcom_usb_debug_board_vbus(void) {
+    if (!gR.usbin) return -1;
+    if (!lock()) return -2;
+    uint8_t plugin = 0;
+    const int rc = readAt(gR.usbin, kUsbinPlugin, &plugin);
+    unlock();
+    return rc ? -3 : (plugin & 1);
+}
+// 1 when BC1.2 detection (APSD) is done, 0 while it runs, negative unknown; *status = APSD_STATUS << 16 | RESULT << 8 | plugin.
+extern "C" int qcom_usb_debug_board_apsd(uint32_t *status) {
+    if (!gR.usbin) return -1;
+    if (!lock()) return -2;
+    uint8_t apsd = 0, result = 0, plugin = 0;
+    const int rc = readAt(gR.usbin, kApsdStatus, &apsd) | readAt(gR.usbin, kApsdResult, &result) | readAt(gR.usbin, kUsbinPlugin, &plugin);
+    unlock();
+    if (status) *status = uint32_t(apsd) << 16 | uint32_t(result) << 8 | plugin;
+    return rc ? -3 : (apsd & 1);
 }

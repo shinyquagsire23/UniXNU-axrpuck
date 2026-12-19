@@ -337,6 +337,10 @@ static uint64_t usb_recover_at;
 /* Boot-arg qcom-usb-link-park=1: on the first link loss, take the pull-up away (RUN_STOP off) and never reconnect or
  * recover. A test of who holds the line after a re-attach: if the host still sees a device, it is not this controller. */
 static unsigned int link_park, link_parked;
+/* link_hold: the watchdog owns the pull-up (detached, waiting for the charger, or signalling), so a failed poll must not
+ * put the device back on the bus. link_beacon (qcom-usb-link-beacon=1): after a failed re-attach, report what the
+ * device saw by switching the pull-up in a slow pattern the host can time (see link_beacon_owned). */
+static unsigned int link_hold, link_beacon;
 static void usb_diag_update(void)
 {
     qcom_usb_diag_phase = (uint32_t)native.status.phase;
@@ -936,8 +940,9 @@ int qcom_usb_debug_init(void)
     {
         unsigned int features = 0;
 #if QUD_USB_BLOCK
-        int block = 0, park = 0;
+        int block = 0, park = 0, beacon = 0;
         if (PE_parse_boot_argn("qcom-usb-link-park", &park, sizeof(park)) && park == 1) link_park = 1;
+        if (PE_parse_boot_argn("qcom-usb-link-beacon", &beacon, sizeof(beacon)) && beacon == 1) link_beacon = 1;
         /* Read here, not later: the vendor interface has to be in the descriptors before the host enumerates. */
         if (PE_parse_boot_argn("qcom-usb-block", &block, sizeof(block)) && block == 1)
             features |= DWC3_FEATURE_VENDOR_BULK;
@@ -1046,7 +1051,7 @@ static int poll_owned_budget(unsigned int budget)
          * "persistent enumeration failures"). After the first 64, recover at most every 250 ms, without end. */
         usb_poll_errors++;
         usb_poll_last_error = ret;
-        if (link_parked) {
+        if (link_parked || link_hold) {
             native.status.io_failed = 0;
             return 1;
         }
@@ -1097,10 +1102,37 @@ __attribute__((weak)) void qcom_usb_debug_board_link_note(const char *line, size
     (void)line; (void)length;
 }
 static struct {
-    uint64_t stall_since, last_attempt;
+    uint64_t stall_since, last_attempt, detached_at, attach_at;
     uint32_t frame;
-    unsigned int seen, attempts, recoveries;
+    unsigned int seen, attempts, recoveries, detached;
+    /* Beacon: what the device saw after the last attach, and the pattern state. */
+    uint64_t observe_at, beacon_at;
+    uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd;
+    unsigned int observing, beaconing, frame_moved, detach_seen, attach_seen, bit, on, gap;
 } link;
+/* Cable state from the board (the PMIC charger's USBIN plug-in bit): 1 plugged, 0 not, negative unknown. The boot
+ * firmware (UsbfnDwc3Dxe) drops the VBUS overrides on detach, and on attach waits for the charger's BC1.2 detection
+ * (APSD) to finish before it initialises the core and connects; these let the watchdog do the same. */
+__attribute__((weak)) int qcom_usb_debug_board_vbus(void) { return -1; }
+__attribute__((weak)) int qcom_usb_debug_board_apsd(uint32_t *status)
+{
+    if (status) *status = 0;
+    return -1;
+}
+static void link_line(const char *what, uint32_t value, uint64_t ms)
+{
+    char line[160], *p;
+    QUSB_U32 dsts = 0;
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
+    p = append_text(line, "QCOM USB LINK ");
+    p = append_text(p, what);
+    p = append_text(p, " 0x"); p = append_hex(p, value);
+    p = append_text(p, " after "); p = append_decimal(p, (unsigned int)ms);
+    p = append_text(p, " ms dsts 0x"); p = append_hex(p, dsts);
+    *p++ = '\n';
+    (void)backlog_write(line, (size_t)(p - line));
+    qcom_usb_debug_board_link_note(line, (size_t)(p - line));
+}
 static char *append_signed(char *to, int value)
 {
     if (value < 0) *to++ = '-';
@@ -1179,6 +1211,90 @@ static void link_recover_owned(unsigned int attempt)
     (void)backlog_write(line, (size_t)(p - line));
     qcom_usb_debug_board_link_note(line, (size_t)(p - line));
 }
+/* The beacon. After a re-attach fails to enumerate, the device has no console, but the host still sees its pull-up
+ * (the qcom-usb-link-park test). Each bit is an off period between 6 s on periods; while the pull-up is on the host
+ * tries to enumerate and logs a SET_ADDRESS failure every 2-4 s (macOS: AppleUSBXHCICommandRing::setAddress), so the
+ * gaps between those log lines carry the bits: off 6 s = 0, off 14 s = 1, off 26 s = start of a word.
+ * tools: tmp/scripts/beacon_decode.py. The word, least significant bit first:
+ *   0 detach seen (USBIN plug-in bit clear), 1 attach seen, 2 APSD done, 3 APSD SDP, 4 APSD CDP, 5 other APSD result,
+ *   6-9 USB resets and 10-13 connect-dones in the 8 s after the attach re-init (saturating), 14-15 connect speed,
+ *   16 the host's frame number moved (SOFs reached the controller), 17-20 DSTS.USBLNKST at the end of those 8 s,
+ *   21-24 USB resets during the beacon's own on periods so far, 25-27 the number of set bits in 0-24, mod 8. */
+#define LINK_OBSERVE_SECONDS 8u
+#define LINK_BEACON_BITS 28u
+static uint32_t link_sat4(uint32_t value) { return value > 15u ? 15u : value; }
+static uint32_t link_word(void)
+{
+    uint32_t events[4], w = 0, count = 0, x, i;
+    const uint32_t result = (link.apsd >> 8) & 0xffu;
+    dwc3_link_events(native.core, events);
+    w |= link.detach_seen ? 1u : 0u;
+    w |= link.attach_seen ? 2u : 0u;
+    w |= ((link.apsd >> 16) & 1u) << 2;
+    w |= (result & 1u) << 3;
+    w |= ((result >> 2) & 1u) << 4;
+    w |= (result & ~5u) ? (1u << 5) : 0u;
+    w |= link.word & (0xffu << 6);           /* observed counts, kept from link_beacon_start */
+    w |= link.word & (0x7fu << 14);          /* speed, frame, line state */
+    w |= link_sat4(events[0] - link.beacon_rst_base) << 21;
+    x = w & 0x1ffffffu;
+    for (i = 0; i < 25u; i++) count += (x >> i) & 1u;
+    return x | ((count & 7u) << 25);
+}
+static void link_beacon_start(uint64_t now)
+{
+    uint32_t events[4];
+    QUSB_U32 dsts = 0;
+    char line[96], *p;
+    dwc3_link_events(native.core, events);
+    (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
+    link.word = link_sat4(events[0] - link.observe_events[0]) << 6 |
+                link_sat4(events[1] - link.observe_events[1]) << 10 |
+                (events[3] & 3u) << 14 | (link.frame_moved ? 1u << 16 : 0u) |
+                ((dsts >> 18) & 0xfu) << 17;
+    link.beacon_rst_base = events[0];
+    link.word = link_word();
+    link.beaconing = 1;
+    link.bit = 0;
+    link.on = 0;
+    link.gap = 26u;
+    link.beacon_at = now;
+    link_hold = 1;
+    (void)dwc3_soft_disconnect(native.core);
+    p = append_text(line, "QCOM USB LINK beacon word 0x");
+    p = append_hex(p, link.word);
+    *p++ = '\n';
+    (void)backlog_write(line, (size_t)(p - line));
+    qcom_usb_debug_board_link_note(line, (size_t)(p - line));
+}
+static void link_observe_start(void)
+{
+    link.observing = 1;
+    link.observe_at = counter();
+    dwc3_link_events(native.core, link.observe_events);
+    link.observe_frame = dwc3_frame(native.core);
+    link.frame_moved = 0;
+}
+static void link_beacon_owned(uint64_t now, uint64_t frequency)
+{
+    if (now - link.beacon_at < frequency * (link.on ? 6u : link.gap)) return;
+    link.beacon_at = now;
+    if (!link.on) {
+        link.on = 1;
+        (void)dwc3_recover(native.core);
+        return;
+    }
+    link.on = 0;
+    (void)dwc3_soft_disconnect(native.core);
+    if (link.bit == LINK_BEACON_BITS) {
+        link.bit = 0;
+        link.word = link_word();
+        link.gap = 26u;
+        return;
+    }
+    link.gap = ((link.word >> link.bit) & 1u) ? 14u : 6u;
+    link.bit++;
+}
 static void link_watch_owned(void)
 {
     const uint64_t frequency = native.status.counter_frequency;
@@ -1207,9 +1323,63 @@ static void link_watch_owned(void)
         link.seen = 1;
         link.stall_since = 0;
         link.attempts = 0;
+        link.beaconing = link.observing = link.detached = link_hold = 0;
         return;
     }
     if (!link.seen) return;
+    if (link.beaconing) { link_beacon_owned(now, frequency); return; }
+    if (link.observing) {
+        if (frame != link.observe_frame) link.frame_moved = 1;
+        if (now - link.observe_at < frequency * LINK_OBSERVE_SECONDS) return;
+        link.observing = 0;
+        link_beacon_start(now);
+        return;
+    }
+    if (!link_park) {
+        const int vbus = qcom_usb_debug_board_vbus();
+        if (vbus == 0) {
+            if (!link.detached) {
+                QUSB_U32 v = 0;
+                link.detached = 1;
+                link.detach_seen = 1;
+                link_hold = 1;
+                link.detached_at = now;
+                link.attach_at = 0;
+                (void)dwc3_soft_disconnect(native.core);
+                (void)physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &v);
+                (void)physical_write(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, v & ~USB_SW_VBUS_MASK);
+#ifdef QUD_QSCRATCH_SS_PHY_CTRL_OFFSET
+                if (physical_read(0, QUSB_DWC3_BASE + QUD_QSCRATCH_SS_PHY_CTRL_OFFSET, &v))
+                    (void)physical_write(0, QUSB_DWC3_BASE + QUD_QSCRATCH_SS_PHY_CTRL_OFFSET, v & ~QUD_QSCRATCH_SS_LANE0_PWR_PRESENT);
+#endif
+                link_line("detached: vbus off, pull-up and overrides off; frame", frame, 0);
+            }
+            link.stall_since = 0;
+            return;
+        }
+        if (vbus == 1 && link.detached) {
+            uint32_t apsd = 0;
+            int done;
+            if (!link.attach_at) link.attach_at = now;
+            done = qcom_usb_debug_board_apsd(&apsd);
+            /* The firmware polls APSD for about 1 s, then assumes SDP. */
+            if (done == 0 && now - link.attach_at < frequency * 3u / 2u) return;
+            link.detached = 0;
+            link_line("attached: apsd status/result/plugin", apsd,
+                      (now - link.attach_at) * 1000u / frequency);
+            link.attach_at = 0;
+            /* The full attach sequence (stage 3): the firmware's controller/PHY re-init, overrides on, core re-init. */
+            link.attempts = link.attempts < 3u ? 3u : link.attempts + 1u;
+            link.apsd = apsd;
+            link.attach_seen = 1;
+            link_hold = 0;
+            link_recover_owned(link.attempts);
+            link.last_attempt = counter();
+            link.stall_since = counter();
+            if (link_beacon) link_observe_start();
+            return;
+        }
+    }
     if (!link.stall_since) { link.stall_since = now; return; }
     if (now - link.stall_since < frequency * LINK_STALL_SECONDS) return;
     if (link_park) {
@@ -1225,6 +1395,8 @@ static void link_watch_owned(void)
     if (link.attempts && now - link.last_attempt < frequency * LINK_RETRY_SECONDS) return;
     link_recover_owned(++link.attempts);
     link.last_attempt = counter();
+    /* No cable events from the board (or the attach path never ran): beacon after three plain attempts. */
+    if (link_beacon && link.attempts >= 3u) link_observe_start();
 }
 static uint64_t control_mix(uint64_t value)
 {
