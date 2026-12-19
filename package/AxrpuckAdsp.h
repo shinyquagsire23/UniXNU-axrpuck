@@ -32,6 +32,8 @@ void axrpuck_altmode_start(void);
  * mux << 16, or -1 before any report; events counts the reports. Written by the DSP thread. */
 extern volatile int32_t axrpuck_dp_state;
 extern volatile uint32_t axrpuck_dp_events;
+/* One RPMh active vote by cmd-db name (AxrpuckAdsp.cpp): arc 0 = VRM {value mV, mode, enable}, arc 1 = ARC level >= value (vlvl). */
+int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);
 /* AxrpuckDp.cpp: the DisplayPort output (boot-arg dp); started with the DSP. */
 void axrpuck_dp_start(void);
 /* Prints the altmode state when it changed since the last call (DSP thread). */

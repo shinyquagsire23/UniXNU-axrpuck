@@ -5,6 +5,9 @@
 // vendor msm_drm.ko and the niobe Android DT; reference only).
 //
 //   dp=1  survey only: what the boot firmware left powered and clocked (reads only blocks whose clock or GDSC reads on)
+//   dp=2  at HPD: the supplies (RPMh: ldod1 1.2 V, ldod3 0.88 V, dcx.lvl >= SVS), the MDSS GDSC and the DP AHB/AUX clocks, the
+//         USB3 PHY out of reset with its reference clock, then the controller, DP_COM (DP only), the AUX PHY and a DPCD read;
+//         and a read of the redriver's registers over GENI I2C (QUP wrapper 2 SE6)
 //
 // Runs on its own thread; never touches the USB debug gadget's port (port 1) or its PHY.
 #include <IOKit/IOLib.h>
@@ -26,6 +29,19 @@ bool mapWindow(Window &w, uint64_t base, uint64_t size) {
     return w.va != nullptr;
 }
 uint32_t rd(const Window &w, uint32_t offset) {return *reinterpret_cast<volatile uint32_t *>(w.va + offset);}
+void wr(const Window &w, uint32_t offset, uint32_t value) {
+    *reinterpret_cast<volatile uint32_t *>(w.va + offset) = value;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void setBits(const Window &w, uint32_t offset, uint32_t bits) {wr(w, offset, rd(w, offset) | bits);}
+// Polls until (value & mask) == want, every 10 us, for at most us; returns whether it got there.
+bool poll(const Window &w, uint32_t offset, uint32_t mask, uint32_t want, uint32_t us) {
+    for (uint32_t waited = 0;; waited += 10) {
+        if ((rd(w, offset) & mask) == want) return true;
+        if (waited >= us) return false;
+        IODelay(10);
+    }
+}
 
 // Blocks (physical bases from the niobe DT).
 constexpr uint64_t kGcc = 0x100000, kGccSize = 0x200000;
@@ -119,6 +135,303 @@ void survey(const char *when) {
     } else printf("axrpuck dp ctrl: skipped, MDSS GDSC/AHB/AUX off\n");
 }
 
+// ---- stage 2: power, controller, AUX, redriver read ----
+
+// GDSC on: SW_COLLAPSE and HW_CONTROL clear, wait PWR_ON, then RETAIN_FF_ENABLE (gdsc-regulator.c).
+bool gdscEnable(const Window &w, uint32_t gdscr, const char *name) {
+    wr(w, gdscr, rd(w, gdscr) & ~3u);
+    const bool ok = poll(w, gdscr, 1u << 31, 1u << 31, 1500);
+    setBits(w, gdscr, 1u << 11);
+    printf("axrpuck dp: %s gdsc %s (%#x)\n", name, ok ? "on" : "TIMEOUT", rd(w, gdscr));
+    return ok;
+}
+// Branch on: CLK_ENABLE, then CLK_OFF clear (clk-branch.c BRANCH_HALT).
+bool branchEnable(const Window &w, uint32_t cbcr, const char *name, bool check = true) {
+    setBits(w, cbcr, 1);
+    const bool ok = !check || poll(w, cbcr, 1u << 31, 0, 200);
+    if (!ok) printf("axrpuck dp: %s clock stays off (%#x)\n", name, rd(w, cbcr));
+    return ok;
+}
+// RCG: CFG, then CMD.UPDATE until it clears (clk-rcg2.c).
+bool rcgSet(const Window &w, uint32_t cmd, uint32_t cfg, const char *name) {
+    wr(w, cmd + 4, cfg);
+    setBits(w, cmd, 1);
+    const bool ok = poll(w, cmd, 1, 0, 500);
+    if (!ok) printf("axrpuck dp: %s rcg update stuck (cmd %#x cfg %#x)\n", name, rd(w, cmd), rd(w, cmd + 4));
+    return ok;
+}
+
+// The supplies, listed to the user before the first boot that sends them (values from the niobe DT and Android's live state).
+bool votes() {
+    int rc = axrpuck_rpmh_vote("ldod1", 0, 1200, 7);    // pm_v8d_l1: DP controller vdda-1p2, QMP PHY core
+    rc |= axrpuck_rpmh_vote("ldod3", 0, 880, 7);         // pm_v8d_l3: QMP PHY (port 0) vdd and DP vdda-0p9; Android runs it at 0.88 V
+    const int dcx = axrpuck_rpmh_vote("dcx.lvl", 1, 128, 0);  // VDD_DISP_CX >= SVS: dispcc0, the MDSS GDSC, link <= 540 MHz
+    gDcxVoted = dcx == 0;
+    return !rc && !dcx;
+}
+
+// Clocks and power for the controller's AHB and AUX, and the primary combo PHY.
+bool power() {
+    branchEnable(gGcc, kGccDispXo, "gcc disp xo");
+    branchEnable(gGcc, kGccDispHfAxi, "gcc disp hf_axi", false);  // halt check skipped in Linux
+    wr(gDisp, kDispXo, rd(gDisp, kDispXo) | 1);
+    if (!gdscEnable(gDisp, kDispGdsc, "mdss core")) return false;
+    rcgSet(gDisp, kDispAhbRcg, 0x1, "mdss ahb");           // 19.2 MHz XO
+    bool ok = branchEnable(gDisp, kDispAhb, "mdss ahb");
+    ok &= branchEnable(gDisp, kDispNonGdscAhb, "mdss non-gdsc ahb", false);  // HALT_VOTED
+    rcgSet(gDisp, kDispAuxRcg, 0x1, "dptx0 aux");          // 19.2 MHz XO
+    ok &= branchEnable(gDisp, kDispAux, "dptx0 aux");
+    // The PHY: its reference clock from TCSR, both PHY block resets pulsed (global first), the USB3 PHY GDSC and aux clocks on.
+    setBits(gTcsr, 0x108, 1);  // TCSR_USB3_CLKREF_EN
+    IODelay(10);
+    wr(gGcc, kGccUsb3DpPhyPrimBcr, 1);
+    wr(gGcc, kGccUsb3PhyPrimBcr, 1);
+    IODelay(100);
+    wr(gGcc, kGccUsb3PhyPrimBcr, 0);
+    wr(gGcc, kGccUsb3DpPhyPrimBcr, 0);
+    IODelay(100);
+    if (!gdscOn(rd(gGcc, kGccUsb3PhyGdsc))) gdscEnable(gGcc, kGccUsb3PhyGdsc, "usb3 phy");
+    branchEnable(gGcc, kGccUsb3PrimAux, "usb3 prim phy aux");
+    branchEnable(gGcc, kGccUsb3PrimComAux, "usb3 prim phy com_aux");
+    printf("axrpuck dp: power %s; tcsr clkref %#x bcr %#x/%#x\n", ok ? "ok" : "INCOMPLETE", rd(gTcsr, 0x108), rd(gGcc, kGccUsb3PhyPrimBcr),
+           rd(gGcc, kGccUsb3DpPhyPrimBcr));
+    return ok;
+}
+
+// Offsets in the combo PHY window.
+constexpr uint32_t kCom = 0x0, kSerdes = 0x2000, kDpPhy = 0x2a00;  // TX0 +0x2200, TX1 +0x2600 (stage 3)
+// The controller window: AHB +0, AUX +0x200, LINK +0x1000, P0 +0x2000.
+constexpr uint32_t kAhb = 0x0, kAux = 0x200;
+constexpr uint32_t kIntrStatus = kAhb + 0x20;
+constexpr uint32_t kIntr1Status = 0x9249248u;        // AUX_I2C_DONE bit 3 ... AUX_ERROR bit 27 (dp_reg.h DP_INTERRUPT_STATUS1)
+constexpr uint32_t kAuxErrors = kIntr1Status & ~8u & ~(1u << 24);  // all but DONE and PLL_UNLOCKED
+
+uint32_t gPhyVersion;
+int gOrientation;  // 0 CC1, 1 CC2
+
+// Host init (dp_ctrl_host_init): controller reset, DP_COM for DP only, PHY reset, interrupt acks and masks, then the AUX PHY and AUX.
+void hostInit() {
+    wr(gCtrl, kAhb + 0x10, 1);  // SW_RESET
+    IOSleep(1);
+    wr(gCtrl, kAhb + 0x10, 0);
+    // dp_catalog_ctrl_usb_reset (DP-only)
+    wr(gPhy, kCom + 0x1c, 0x0a);
+    wr(gPhy, kCom + 0x00, 0x02);
+    wr(gPhy, kCom + 0x04, 0x01);
+    wr(gPhy, kCom + 0x10, gOrientation ? 0x03 : 0x02);
+    wr(gPhy, kCom + 0x0c, 0x00);
+    wr(gPhy, kCom + 0x04, 0x00);
+    wr(gPhy, kCom + 0x08, 0x01);
+    wr(gPhy, kCom + 0x1c, 0x00);
+    // dp_catalog_ctrl_phy_reset
+    wr(gCtrl, kAhb + 0x14, 0x05);
+    IOSleep(1);
+    wr(gCtrl, kAhb + 0x14, 0x00);
+    wr(gCtrl, kAhb + 0x20, 0x24924920);
+    wr(gCtrl, kAhb + 0x24, 0x40000924);
+    wr(gCtrl, kAhb + 0x28, 0x24924000);
+    wr(gCtrl, kAhb + 0x34, 0x24);
+    wr(gCtrl, kAhb + 0x38, 0x4cc);
+    gPhyVersion = rd(gPhy, kDpPhy + 0xc) << 24 | rd(gPhy, kDpPhy + 0x8) << 16 | rd(gPhy, kDpPhy + 0x4) << 8 | rd(gPhy, kDpPhy + 0x0);
+    // dp_catalog_aux_setup_v420
+    wr(gPhy, kDpPhy + 0x18, 0x67);
+    if (gPhyVersion >= 0x60000000u) wr(gPhy, kSerdes + 0xdc, 0x17);
+    static const uint8_t auxCfg[10] = {0x00, 0x13, 0xa4, 0x00, 0x0a, 0x26, 0x0a, 0x03, 0xb7, 0x03};
+    for (unsigned i = 0; i < 10; ++i) wr(gPhy, kDpPhy + 0x20 + 4 * i, auxCfg[i]);
+    wr(gPhy, kDpPhy + 0x54, 0x1f);
+    // aux_reset, aux_enable
+    wr(gCtrl, kAux + 0x30, 0x2);
+    IOSleep(1);
+    wr(gCtrl, kAux + 0x30, 0x0);
+    wr(gCtrl, kAux + 0x30, rd(gCtrl, kAux + 0x30) | 1);
+    wr(gCtrl, kAux + 0x3c, 0xffff);
+    wr(gCtrl, kAux + 0x40, 0xffff);
+    printf("axrpuck dp: host init; ctrl hw %#x phy %#x dp_com mode %#x typec %#x\n", rd(gCtrl, kAhb + 0x0), gPhyVersion,
+           rd(gPhy, kCom + 0x00), rd(gPhy, kCom + 0x10));
+}
+
+void auxClearHw() {
+    (void)rd(gPhy, kDpPhy + 0xbc);
+    wr(gPhy, kDpPhy + 0x4c, 0x1f);
+    wr(gPhy, kDpPhy + 0x4c, 0x9f);
+    wr(gPhy, kDpPhy + 0x4c, 0x00);
+}
+void ackIntr() {wr(gCtrl, kIntrStatus, (kIntr1Status << 1) | (kIntr1Status << 2));}
+
+// One native AUX transaction (upstream dp_aux.c FIFO protocol). Returns the reply bytes read, or a negative code:
+// -1 timeout, -2 controller error (status in *status), -3 NACK/DEFER reply.
+int auxNative(bool read, uint32_t address, uint8_t *buffer, unsigned length, uint32_t *status) {
+    if (!length || length > 16) return -4;
+    const uint8_t header[4] = {(uint8_t)(((address >> 16) & 0xf) | (read ? 0x10 : 0)), (uint8_t)(address >> 8), (uint8_t)address,
+                               (uint8_t)(length - 1)};
+    const unsigned total = 4 + (read ? 0 : length);
+    for (unsigned i = 0; i < total; ++i) {
+        const uint32_t byte = i < 4 ? header[i] : buffer[i - 4];
+        wr(gCtrl, kAux + 0x34, (byte << 8) | (i == 0 ? 0x80000000u : 0));
+    }
+    wr(gCtrl, kAux + 0x38, 0);
+    auxClearHw();
+    ackIntr();
+    wr(gCtrl, kAux + 0x38, 1u << 9);  // GO, native
+    uint32_t value = 0;
+    for (unsigned waited = 0; waited < 250000; waited += 20) {
+        value = rd(gCtrl, kIntrStatus);
+        if (value & (8u | kAuxErrors)) break;
+        IODelay(20);
+    }
+    *status = value;
+    ackIntr();
+    if (value & kAuxErrors) return -2;
+    if (!(value & 8u)) return -1;
+    if (!read) return 0;
+    wr(gCtrl, kAux + 0x38, rd(gCtrl, kAux + 0x38) & ~(1u << 9));
+    wr(gCtrl, kAux + 0x34, 0x80000001u);
+    const uint32_t reply = rd(gCtrl, kAux + 0x34);
+    for (unsigned i = 0; i < length; ++i) buffer[i] = (uint8_t)(rd(gCtrl, kAux + 0x34) >> 8);
+    if ((reply >> 8) & 0xff & 3) return -3;  // AUX_NACK 1, AUX_DEFER 2 in the reply command's low bits
+    return (int)length;
+}
+
+void hexLine(const char *what, const uint8_t *bytes, unsigned count) {
+    static const char digits[] = "0123456789abcdef";
+    char text[3 * 32 + 1];
+    unsigned at = 0;
+    for (unsigned i = 0; i < count && i < 32; ++i) {
+        text[at++] = digits[bytes[i] >> 4];
+        text[at++] = digits[bytes[i] & 15];
+        text[at++] = ' ';
+    }
+    text[at] = 0;
+    printf("axrpuck dp %s: %s\n", what, text);
+}
+
+// ---- GENI I2C, FIFO mode, polled (upstream i2c-qcom-geni.c / qcom-geni-se.h; reference only) ----
+constexpr uint32_t kGeniStatus = 0x40, kGeniMClkCfg = 0x48, kGeniFw = 0x68, kGeniClkSel = 0x7c, kGeniByteGran = 0x254,
+                   kGeniDmaMode = 0x258, kGeniTxPack0 = 0x260, kGeniTxPack1 = 0x264, kI2cTxLen = 0x26c, kI2cRxLen = 0x270,
+                   kI2cScl = 0x278, kGeniRxPack0 = 0x284, kGeniRxPack1 = 0x288, kGeniMCmd0 = 0x600, kGeniMCmdCtrl = 0x604,
+                   kGeniMIrqStatus = 0x610, kGeniMIrqClear = 0x618, kGeniTxFifo = 0x700, kGeniRxFifo = 0x780,
+                   kGeniRxFifoStatus = 0x804, kGeniTxWatermark = 0x80c, kGeniRxWatermark = 0x810, kSeIrqEn = 0xe1c;
+constexpr uint32_t kMCmdDone = 1u << 0, kMNack = 1u << 10, kMBusProto = 1u << 12, kMArbLost = 1u << 13, kMIllegal = 1u << 2,
+                   kMCmdFailure = 1u << 3, kMRxLast = 1u << 27, kMRxWatermark = 1u << 26;
+constexpr uint32_t kI2cWrite = 1, kI2cRead = 2, kStopStretch = 1u << 2;
+constexpr uint8_t kRedriver = 0x1c;
+
+bool gI2cReady;
+// Wrapper and SE clocks on (already voted by the boot firmware here), pins to qup2_se6 (func 1, pull-up, 2 mA), 100 kHz from
+// 19.2 MHz (geni_i2c_clk_map {100 kHz, 7, 10, 11, 26}), FIFO mode, byte packing (geni_se_config_packing 8 bits, 4 per word, MSB first).
+bool i2cInit() {
+    const uint32_t fw = rd(gSe, kGeniFw);
+    if (((fw >> 8) & 0xff) != 3) {
+        printf("axrpuck dp i2c: SE6 firmware %#x is not I2C\n", fw);
+        return false;
+    }
+    for (uint32_t pin = 27; pin <= 28; ++pin) {
+        const uint32_t cfg = rd(gTlmm, pin * 0x1000);
+        if (((cfg >> 2) & 0xf) != 1) wr(gTlmm, pin * 0x1000, (cfg & ~0x3ffu) | (1u << 2) | 3u);
+    }
+    wr(gSe, kGeniClkSel, 0);
+    wr(gSe, kGeniMClkCfg, (7u << 4) | 1u);
+    wr(gSe, kI2cScl, (10u << 20) | (11u << 10) | 26u);
+    wr(gSe, kGeniDmaMode, 0);
+    wr(gSe, kGeniTxPack0, 0x7f8fe);
+    wr(gSe, kGeniTxPack1, 0xffefe);
+    wr(gSe, kGeniRxPack0, 0x7f8fe);
+    wr(gSe, kGeniRxPack1, 0xffefe);
+    wr(gSe, kGeniByteGran, 0);
+    wr(gSe, kGeniRxWatermark, 0);
+    wr(gSe, kGeniTxWatermark, 0);
+    wr(gSe, kGeniMIrqClear, 0xffffffffu);
+    printf("axrpuck dp i2c: ready; fw %#x status %#x tlmm %#x/%#x irq_en %#x\n", fw, rd(gSe, kGeniStatus), rd(gTlmm, 27 * 0x1000),
+           rd(gTlmm, 28 * 0x1000), rd(gSe, kSeIrqEn));
+    return true;
+}
+// Waits for the command's end; returns the M_IRQ status (cleared) or 0 on timeout (then the command is cancelled).
+uint32_t i2cWait(uint8_t *rx, unsigned rxLength, unsigned *got) {
+    uint32_t status = 0;
+    for (unsigned waited = 0; waited < 50000; waited += 10) {
+        status = rd(gSe, kGeniMIrqStatus);
+        if (rx && (status & (kMRxWatermark | kMRxLast))) {
+            uint32_t words = rd(gSe, kGeniRxFifoStatus) & 0x1ffffff;
+            while (words--) {
+                const uint32_t word = rd(gSe, kGeniRxFifo);
+                for (unsigned b = 0; b < 4 && *got < rxLength; ++b) rx[(*got)++] = (uint8_t)(word >> (8 * b));
+            }
+            wr(gSe, kGeniMIrqClear, status & (kMRxWatermark | kMRxLast));
+        }
+        if (status & (kMCmdDone | kMNack | kMBusProto | kMArbLost | kMIllegal | kMCmdFailure)) {
+            wr(gSe, kGeniMIrqClear, status);
+            return status | 0x80000000u;
+        }
+        IODelay(10);
+    }
+    wr(gSe, kGeniMCmdCtrl, 1u << 2);  // cancel
+    IODelay(100);
+    wr(gSe, kGeniMIrqClear, 0xffffffffu);
+    return 0;
+}
+// Register read: write the index with STOP_STRETCH (repeated start), then read. Returns bytes read, or negative.
+int i2cRead(uint8_t reg, uint8_t *out, unsigned count) {
+    wr(gSe, kGeniMIrqClear, 0xffffffffu);
+    wr(gSe, kI2cTxLen, 1);
+    wr(gSe, kGeniMCmd0, (kI2cWrite << 27) | ((uint32_t)kRedriver << 9) | kStopStretch);
+    wr(gSe, kGeniTxFifo, reg);
+    unsigned got = 0;
+    uint32_t status = i2cWait(nullptr, 0, &got);
+    if (!status || (status & (kMNack | kMBusProto | kMArbLost | kMIllegal | kMCmdFailure))) {
+        printf("axrpuck dp i2c: write of index %#x status %#x\n", reg, status);
+        return -1;
+    }
+    wr(gSe, kI2cRxLen, count);
+    wr(gSe, kGeniMCmd0, (kI2cRead << 27) | ((uint32_t)kRedriver << 9));
+    status = i2cWait(out, count, &got);
+    if (!status || (status & (kMNack | kMBusProto | kMArbLost | kMIllegal | kMCmdFailure))) {
+        printf("axrpuck dp i2c: read status %#x got %u\n", status, got);
+        return -2;
+    }
+    // Words left after CMD_DONE.
+    uint32_t words = rd(gSe, kGeniRxFifoStatus) & 0x1ffffff;
+    while (words--) {
+        const uint32_t word = rd(gSe, kGeniRxFifo);
+        for (unsigned b = 0; b < 4 && got < count; ++b) out[got++] = (uint8_t)(word >> (8 * b));
+    }
+    return (int)got;
+}
+
+void stage2() {
+    const int32_t state = axrpuck_dp_state;
+    gOrientation = (state >> 8) & 1;
+    printf("axrpuck dp: stage 2, pin %u hpd %u orientation CC%d mux %u\n", (unsigned)(state & 0x3f), (unsigned)((state >> 6) & 1),
+           gOrientation + 1, (unsigned)((state >> 16) & 0xff));
+    if (!votes()) {
+        printf("axrpuck dp: votes failed, stopping\n");
+        return;
+    }
+    if (!power()) {
+        printf("axrpuck dp: power failed, stopping\n");
+        survey("after power");
+        return;
+    }
+    survey("after power");
+    hostInit();
+    uint8_t dpcd[16] = {};
+    uint32_t status = 0;
+    int rc = -1;
+    for (unsigned attempt = 0; attempt < 5 && rc < 0; ++attempt) {
+        rc = auxNative(true, 0x0, dpcd, 16, &status);
+        if (rc < 0) IOSleep(10);
+    }
+    printf("axrpuck dp aux: DPCD read rc %d intr %#x\n", rc, status);
+    if (rc > 0) hexLine("dpcd 000", dpcd, 16);
+
+    gI2cReady = i2cInit();
+    if (gI2cReady) {
+        uint8_t regs[32] = {};
+        rc = i2cRead(0x00, regs, 32);
+        if (rc > 0) hexLine("redriver 00", regs, (unsigned)rc);
+        else printf("axrpuck dp redriver: read rc %d\n", rc);
+    }
+}
+
 void dpThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dp");
     if (!mapWindow(gGcc, kGcc, kGccSize) || !mapWindow(gTcsr, kTcsrClkref, 0x1000) || !mapWindow(gTlmm, kTlmm, 0x20000) ||
@@ -135,6 +448,7 @@ void dpThread(void *, wait_result_t) {
         return;
     }
     survey("at HPD");
+    if (gMode >= 2) stage2();
 }
 
 }  // namespace

@@ -253,6 +253,44 @@ int vote(uint32_t lcx, uint32_t lmx) {
     printf("axrpuck adsp: vote lcx %u lmx %u rc %d tcs %d step %u\n", lcx, lmx, rc, (int)result.tcs, result.step);
     return rc;
 }
+}  // namespace
+
+// One active-set vote on apps DRV-2 by cmd-db name, for the DisplayPort supplies (AxrpuckDp.cpp; thread context). A VRM gets
+// {voltage mV, mode, enable} in Linux rpmh-regulator's register order; an ARC gets the first hlvl whose vlvl reaches `value`.
+// Needs the DSP thread's cmd-db and DRV-2 windows; prints what it sent.
+extern "C" int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode) {
+    if (!gDb.va || !gRsc.va) return -19;
+    Sm8750CmdDb *db = static_cast<Sm8750CmdDb *>(IOMallocData(sizeof(Sm8750CmdDb)));
+    if (!db) return -12;
+    Sm8750RpmhCmd cmds[3] = {};
+    unsigned n = 0, count = 0;
+    uint32_t addr = 0, hlvl = 0;
+    int rc = Sm8750CmdDbCopy(&gDbIo, db);
+    if (!rc && arc) {
+        Sm8750RpmhArc a = {};
+        rc = Sm8750CmdDbArc(db, name, &a.addr, a.vlvl, &count);
+        a.count = (uint8_t)count;
+        a.present = count != 0;
+        if (!rc) rc = Sm8750RpmhArcLevel(&a, value, &hlvl);
+        addr = a.addr;
+        if (!rc) cmds[n++] = {addr, hlvl};
+    } else if (!rc) {
+        rc = Sm8750CmdDbVrm(db, name, &addr);
+        if (!rc) {
+            cmds[n++] = {addr + 0, value};
+            cmds[n++] = {addr + 8, mode};
+            cmds[n++] = {addr + 4, 1};
+        }
+    }
+    IOFreeData(db, sizeof(Sm8750CmdDb));
+    Sm8750RpmhResult result = {};
+    if (!rc) rc = Sm8750RpmhWriteActive(&gDrv2Io, cmds, n, (1u << n) - 1, &result);
+    printf("axrpuck rpmh: %s %s %u%s addr %#x hlvl %u rc %d tcs %d step %u\n", name, arc ? "level" : "mV", value,
+           arc ? "" : (mode == 7 ? " HPM" : ""), addr, hlvl, rc, (int)result.tcs, result.step);
+    return rc;
+}
+
+namespace {
 // The AOSS load_state message, under the lock word the GPU's ACD message takes.
 int loadState() {
     bool locked = false;
