@@ -28,6 +28,12 @@ int axrpuck_adsp_send(AxrpuckAdspChannel *channel, const void *data, uint32_t le
  * their channels before the DSP starts. */
 void axrpuck_qrtr_start(void);
 void axrpuck_altmode_start(void);
+/* The DP-out port (port 0) as the DSP last reported it: DP byte (pin assignment bits 0-5, HPD bit 6, IRQ bit 7) | orientation << 8 |
+ * mux << 16, or -1 before any report; events counts the reports. Written by the DSP thread. */
+extern volatile int32_t axrpuck_dp_state;
+extern volatile uint32_t axrpuck_dp_events;
+/* AxrpuckDp.cpp: the DisplayPort output (boot-arg dp); started with the DSP. */
+void axrpuck_dp_start(void);
 /* Prints the altmode state when it changed since the last call (DSP thread). */
 void axrpuck_altmode_report(void);
 /* AxrpuckUsbRepeater.cpp: the data port's eUSB2 repeater for the USB debug gadget's link recovery. Thread context. */

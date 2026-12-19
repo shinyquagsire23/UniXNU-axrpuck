@@ -225,6 +225,10 @@ def main():
     repeater = OUT / 'AxrpuckUsbRepeater.o'
     compile_board(record, DEVICE / 'package/AxrpuckUsbRepeater.cpp', repeater)
     objects.append(repeater)
+    # The DisplayPort output on USB-C port 0 (package/AxrpuckDp.cpp, boot-arg dp).
+    dp = OUT / 'AxrpuckDp.o'
+    compile_board(record, DEVICE / 'package/AxrpuckDp.cpp', dp)
+    objects.append(dp)
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))

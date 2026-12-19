@@ -232,6 +232,9 @@ static void state(void *context, int up)
     gChanged = 1;
 }
 
+volatile int32_t axrpuck_dp_state = -1;
+volatile uint32_t axrpuck_dp_events;
+
 static void receive(void *context, const uint8_t *data, uint32_t length)
 {
     (void)context;
@@ -266,6 +269,11 @@ static void receive(void *context, const uint8_t *data, uint32_t length)
              * acknowledged for port | 0x80, Linux altmode-glink.c DP_IN_CLIENT_INDEX. Acknowledging the bare port left the DSP
              * reporting nothing more, not even the DP-out port's own attach. */
             request(ALTMODE_PAN_ACK, (uint32_t)data[12] | ((data[20] >> 5) & 1u ? 0x80u : 0u));
+            /* The DP-out port: AxrpuckDp.cpp follows it (HPD, pin assignment, orientation). */
+            if (data[12] == 0 && (opcode >> 16) == DP_SVID && !((data[20] >> 5) & 1u)) {
+                axrpuck_dp_state = (int32_t)((uint32_t)data[20] | (uint32_t)data[13] << 8 | (uint32_t)data[14] << 16);
+                axrpuck_dp_events++;
+            }
         }
         break;
     case USBC_SC8180X_NOTIFY_IND:

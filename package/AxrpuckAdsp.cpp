@@ -653,6 +653,7 @@ extern "C" void axrpuck_adsp_start(void) {
     if (gClientLock && mode >= 2) {
         axrpuck_qrtr_start();  // the router link registers before the DSP can open it
         axrpuck_altmode_start();
+        axrpuck_dp_start();
     }
     thread_t thread = nullptr;
     if (!gClientLock || kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
