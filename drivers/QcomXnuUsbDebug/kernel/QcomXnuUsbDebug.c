@@ -1109,8 +1109,10 @@ static struct {
     uint64_t observe_at, beacon_at;
     uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd;
     unsigned int observing, beaconing, frame_moved, detach_seen, attach_seen, bit, on, gap;
+    unsigned int usbin_and, usbin_or, usbin_error;   /* every USBIN status read since the link was last good */
 } link;
-/* Cable state from the board (the PMIC charger's USBIN plug-in bit): 1 plugged, 0 not, negative unknown. The boot
+#define LINK_USBIN_PLUGIN 0x10u
+/* Cable state from the board: the PMIC charger's raw USBIN real-time status (bit 4 plug-in), negative unknown. The boot
  * firmware (UsbfnDwc3Dxe) drops the VBUS overrides on detach, and on attach waits for the charger's BC1.2 detection
  * (APSD) to finish before it initialises the core and connects; these let the watchdog do the same. */
 __attribute__((weak)) int qcom_usb_debug_board_vbus(void) { return -1; }
@@ -1215,31 +1217,33 @@ static void link_recover_owned(unsigned int attempt)
  * (the qcom-usb-link-park test). Each bit is an off period between 6 s on periods; while the pull-up is on the host
  * tries to enumerate and logs a SET_ADDRESS failure every 2-4 s (macOS: AppleUSBXHCICommandRing::setAddress), so the
  * gaps between those log lines carry the bits: off 6 s = 0, off 14 s = 1, off 26 s = start of a word.
- * tools: tmp/scripts/beacon_decode.py. The word, least significant bit first:
- *   0 detach seen (USBIN plug-in bit clear), 1 attach seen, 2 APSD done, 3 APSD SDP, 4 APSD CDP, 5 other APSD result,
- *   6-9 USB resets and 10-13 connect-dones in the 8 s after the attach re-init (saturating), 14-15 connect speed,
- *   16 the host's frame number moved (SOFs reached the controller), 17-20 DSTS.USBLNKST at the end of those 8 s,
- *   21-24 USB resets during the beacon's own on periods so far, 25-27 the number of set bits in 0-24, mod 8. */
+ * tmp/scripts/beacon_decode.py decodes it on the host. The word, least significant bit first, most telling first:
+ *   0-3 USB resets and 4-7 connect-dones in the 8 s after the re-init (saturating), 8 the host's frame number moved
+ *   (SOFs reached the controller), 9-10 connect speed, 11-14 DSTS.USBLNKST at the end of those 8 s,
+ *   15 detach seen (USBIN plug-in clear), 16 attach seen, 17 APSD done, 18 APSD SDP, 19 APSD CDP, 20 other APSD result,
+ *   21 USBIN bit 4 (plug-in) was clear in some read, 22 USBIN bit 0 was clear in some read, 23 a USBIN read failed,
+ *   24-27 USB resets during the beacon's own on periods so far, 28-30 the number of set bits in 0-27, mod 8. */
 #define LINK_OBSERVE_SECONDS 8u
-#define LINK_BEACON_BITS 28u
+#define LINK_BEACON_BITS 31u
 static uint32_t link_sat4(uint32_t value) { return value > 15u ? 15u : value; }
 static uint32_t link_word(void)
 {
-    uint32_t events[4], w = 0, count = 0, x, i;
+    uint32_t events[4], w, count = 0, i;
     const uint32_t result = (link.apsd >> 8) & 0xffu;
     dwc3_link_events(native.core, events);
-    w |= link.detach_seen ? 1u : 0u;
-    w |= link.attach_seen ? 2u : 0u;
-    w |= ((link.apsd >> 16) & 1u) << 2;
-    w |= (result & 1u) << 3;
-    w |= ((result >> 2) & 1u) << 4;
-    w |= (result & ~5u) ? (1u << 5) : 0u;
-    w |= link.word & (0xffu << 6);           /* observed counts, kept from link_beacon_start */
-    w |= link.word & (0x7fu << 14);          /* speed, frame, line state */
-    w |= link_sat4(events[0] - link.beacon_rst_base) << 21;
-    x = w & 0x1ffffffu;
-    for (i = 0; i < 25u; i++) count += (x >> i) & 1u;
-    return x | ((count & 7u) << 25);
+    w = link.word & 0x7fffu;                 /* observed counts, frame, speed, line state (link_beacon_start) */
+    w |= link.detach_seen ? 1u << 15 : 0u;
+    w |= link.attach_seen ? 1u << 16 : 0u;
+    w |= ((link.apsd >> 16) & 1u) << 17;
+    w |= (result & 1u) << 18;
+    w |= ((result >> 2) & 1u) << 19;
+    w |= (result & ~5u) ? (1u << 20) : 0u;
+    w |= (link.usbin_and & LINK_USBIN_PLUGIN) ? 0u : 1u << 21;
+    w |= (link.usbin_and & 1u) ? 0u : 1u << 22;
+    w |= link.usbin_error ? 1u << 23 : 0u;
+    w |= link_sat4(events[0] - link.beacon_rst_base) << 24;
+    for (i = 0; i < 28u; i++) count += (w >> i) & 1u;
+    return w | ((count & 7u) << 28);
 }
 static void link_beacon_start(uint64_t now)
 {
@@ -1248,10 +1252,10 @@ static void link_beacon_start(uint64_t now)
     char line[96], *p;
     dwc3_link_events(native.core, events);
     (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
-    link.word = link_sat4(events[0] - link.observe_events[0]) << 6 |
-                link_sat4(events[1] - link.observe_events[1]) << 10 |
-                (events[3] & 3u) << 14 | (link.frame_moved ? 1u << 16 : 0u) |
-                ((dsts >> 18) & 0xfu) << 17;
+    link.word = link_sat4(events[0] - link.observe_events[0]) |
+                link_sat4(events[1] - link.observe_events[1]) << 4 |
+                (link.frame_moved ? 1u << 8 : 0u) | (events[3] & 3u) << 9 |
+                ((dsts >> 18) & 0xfu) << 11;
     link.beacon_rst_base = events[0];
     link.word = link_word();
     link.beaconing = 1;
@@ -1324,6 +1328,8 @@ static void link_watch_owned(void)
         link.stall_since = 0;
         link.attempts = 0;
         link.beaconing = link.observing = link.detached = link_hold = 0;
+        link.usbin_and = 0xffu;
+        link.usbin_or = link.usbin_error = 0;
         return;
     }
     if (!link.seen) return;
@@ -1336,7 +1342,10 @@ static void link_watch_owned(void)
         return;
     }
     if (!link_park) {
-        const int vbus = qcom_usb_debug_board_vbus();
+        const int usbin = qcom_usb_debug_board_vbus();
+        const int vbus = usbin < 0 ? -1 : (usbin & (int)LINK_USBIN_PLUGIN) ? 1 : 0;
+        if (usbin < 0) link.usbin_error = 1;
+        else { link.usbin_and &= (unsigned int)usbin; link.usbin_or |= (unsigned int)usbin; }
         if (vbus == 0) {
             if (!link.detached) {
                 QUSB_U32 v = 0;

@@ -45,7 +45,8 @@ constexpr uint32_t kGsbuscfg0 = 0x100, kGsbuscfg1 = 0x104, kGctl = 0x110, kGuctl
 constexpr uint32_t kEe = 0, kPpid = 0x8fd;
 // The data port's charger USBIN block on the same PMIC (SID 8, SCHG base 0x2500 type 0x02/0xa8, USBIN 0x2900; the boot
 // firmware's PmicDxe EFI_PmicSchgGetChargerPortType, decompiled in tmp/ghidra-pmic). Read only: 0x0a APSD_STATUS (bit 0
-// BC1.2 detection done), 0x0b APSD_RESULT (bit 0 SDP, 1 OCP, 2 CDP, 3 DCP, 4 float, 5/6 QC), 0x10 bit 0 USB plugged in.
+// BC1.2 detection done), 0x0b APSD_RESULT (bit 0 SDP, 1 OCP, 2 CDP, 3 DCP, 4 float, 5/6 QC), 0x10 the USBIN interrupt
+// real-time status (smb5 order: bit 0 usbin-collapse, 3 usbin-ov, 4 usbin-plugin).
 // Android with a working link reads 0x11 / 0x01 / 0x11.
 constexpr uint32_t kPpidUsbin = 0x829;
 constexpr uint8_t kApsdStatus = 0x0a, kApsdResult = 0x0b, kUsbinPlugin = 0x10;
@@ -363,14 +364,15 @@ extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text,
 }
 
 // The gadget's attach/detach hooks (QcomXnuUsbDebug.c link watchdog), run under its lock with interrupts masked: SPMI
-// observer reads of the charger's USBIN block only. vbus: 1 plugged in, 0 not, negative unknown (no channel or busy).
+// observer reads of the charger's USBIN block only. Returns the raw USBIN real-time status (bit 4 plug-in), negative
+// when unknown (no channel, arbiter busy or a failed read).
 extern "C" int qcom_usb_debug_board_vbus(void) {
     if (!gR.usbin) return -1;
     if (!lock()) return -2;
     uint8_t plugin = 0;
     const int rc = readAt(gR.usbin, kUsbinPlugin, &plugin);
     unlock();
-    return rc ? -3 : (plugin & 1);
+    return rc ? -3 : int(plugin);
 }
 // 1 when BC1.2 detection (APSD) is done, 0 while it runs, negative unknown; *status = APSD_STATUS << 16 | RESULT << 8 | plugin.
 extern "C" int qcom_usb_debug_board_apsd(uint32_t *status) {
