@@ -1,0 +1,54 @@
+turnip: expose VK_KHR_shader_quad_control and VK_KHR_shader_maximal_reconvergence
+
+RealityKit's CALayer shader (fsCALayer) votes over fragment quads (quad_all/
+quad_any), which metal2vulkan emits as SPV_KHR_quad_control votes under
+RequireFullQuadsKHR and MaximallyReconvergesKHR. Without the features the
+pipeline is refused and the render server's UI planes are never drawn.
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 224b45a35..8043c4552 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -283,7 +283,9 @@ get_device_extensions(const struct tu_physical_device *device,
+       .KHR_shader_float_controls = true,
+       .KHR_shader_float_controls2 = tu_is_vk_1_1(device),
+       .KHR_shader_integer_dot_product = true,
++      .KHR_shader_maximal_reconvergence = tu_is_vk_1_1(device),
+       .KHR_shader_non_semantic_info = true,
++      .KHR_shader_quad_control = tu_is_vk_1_1(device),
+       .KHR_shader_relaxed_extended_instruction = true,
+       .KHR_shader_subgroup_extended_types = tu_is_vk_1_1(device),
+       .KHR_shader_subgroup_rotate = true,
+@@ -650,6 +652,20 @@ tu_get_features(struct tu_physical_device *pdevice,
+    /* VK_KHR_shader_subgroup_uniform_control_flow */
+    features->shaderSubgroupUniformControlFlow = true;
+ 
++   /* VK_KHR_shader_maximal_reconvergence: ir3 takes NIR's structured control
++    * flow, and a divergent branch's lanes meet again at its merge block (a
++    * loop's at its exit), which is where SPV_KHR_maximal_reconvergence wants
++    * them.
++    */
++   features->shaderMaximalReconvergence = true;
++
++   /* VK_KHR_shader_quad_control: RequireFullQuadsKHR keeps a fragment's
++    * helpers through its subgroup operations (needs_full_quad_helper_invocations,
++    * so lodpixmask and no (eq) before them), and the quad votes are a ballot
++    * masked to the quad (nir_lower_subgroups lower_quad_vote).
++    */
++   features->shaderQuadControl = true;
++
+    /* VK_KHR_vertex_attribute_divisor */
+    features->vertexAttributeInstanceRateDivisor = true;
+    features->vertexAttributeInstanceRateZeroDivisor = true;
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index c7430bdd0..21d6f7020 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1054,6 +1054,7 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
+             .lower_rotate_clustered_to_shuffle = true,
+             .lower_inverse_ballot = true,
+             .lower_reduce = true,
++            .lower_quad_vote = true,
+             .filter = ir3_nir_lower_subgroups_filter,
+             .filter_data = compiler,
+       };
