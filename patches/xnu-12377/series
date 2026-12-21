@@ -42,3 +42,5 @@ niobe-thread-top.patch
 niobe-exit-reason.patch
 # hw.perflevelN cache sysctls: a cluster type with no started core answers with the boot CPU geometry.
 niobe-cacheinfo-unstarted-cluster.patch
+# aud=1: the audio server plug-in's files of the GPU add-on, and the VirtualAudio executable made from the system volume's own.
+niobe-audio-addon.patch

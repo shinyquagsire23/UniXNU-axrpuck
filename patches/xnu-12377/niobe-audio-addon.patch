@@ -1,0 +1,167 @@
+niobe-audio-addon.patch: aud=1 on a bridge boot makes the patched VirtualAudio executable from the system volume and the GPU
+add-on's delta, then unions the add-on's audio directories over the HAL plug-in, VirtualAudio and AID10001 tuning directories.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9404,6 +9404,153 @@
+ 		    error == -1 ? "unchanged" : error ? "failed" : "written", error);
+ 	}
+ 	kfree_data(text, cap);
++}
++
++/*
++ * aud=1 on a bridge boot: the add-on's audio files (scripts/build-axrpuck-audio.py) become visible to audiomxd. VirtualAudio's executable
++ * is made first, from the system volume's own and the add-on's delta, both checked by SHA-256: the whole file does not fit the add-on.
++ * Without it nothing is mounted, since Apple's VirtualAudio throws when it sets up a route to this board's device.
++ */
++#define NIOBE_AUDIO "/private/var/ngpu/audio"
++#define NIOBE_AUDIO_FILE_MAX (32u << 20)
++
++static int
++niobe_audio_read(const char *path, uint8_t **data, uint64_t *size, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int resid = 0;
++	int error = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (error) {
++		return error;
++	}
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_data_size);
++	error = vnode_getattr(vp, &va, ctx);
++	if (!error && (!va.va_data_size || va.va_data_size > NIOBE_AUDIO_FILE_MAX)) {
++		error = EFBIG;
++	}
++	if (!error && !(*data = kalloc_data(va.va_data_size, Z_WAITOK))) {
++		error = ENOMEM;
++	}
++	if (!error) {
++		*size = va.va_data_size;
++		error = vn_rdwr(UIO_READ, vp, (caddr_t)*data, (int)*size, 0, UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid,
++		    vfs_context_proc(ctx));
++		if (!error && resid) {
++			error = EIO;
++		}
++		if (error) {
++			kfree_data(*data, *size);
++			*data = NULL;
++		}
++	}
++	vnode_close(vp, FREAD, ctx);
++	return error;
++}
++
++static int
++niobe_audio_digest_is(const uint8_t *data, uint64_t size, const uint8_t *expected)
++{
++	uint8_t digest[SHA256_DIGEST_LENGTH];
++	SHA256_CTX context;
++	SHA256_Init(&context);
++	SHA256_Update(&context, data, size);
++	SHA256_Final(digest, &context);
++	return !memcmp(digest, expected, sizeof(digest));
++}
++
++/* The delta: "AXAUDLT1", source and target sizes, record count, SHA-256 of both; then offset, length and bytes (padded to 8). */
++static int
++niobe_audio_virtualaudio(vfs_context_t ctx)
++{
++	struct {char magic[8]; uint64_t source, target; uint32_t count, reserved; uint8_t source_sha[32], target_sha[32];} head;
++	uint8_t *delta = NULL, *source = NULL, *target = NULL;
++	uint64_t delta_size = 0, source_size = 0, at = sizeof(head);
++	int error = niobe_audio_read(NIOBE_AUDIO "/VirtualAudio.delta", &delta, &delta_size, ctx);
++	if (error) {
++		return error;
++	}
++	if (delta_size < sizeof(head)) {
++		kfree_data(delta, delta_size);
++		return EINVAL;
++	}
++	memcpy(&head, delta, sizeof(head));
++	if (memcmp(head.magic, "AXAUDLT1", 8) || !head.target || head.target > NIOBE_AUDIO_FILE_MAX) {
++		error = EINVAL;
++	}
++	if (!error) {
++		error = niobe_audio_read("/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio", &source, &source_size, ctx);
++	}
++	if (!error && (source_size != head.source || !niobe_audio_digest_is(source, source_size, head.source_sha))) {
++		error = EFTYPE;
++	}
++	if (!error && !(target = kalloc_data(head.target, Z_WAITOK | Z_ZERO))) {
++		error = ENOMEM;
++	}
++	if (!error) {
++		memcpy(target, source, source_size < head.target ? source_size : head.target);
++	}
++	for (uint32_t i = 0; !error && i < head.count; i++) {
++		uint64_t offset = 0, length = 0;
++		if (delta_size - at < 16) {
++			error = EINVAL;
++			break;
++		}
++		memcpy(&offset, delta + at, 8);
++		memcpy(&length, delta + at + 8, 8);
++		at += 16;
++		if (length > delta_size - at || ((length + 7) & ~7ULL) > delta_size - at || offset > head.target ||
++		    length > head.target - offset) {
++			error = EINVAL;
++			break;
++		}
++		memcpy(target + offset, delta + at, length);
++		at += (length + 7) & ~7ULL;
++	}
++	if (!error && !niobe_audio_digest_is(target, head.target, head.target_sha)) {
++		error = EBADMSG;
++	}
++	if (!error) {
++		error = native_gpu_addon_write(NIOBE_AUDIO "/plugins/VirtualAudio.plugin/VirtualAudio", target, head.target, 0755, ctx);
++		if (error < 0) {
++			error = 0;      /* already there */
++		}
++	}
++	if (target) {
++		kfree_data(target, head.target);
++	}
++	if (source) {
++		kfree_data(source, source_size);
++	}
++	kfree_data(delta, delta_size);
++	return error;
++}
++
++static void
++niobe_bridge_audio(proc_t p, user_addr_t scratch)
++{
++	static const struct {const char *source, *point, *visible, *own;} mounts[] = {
++		{NIOBE_AUDIO "/plugins", "/Library/Audio/Plug-Ins/HAL", "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/Info.plist",
++		 "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio"},
++		{NIOBE_AUDIO "/vad", "/Library/Audio/Tunings/AID10001/VAD", "/Library/Audio/Tunings/AID10001/VAD/speaker_general.dspg",
++		 "/Library/Audio/Tunings/AID10001/VAD/speaker_general.austrip"},
++		{NIOBE_AUDIO "/hal", "/System/Library/Audio/Plug-Ins/HAL", "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver",
++		 "/System/Library/Audio/Plug-Ins/HAL/AxrpuckAudio.driver/AxrpuckAudio"},
++	};
++	uint32_t enabled = 0;
++	if (!PE_parse_boot_argn("aud", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	int error = niobe_audio_virtualaudio(vfs_context_current());
++	printf("niobe bridge: audio VirtualAudio %s (%d)\n", error ? "not made, nothing mounted" : "ready", error);
++	for (unsigned i = 0; !error && i < sizeof(mounts) / sizeof(mounts[0]); i++) {
++		volatile int stage = 0, status = 0;
++		native_gpu_addon_mount(p, scratch, 0x600, mounts[i].source, strlen(mounts[i].source) + 1, mounts[i].point,
++		    strlen(mounts[i].point) + 1, mounts[i].visible, mounts[i].own, &stage, &status);
++		printf("niobe bridge: audio mount %s stage %d status %d\n", mounts[i].point, stage, status);
++		error = status;
++	}
+ }
+ 
+ static int
+@@ -9421,6 +9568,7 @@
+ 	if (!error) {
+ 		niobe_bridge_overlays(p, scratch);
+ 		niobe_bridge_gpu_addon(p, scratch);
++		niobe_bridge_audio(p, scratch);
+ 		niobe_bridge_launchd_disable(p, scratch);
+ 	}
+ 	return error;

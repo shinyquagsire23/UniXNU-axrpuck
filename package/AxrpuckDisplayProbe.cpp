@@ -720,11 +720,14 @@ extern "C" __attribute__((weak)) void axrpuck_gpu_start(void) {}
 extern "C" __attribute__((weak)) void axrpuck_adsp_start(void) {}
 // aks=1: UniXNU's AppleKeyStore service (AxrpuckKeyStore.cpp, in the same archive), before userland's MobileKeyBag looks for it.
 extern "C" __attribute__((weak)) void axrpuck_keystore_start(void) {}
+// aud=1: the service of visionOS's audio server plug-in (AxrpuckAudio.cpp, in the same archive), before audiomxd looks for it.
+extern "C" __attribute__((weak)) void axrpuck_audio_start(void) {}
 
 void native_legacy_display_late_probe(void) {
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     axrpuck_keystore_start();
+    axrpuck_audio_start();
     axrpuck_gpu_start();
     axrpuck_adsp_start();
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
