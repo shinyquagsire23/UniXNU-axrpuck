@@ -718,10 +718,13 @@ void displayReport(void *, wait_result_t) {
 extern "C" __attribute__((weak)) void axrpuck_gpu_start(void) {}
 // The audio DSP (AxrpuckAdsp.cpp, in the same archive): the USB-C port manager behind DisplayPort alternate mode. Only with adsp=1 or 2.
 extern "C" __attribute__((weak)) void axrpuck_adsp_start(void) {}
+// aks=1: UniXNU's AppleKeyStore service (AxrpuckKeyStore.cpp, in the same archive), before userland's MobileKeyBag looks for it.
+extern "C" __attribute__((weak)) void axrpuck_keystore_start(void) {}
 
 void native_legacy_display_late_probe(void) {
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
+    axrpuck_keystore_start();
     axrpuck_gpu_start();
     axrpuck_adsp_start();
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;

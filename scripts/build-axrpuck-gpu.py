@@ -230,6 +230,19 @@ def main():
     compile_board(record, DEVICE / 'package/AxrpuckDp.cpp', dp)
     objects.append(dp)
     # The shared I2C bus (redriver, fan controller) and the temperatures and fan (package/AxrpuckI2c.cpp, AxrpuckThermal.cpp).
+    # aks=1: the AppleKeyStore service of the AppleKeyStoreState component (package/AxrpuckKeyStore.cpp).
+    compile_board(record, DEVICE / 'package/AxrpuckKeyStore.cpp', OUT / 'AxrpuckKeyStore.o')
+    objects.append(OUT / 'AxrpuckKeyStore.o')
+    # The component's object (board.toml builds it first), its classes registered by axrpuck_keystore_start rather than at boot:
+    # its module initializer goes and the initializer function is made global, as UniXNU-sheng's display builder does.
+    keyevents = ROOT / 'build/apple-key-store-state/NativeKeyStoreEvents.o'
+    if not keyevents.is_file():
+        fail(f'{keyevents} is missing: board.toml must build component:AppleKeyStoreState before this script')
+    llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
+    subprocess.run([str(llvm / 'llvm-objcopy'), '--remove-section=__DATA,__mod_init_func',
+                    '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp', str(keyevents), str(OUT / 'NativeKeyStoreEvents.late.o')],
+                   check=True)
+    objects.append(OUT / 'NativeKeyStoreEvents.late.o')
     for stem in ('AxrpuckI2c', 'AxrpuckThermal'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
