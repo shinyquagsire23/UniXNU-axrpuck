@@ -243,7 +243,8 @@ def main():
                     '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp', str(keyevents), str(OUT / 'NativeKeyStoreEvents.late.o')],
                    check=True)
     objects.append(OUT / 'NativeKeyStoreEvents.late.o')
-    for stem in ('AxrpuckI2c', 'AxrpuckThermal'):
+    # cf=<n>: the CPU frequency domains (package/AxrpuckCpuFreq.cpp).
+    for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
     for stem in ADSP_C_SOURCES:
@@ -280,6 +281,8 @@ def main():
                  '_boot_progress_display_status'):
         if defined.get(name) != 'strong':
             problems.append(f'{name} is {defined.get(name, "undefined")}, expected the board\'s strong console sink')
+    if defined.get('_axrpuck_cpufreq_start') != 'strong':
+        problems.append('_axrpuck_cpufreq_start must be a strong definition')
     if defined.get('_axrpuck_adsp_start') != 'strong':
         problems.append('_axrpuck_adsp_start must be a strong definition')
     for entry in pins['firmware']['files'].values():
