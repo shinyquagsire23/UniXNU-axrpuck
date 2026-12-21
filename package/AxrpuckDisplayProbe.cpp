@@ -352,8 +352,24 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
         printf("sheng-fb: copy %u: %llu bytes in %llu us\n",(unsigned)native_legacy_copy_n,bytes,frequency?ticks*1000000/frequency:0);
     }
 }
+// dp-marker=1: after every successful copy into the GOP, a 64x64 white square is stamped on the bottom row, one step right per copy
+// (30 positions, wrapping). A moving square on the capture card proves the system's copies land in the memory DP scans out, whatever
+// the compositor's frames hold. The copy that follows overwrites it, so a stalled presenter shows a still square.
+static void stampMarker(uint32_t copyNumber) {
+    static int enabled=-1;
+    if(enabled<0){uint32_t value=0;enabled=PE_parse_boot_argn("dp-marker",&value,sizeof value) && value;}
+    const uint32_t width=native_legacy_gop_width,height=native_legacy_gop_height;
+    if(!enabled || !native_legacy_gop_virtual || width<64*30 || height<80)return;
+    const uint64_t stride=(uint64_t)width*4;
+    if(stride*height>native_legacy_gop_bytes)return;
+    volatile uint32_t *base=reinterpret_cast<volatile uint32_t *>(native_legacy_gop_virtual);
+    const uint32_t x0=(copyNumber%30)*64,y0=height-72;
+    for(uint32_t y=y0;y<y0+64;++y)for(uint32_t x=x0;x<x0+64;++x)base[(uint64_t)y*(stride/4)+x]=0xffffffffu;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,const void *request,uint64_t bytes) {
     native_legacy_transfer_calls=native_legacy_transfer_calls+1;
+    if(status==kIOReturnSuccess)stampMarker(native_legacy_transfer_calls);
     if(status==kIOReturnSuccess)native_legacy_swap_stage(2);
     native_legacy_transfer_status=status;native_legacy_transfer_request=(uintptr_t)request;native_legacy_transfer_bytes=bytes;
     if(status!=kIOReturnSuccess && boot_progress_stage) {
