@@ -44,6 +44,13 @@ void axrpuck_usb_repeater_prepare(void);
 void axrpuck_usb_repeater_report(const char *when);
 /* Prints the gadget's link-recovery lines and applies usb-lost-panic (DSP thread). */
 void axrpuck_usb_link_service(void);
+/* AxrpuckI2c.cpp: the shared I2C bus (GENI SE6: the DP redriver 0x1c, the fan controller 0x50). Thread context; each call takes the
+ * bus for one transfer. Return 0 / bytes read, or negative. */
+int axrpuck_i2c_init(void);
+int axrpuck_i2c_read(uint8_t device, uint8_t reg, uint8_t *out, unsigned count);
+int axrpuck_i2c_write(uint8_t device, uint8_t reg, uint8_t value);
+/* AxrpuckThermal.cpp: TSENS readout and the fan (boot-arg thermal); its own thread. */
+void axrpuck_thermal_start(void);
 
 #ifdef __cplusplus
 }

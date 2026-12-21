@@ -229,6 +229,10 @@ def main():
     dp = OUT / 'AxrpuckDp.o'
     compile_board(record, DEVICE / 'package/AxrpuckDp.cpp', dp)
     objects.append(dp)
+    # The shared I2C bus (redriver, fan controller) and the temperatures and fan (package/AxrpuckI2c.cpp, AxrpuckThermal.cpp).
+    for stem in ('AxrpuckI2c', 'AxrpuckThermal'):
+        compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
+        objects.append(OUT / (stem + '.o'))
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
