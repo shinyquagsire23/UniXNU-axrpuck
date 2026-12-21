@@ -4,9 +4,9 @@
 // resets of a hot puck end powered off.
 //
 //   thermal=0  off
-//   thermal=1  (default) read only: every TSENS sensor at start and a summary every 30 s; the fan's PMIC GPIOs and the MAX31760's
+//   thermal=1  read only: every TSENS sensor at start and a summary every 30 s; the fan's PMIC GPIOs and the MAX31760's
 //              registers once
-//   thermal=2  then the fan on: pm8550ve GPIO 6 (the MAX31760's supply, maxim,pwr-en-gpio) and GPIO 7 (its driver,
+//   thermal=2  (default) then the fan on: pm8550ve GPIO 6 (the MAX31760's supply, maxim,pwr-en-gpio) and GPIO 7 (its driver,
 //              maxim,driver-en-gpio) driven high. The MAX31760 keeps its power-on mode (automatic control from its look-up table)
 //              unless fan-pwm=N (0-255) selects direct control at duty N/255 (CR2 bit 0 DFC, PWMR 0x50)
 //
@@ -155,7 +155,7 @@ void fanReport(const char *when) {
            unsigned((local < 0 ? -local : local) % 8) * 125 / 100, live[9]);
 }
 
-unsigned gMode = 1;
+unsigned gMode = 2;
 int gPwm = -1;
 
 void summary() {
@@ -222,7 +222,7 @@ void thermalThread(void *, wait_result_t) {
 extern "C" void axrpuck_thermal_start(void) {
     static bool started;
     if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
-    if (!PE_parse_boot_argn("thermal", &gMode, sizeof gMode)) gMode = 1;
+    if (!PE_parse_boot_argn("thermal", &gMode, sizeof gMode)) gMode = 2;
     if (!gMode) return;
     unsigned pwm = 0;
     if (PE_parse_boot_argn("fan-pwm", &pwm, sizeof pwm) && pwm <= 255) gPwm = int(pwm);

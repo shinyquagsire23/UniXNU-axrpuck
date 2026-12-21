@@ -119,6 +119,10 @@ void parseKnobs(Adreno830Board *b)
     // of which niobe's table has (318..753 MHz): S0 refused the votes (step 0x65, error 3/1, 160000 kHz) on the device.
     // pagani-gpu-maxlevel keeps the board's whole table instead; unless given, cap it at GMU level 1, niobe's lowest point.
     if(!(b->flags&(1u<<Adreno830KnobMaxLevel)))b->knobs.maxlevel=1;
+    // The design profile (Linux/KGSL bring-up) unless pagani-gpu-profile is given. Under the annibale default the Adreno 831 hung
+    // in CP timeouts on draws (BR on CP_DRAW_INDX_OFFSET, only CP and UCHE busy) within ~130 submissions of three boots; the
+    // design profile ran 31k submissions over 30 minutes without one (2026-12-20, v117).
+    if(!(b->flags&(1u<<Adreno830KnobProfile)))b->knobs.profile=0;
 }
 
 void flushPending();
