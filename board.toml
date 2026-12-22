@@ -11,7 +11,7 @@ kit = "axrpuck"
 os_profile = "ipados-27.0.1-24A446"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer", "AppleKeyStoreState"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer", "AppleKeyStoreState", "SoftwareAES"]
 
 [kernel]
 defconfig = "axrpuck_defconfig"
@@ -28,6 +28,8 @@ patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "devi
 # build-axrpuck-legacy-display.py: GopFramebuffer's NativeLegacyDisplay on the UEFI RAM GOP, display only (sheng's
 # builder without its board drivers); the kernel script force-loads it with CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y.
 archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "build-axrpuck-usb-debug.py --usb-block", "build-axrpuck-legacy-display.py", "component:AppleKeyStoreState", "build-axrpuck-gpu.py", "build-fileset-release-reference.py --tree . --lto"]
+# Built and bound to the collection by the board script (scripts/axrpuck_aes.py), not by its standalone recipe.
+embedded_components = { SoftwareAES = "build-axrpuck-gpu.py" }
 
 [kernel.prelink]
 # The profile's bounds without sheng's HID adapter branch (see the file's description). The device package

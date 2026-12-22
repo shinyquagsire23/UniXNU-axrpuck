@@ -33,6 +33,7 @@ extern "C" void axrpuck_msg_start(void);      // AxrpuckMsg.cpp
 extern "C" void axrpuck_dashboard_start(void);   // AxrpuckDashboard.cpp
 extern "C" void axrpuck_scodec_start(void);      // AxrpuckScodec.cpp
 extern "C" void axrpuck_ccdrm_start(void);       // AxrpuckCcdrm.cpp
+extern "C" void axrpuck_aes_start(void);     // AxrpuckAes.cpp
 
 namespace {
 enum : uint32_t {
@@ -196,6 +197,7 @@ extern "C" void axrpuck_pst_start(void)
     axrpuck_dashboard_start();
     axrpuck_scodec_start();
     axrpuck_ccdrm_start();
+    axrpuck_aes_start();
     uint32_t enabled = 1;
     PE_parse_boot_argn("niobe-pst", &enabled, sizeof enabled);
     if (!enabled) return;

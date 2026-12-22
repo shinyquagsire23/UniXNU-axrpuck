@@ -33,6 +33,7 @@ from pathlib import Path
 ROOT = Path.cwd()
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE', Path(__file__).resolve().parents[1])).resolve()
 sys.path.insert(0, str(DEVICE / 'scripts'))
+import axrpuck_aes  # noqa: E402
 import axrpuck_hid  # noqa: E402
 import axrpuck_xhci
 WORKSPACE = DEVICE.parents[1]
@@ -262,6 +263,11 @@ def main():
     compile_board(record, DEVICE / 'package/AxrpuckSmmu.cpp', OUT / 'AxrpuckSmmu.o')
     objects.append(OUT / 'AxrpuckSmmu.o')
     objects += axrpuck_xhci.build(compile_board, record, DEVICE / 'package/AxrpuckUsbHost.cpp', OUT / 'usb-host', target)
+    # The software AES provider AppleImage4 needs (component SoftwareAES, started by package/AxrpuckAes.cpp), bound to the collection's
+    # IOAESAccelerator.
+    compile_board(record, DEVICE / 'package/AxrpuckAes.cpp', OUT / 'AxrpuckAes.o')
+    objects.append(OUT / 'AxrpuckAes.o')
+    objects += axrpuck_aes.build(compile_board, record, ROOT / 'drivers/SoftwareAES/NativeAES.cpp', OUT / 'aes', target)
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
