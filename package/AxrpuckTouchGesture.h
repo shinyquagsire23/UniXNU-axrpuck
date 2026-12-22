@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The trackpad as a pointer: one finger moves, two scroll, a tap clicks (two fingers: the secondary button), and a touch that starts
+// right after a tap drags. Plain integer C, no allocation: tests/AxrpuckTouchGestureTests.c runs it on the host.
+#ifndef AXRPUCK_TOUCH_GESTURE_H
+#define AXRPUCK_TOUCH_GESTURE_H
+#include <stdbool.h>
+#include <stdint.h>
+
+#define TOUCH_FINGERS 7u
+#define TOUCH_TAP_MS 220u        // longest tap
+#define TOUCH_CLICK_MS 40u       // how long a tap holds the button
+#define TOUCH_DRAG_MS 260u       // a touch this soon after a tap drags
+#define TOUCH_SLOP 40            // counts a tap may travel (about 1.6 mm at 25 counts/mm)
+#define TOUCH_SCROLL_COUNTS 60   // counts per wheel step
+#define TOUCH_JUMP 400           // a larger step between two frames is another finger, not movement
+
+struct touch_finger {bool down; uint16_t x, y;};
+struct touch_report {uint8_t buttons; int16_t dx, dy; int8_t wheel, pan;};
+struct touch_state {
+    struct touch_finger last[TOUCH_FINGERS];
+    unsigned down, most;         // fingers now, and the most in this touch
+    uint32_t began, released, clickUntil;
+    int32_t travel, scrollX, scrollY;
+    uint8_t click, sent;         // the tap's button while it is held; the buttons last reported
+    bool dragging, tapped, moving;
+};
+
+static inline int32_t touch_abs(int32_t v) {return v < 0 ? -v : v;}
+static inline int32_t touch_clamp(int32_t v, int32_t limit) {return v > limit ? limit : v < -limit ? -limit : v;}
+
+// One frame (fingers non-null) or just the passing of time (null). True when *out must be sent.
+static inline bool touch_step(struct touch_state *s, uint32_t now, const struct touch_finger *fingers, struct touch_report *out) {
+    struct touch_report r = {0, 0, 0, 0, 0};
+    if (fingers) {
+        unsigned down = 0, moved = 0;
+        int32_t dx = 0, dy = 0;
+        for (unsigned f = 0; f < TOUCH_FINGERS; ++f) {
+            if (!fingers[f].down) continue;
+            ++down;
+            if (!s->last[f].down) continue;
+            const int32_t x = (int32_t)fingers[f].x - s->last[f].x, y = (int32_t)fingers[f].y - s->last[f].y;
+            if (touch_abs(x) > TOUCH_JUMP || touch_abs(y) > TOUCH_JUMP) continue;
+            dx += x; dy += y; ++moved;
+        }
+        if (down && !s->down) {
+            s->began = now; s->most = 0; s->travel = 0; s->moving = false; s->scrollX = s->scrollY = 0;
+            s->dragging = s->tapped && now - s->released < TOUCH_DRAG_MS;
+            s->tapped = false;
+        }
+        if (down > s->most) s->most = down;
+        // The frame in which a finger comes or goes only sets the new starting points.
+        if (down && down == s->down && moved == down) {
+            dx /= (int32_t)down; dy /= (int32_t)down;
+            s->travel += touch_abs(dx) + touch_abs(dy);
+            if (s->travel > TOUCH_SLOP || now - s->began > TOUCH_TAP_MS) s->moving = true;
+            if (s->moving && s->most == 1) {
+                r.dx = (int16_t)dx; r.dy = (int16_t)dy;
+            } else if (s->moving && down >= 2) {
+                s->scrollX += dx; s->scrollY += dy;
+                r.wheel = (int8_t)touch_clamp(s->scrollY / TOUCH_SCROLL_COUNTS, 127);
+                r.pan = (int8_t)touch_clamp(-s->scrollX / TOUCH_SCROLL_COUNTS, 127);
+                s->scrollY -= r.wheel * TOUCH_SCROLL_COUNTS;
+                s->scrollX += r.pan * TOUCH_SCROLL_COUNTS;
+            }
+        }
+        if (!down && s->down) {
+            const bool tap = !s->moving && now - s->began <= TOUCH_TAP_MS && s->most <= 2;
+            if (tap) {
+                s->click = s->most == 2 ? 2 : 1;
+                s->clickUntil = now + TOUCH_CLICK_MS;
+            }
+            s->tapped = tap && s->most == 1;
+            s->released = now;
+            s->dragging = false;
+        }
+        s->down = down;
+        for (unsigned f = 0; f < TOUCH_FINGERS; ++f) s->last[f] = fingers[f];
+    }
+    if (s->click && (int32_t)(now - s->clickUntil) >= 0) s->click = 0;
+    r.buttons = (uint8_t)(s->click | (s->dragging ? 1 : 0));
+    const bool send = r.buttons != s->sent || r.dx || r.dy || r.wheel || r.pan;
+    if (send) {s->sent = r.buttons; *out = r;}
+    return send;
+}
+#endif

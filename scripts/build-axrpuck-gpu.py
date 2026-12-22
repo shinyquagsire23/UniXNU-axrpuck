@@ -27,10 +27,13 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path.cwd()
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE', Path(__file__).resolve().parents[1])).resolve()
+sys.path.insert(0, str(DEVICE / 'scripts'))
+import axrpuck_hid  # noqa: E402
 WORKSPACE = DEVICE.parents[1]
 DRIVER = Path(os.environ.get('AXRPUCK_ADRENO830', WORKSPACE / 'ports/UniXNU-niobe-common/drivers/Adreno830'))
 DEPS = Path(os.environ.get('AXRPUCK_GPU_DEPS', WORKSPACE / '.cache/community'))
@@ -113,7 +116,7 @@ def firmware_assembly(pins, directory):
     return '\n'.join(assembly) + '\n', embedded
 
 
-def compile_board(record, source, obj):
+def compile_board(record, source, obj, extra=()):
     arguments, command, i = record['arguments'], [], 0
     while i < len(arguments):
         value = arguments[i]
@@ -130,7 +133,7 @@ def compile_board(record, source, obj):
             command.append(value)
         i += 1
     command += ['-I', str(DEVICE / 'package'), '-I', str(DRIVER), '-I', str(DRIVER / 'platform/sm8750'), '-I', str(OUT),
-                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *WARNINGS]
+                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *extra, *WARNINGS]
     obj.unlink(missing_ok=True)
     result = subprocess.run(command, cwd=record['directory'], capture_output=True, text=True)
     output = (result.stdout + result.stderr).strip()
@@ -251,6 +254,8 @@ def main():
     for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq', 'AxrpuckTouch'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
+    # The trackpad's HID device (package/AxrpuckTouchHid.cpp), bound to the collection's IOHIDDevice.
+    objects += axrpuck_hid.build(compile_board, record, ROOT, [DEVICE / 'package/AxrpuckTouchHid.cpp'], OUT / 'hid', target)
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))

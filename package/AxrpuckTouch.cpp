@@ -4,23 +4,35 @@
 //
 //   touch=0  off
 //   touch=1  power up and read the product number only
-//   touch=2  (default) then load the start-up settings and read touch frames
+//   touch=2  then load the start-up settings and print touch frames
+//   touch=3  (default) then publish the HID pointer (AxrpuckTouchHid.cpp) and feed it (AxrpuckTouchGesture.h)
 //
 // Protocol (behaviour of the vendor driver iqs9150.ko; register names from the IQS9150 data sheet): 16-bit register addresses, low
 // byte first. The controller opens a communication window by pulling the ready line low; a write to 0xEEEE closes it. All settings are
 // in the controller's RAM and last until its next reset; it raises "show reset" (info flags bit 7) when it needs them again.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOService.h>
 #include <kern/thread.h>
+#include <libkern/c++/OSKext.h>
+#include <libkern/c++/OSMetaClass.h>
+#include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckAdsp.h"
+#include "AxrpuckTouchGesture.h"
+
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
+extern "C" void axrpuck_touchpad_static_init(void) __asm__("__GLOBAL__sub_I_AxrpuckTouchHid.cpp");
+extern "C" IOService *axrpuck_touchpad_allocate(void);
+extern "C" int axrpuck_touchpad_submit(IOService *, uint8_t *);
 
 namespace {
 
 constexpr uint8_t kDevice = 0x56;
 constexpr uint16_t kProduct = 0x1000, kFrame = 0x101c, kConfig = 0x11be, kEndWindow = 0xeeee;
 constexpr uint16_t kProductNumber = 0x076a;
-constexpr unsigned kFrameBytes = 64, kFingers = 7;
+constexpr unsigned kFrameBytes = 64, kFingers = TOUCH_FINGERS;
 constexpr uint8_t kShowReset = 0x80;                 // info flags (0x1020), low byte
 constexpr uint32_t kMaxX = 1440, kMaxY = 2880;
 
@@ -81,7 +93,7 @@ const Setting kSettings[] = {
 constexpr uint64_t kTlmmPins = 0xf100000;
 constexpr unsigned kResetPin = 49, kReadyPin = 50, kSupplyPin = 51;
 volatile uint8_t *gPins;   // from pin 49
-uint32_t gMode = 2;
+uint32_t gMode = 3;
 
 volatile uint32_t &pinReg(unsigned pin, unsigned offset) {
     return *reinterpret_cast<volatile uint32_t *>(gPins + (pin - kResetPin) * 0x1000 + offset);
@@ -155,6 +167,61 @@ bool configure() {
     return endWindow();
 }
 
+// ---- HID ----
+IOService *gPad;
+touch_state gGesture;
+
+// The class registers once, after its superclass's family; the device hangs off IOHIDResource like any virtual HID device.
+IOService *publish() {
+    static bool registered;
+    if (!registered) {
+        if (OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily")) return nullptr;
+        void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+        if (!handle) return nullptr;
+        axrpuck_touchpad_static_init();
+        if (OSMetaClass::postModLoad(handle)) return nullptr;
+        registered = true;
+    }
+    OSDictionary *match = IOService::serviceMatching("IOHIDResource");
+    IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
+    OSSafeReleaseNULL(match);
+    IOService *device = resource ? axrpuck_touchpad_allocate() : nullptr;
+    bool attached = false, started = false;
+    if (device && device->init()) {
+        attached = device->attach(resource);
+        started = attached && device->start(resource);
+    }
+    if (!started && device) {
+        if (attached) device->detach(resource);
+        OSSafeReleaseNULL(device);
+    }
+    printf("axrpuck touch: HID pointer %s (resource %d attached %d)\n", started ? "published" : "failed", resource != nullptr, attached);
+    OSSafeReleaseNULL(resource);
+    return device;
+}
+// A frame, or null for the passing of time (it ends a tap's click).
+void feed(const uint8_t *frame) {
+    if (!gPad) return;
+    touch_finger fingers[TOUCH_FINGERS] = {};
+    for (unsigned f = 0; frame && f < TOUCH_FINGERS; ++f) {
+        const uint8_t *p = frame + 8 + 8 * f;
+        const uint16_t x = uint16_t(p[0] | p[1] << 8), y = uint16_t(p[2] | p[3] << 8);
+        fingers[f] = {x != 0xffff && x <= kMaxX && y <= kMaxY, x, y};
+    }
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    touch_report r;
+    if (!touch_step(&gGesture, uint32_t(ns / 1000000), frame ? fingers : nullptr, &r)) return;
+    uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(r.wheel), uint8_t(r.pan)};
+    static uint32_t sent, failed;
+    static uint8_t buttons;
+    const int rc = axrpuck_touchpad_submit(gPad, bytes);
+    ++(rc ? failed : sent);
+    if (sent + failed == 1 || (rc && failed <= 5) || r.buttons != buttons)
+        printf("axrpuck touch: HID report %u rc %#x buttons %u failed %u\n", sent + failed, rc, r.buttons, failed);
+    buttons = r.buttons;
+}
+
 void report(const uint8_t *frame) {
     static uint32_t lines;
     static bool wasDown;
@@ -186,13 +253,14 @@ void touchThread(void *, wait_result_t) {
     if (!identify() || gMode < 2) return;
     unsigned failures = 0, resets = 0;
     bool configured = false;
+    if (gMode >= 3) gPad = publish();
     while (failures < 20 && resets < 20) {
         if (!configured) {
             configured = configure();
             printf("axrpuck touch: settings %s\n", configured ? "loaded" : "failed");
             if (!configured) {++failures; IOSleep(500); continue;}
         }
-        if (!ready()) {IOSleep(4); continue;}
+        if (!ready()) {feed(nullptr); IOSleep(4); continue;}
         uint8_t frame[kFrameBytes];
         if (axrpuck_touch_i2c_read(kDevice, kFrame, frame, sizeof frame) != int(sizeof frame)) {
             ++failures;
@@ -208,6 +276,7 @@ void touchThread(void *, wait_result_t) {
             continue;
         }
         report(frame);
+        feed(frame);
         endWindow();
     }
     printf("axrpuck touch: stopped after %u failures, %u resets\n", failures, resets);
