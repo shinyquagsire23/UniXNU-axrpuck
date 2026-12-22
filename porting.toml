@@ -14,13 +14,14 @@ paths = ["board.toml", "feeds.toml", "unixnu.lock", "local.toml.example", "confi
 inputs = ["niobe SoC from UniXNU-niobe-common (sibling checkout).", "OS profile visionos-27.2.1-24N124: visionOS 27.2.1 userspace; the kernel links Apple's kexts from the iPadOS 27.0.1 (24A446) kernel collection.", "The visionOS IPSW for RealityDevice14,1, supplied by the builder."]
 configuration = ["board.toml selects the components, kernel archives, prelink roots, the xnu-12377 patch series and the N301 identity in the ADT; axrpuck_defconfig sets the kernel options."]
 procedure = ["./unixnu defconfig axrpuck_defconfig -D ../UniXNU-axrpuck; ./unixnu status --json -D ../UniXNU-axrpuck"]
-findings = ["No prelink bindings exist for a RealityDevice kernelcache, so the kernel side stays on 24A446 while userspace is 24N124.", "visionOS daemons need visionOS's own sandbox collections: scripts/patch-sandbox-collections.py puts them in the payload's kernel.", "visionOS offers environments on a board it takes for a virtual device only with the feature flag RealityEnvironment/ShowEnvironmentsOnSimulator; niobe-feature-flags.patch writes it into Data before launchd starts (niobe-feature-flags=0 leaves it out)."]
+findings = ["No prelink bindings exist for a RealityDevice kernelcache, so the kernel side stays on 24A446 while userspace is 24N124.", "visionOS daemons need visionOS's own sandbox collections: scripts/patch-sandbox-collections.py puts them in the payload's kernel.", "visionOS offers environments on a board it takes for a virtual device only with the feature flag RealityEnvironment/ShowEnvironmentsOnSimulator; niobe-feature-flags.patch writes it into Data before launchd starts (niobe-feature-flags=0 leaves it out).", "Kernel flags in axrpuck_defconfig may not point at files an archive builder stages: the first pass of a new output tree compiles before those builders run."]
 completion = ["Sources resolve, every selected component has an area, and status shows the intended patch order."]
 limits = ["The visionOS profile is not in upstream UniXNU yet.", "feeds.toml resolves the SoC repository from a sibling checkout, not a pinned commit."]
 next_action = ["Submit the visionOS profile upstream and pin UniXNU-niobe-common by commit."]
 evidence = [
   { kind = "source", reference = "board.toml", result = "Component, archive, prelink and identity selection." },
   { kind = "source", reference = "scripts/patch-sandbox-collections.py", result = "Replaces the sandbox profile collections with 24N124's." },
+  { kind = "source", reference = "configs/axrpuck_defconfig", result = "A kernel build from an empty output tree passed under visionos-27.2.1-24N124 on 2026-12-22, without warnings in the kernel passes' output." },
 ]
 
 [[area]]
