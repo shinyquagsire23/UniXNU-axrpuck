@@ -3,23 +3,24 @@ schema_version = 1
 [device]
 name = "axrpuck"
 soc = "niobe"
-os_profile = "ipados-27.0.1-24A446"
-summary = "XREAL Android XR Puck (Qualcomm SXR2330P). Firmware runs from fastboot boot with Android kept as the default; XNU not yet entered."
+os_profile = "visionos-27.2.1-24N124"
+summary = "XREAL Android XR Puck (Aura), Qualcomm SXR2330P. visionOS 27.2.1 (24N124) reaches the Home View over DisplayPort, tethered: RAM-booted with fastboot boot, root and Data served by a host over USB. Android stays the default boot."
 
 [[area]]
 id = "configuration"
 status = "implemented"
-components = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
-paths = ["board.toml", "feeds.toml", "configs/**", ".gitignore", ".github/**"]
-inputs = ["niobe SoC from UniXNU-niobe-common (local feed during bring-up); OS profile ipados-27.0.1-24A446 as the OS-27 arm64e stand-in for visionOS 24N124."]
-configuration = ["board.toml selects four components, kernel archives and the xnu-12377 patch series; axrpuck_defconfig enables the ARM DT platform and ArmCpu, no root device yet."]
+components = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "SoftwareAES"]
+paths = ["board.toml", "feeds.toml", "unixnu.lock", "local.toml.example", "configs/**", "patches/**", "prelink/**", ".gitignore", ".github/**", "scripts/axrpuck_aes.py", "scripts/software-aes-24A446.json", "package/AxrpuckAes.cpp", "package/prelink-regression-24A446.json"]
+inputs = ["niobe SoC from UniXNU-niobe-common (sibling checkout).", "OS profile visionos-27.2.1-24N124: visionOS 27.2.1 userspace; the kernel links Apple's kexts from the iPadOS 27.0.1 (24A446) kernel collection.", "The visionOS IPSW for RealityDevice14,1, supplied by the builder."]
+configuration = ["board.toml selects the components, kernel archives, prelink roots, the xnu-12377 patch series and the N301 identity in the ADT; axrpuck_defconfig sets the kernel options."]
 procedure = ["./unixnu defconfig axrpuck_defconfig -D ../UniXNU-axrpuck; ./unixnu status --json -D ../UniXNU-axrpuck"]
-findings = ["status resolves the arm64e arch profile, the local niobe SoC profile, the XNU patches and all four components."]
+findings = ["No prelink bindings exist for a RealityDevice kernelcache, so the kernel side stays on 24A446 while userspace is 24N124.", "visionOS daemons need visionOS's own sandbox collections: scripts/patch-sandbox-collections.py puts them in the payload's kernel."]
 completion = ["Sources resolve, every selected component has an area, and status shows the intended patch order."]
-limits = ["The SoC feed is local until UniXNU-niobe-common is published; no visionOS OS profile exists upstream."]
-next_action = ["Publish the SoC repository and pin a commit; decide the visionOS profile."]
+limits = ["The visionOS profile is not in upstream UniXNU yet.", "feeds.toml resolves the SoC repository from a sibling checkout, not a pinned commit."]
+next_action = ["Submit the visionOS profile upstream and pin UniXNU-niobe-common by commit."]
 evidence = [
-  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "defconfig and status resolve; ADT generated from the board DTS." },
+  { kind = "source", reference = "board.toml", result = "Component, archive, prelink and identity selection." },
+  { kind = "source", reference = "scripts/patch-sandbox-collections.py", result = "Replaces the sandbox profile collections with 24N124's." },
 ]
 
 [[area]]
@@ -27,169 +28,188 @@ id = "firmware"
 status = "implemented"
 components = ["DarwinBoot"]
 paths = ["proprietary-files.txt", "reports/**"]
-inputs = ["Mu-Silicium fork with NiobePkg and axrpuckPkg (ports/uefi-axrpuck); stock ABL loads it with fastboot boot; no stock Qualcomm DXEs."]
+inputs = ["Mu-Silicium fork with NiobePkg and axrpuckPkg; the stock ABL loads it with fastboot boot; no stock Qualcomm DXEs."]
 configuration = ["FD_BASE 0xA7100000, FD_SIZE 0x300000; boot shim at 0xa8000000; RAM-emulated variables; DEBUG log in the RAM mailbox at 0xc1500000."]
-procedure = ["Build with tools/puck_uefi/build.sh, pack with tools/puck_uefi/pack.py (shim + FD + Linux + optional FAT payload), boot with fastboot boot only."]
-findings = ["Upstream boot.img ramdisks are rejected by the GKI ABL, so the payload travels in the kernel blob and an FDT copy hands it to UniXNURamDiskDxe."]
+procedure = ["Pack boot shim, firmware volume, Linux fallback and FAT payload into one kernel image; boot it with fastboot boot only."]
+findings = ["The stock ABL rejects a boot.img ramdisk, so the payload travels in the kernel blob and an FDT copy hands it to UniXNURamDiskDxe.", "The UEFI memory map needs the HLOS RAM regions from ABL's FDT; without them DarwinBoot has no room for its window."]
 completion = ["The firmware enters the UniXNU menu from the payload and DarwinBoot hands off to XNU."]
-limits = ["UniXNU.efi, UniXNUDxe and DarwinBoot are not yet in the firmware volume."]
-next_action = ["Add UniXNU, UniXNUDxe and DarwinBoot to axrpuckPkg and boot a real payload."]
+limits = ["Tethered only: nothing is installed to flash."]
+next_action = ["Publish the firmware platform packages."]
 evidence = [
-  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "Milestone 1 and payload discovery (3a) work on the device." },
+  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "First firmware boots, payload discovery and the Android chainload." },
 ]
 
 [[area]]
 id = "cpu"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["dts/axrpuck.dts"]
-inputs = ["Six Cortex-A78C r0p2 (MPIDR 0x000-0x500), PSCI 1.0 over SMC through Gunyah, arch timer at 19.2 MHz."]
-configuration = ["All six CPUs enabled in the DTS; cluster0 tagged E and cluster1 P following the vendor frequency domains."]
-procedure = ["Boot with smp=0 first, then bring up secondaries through PSCI CPU_ON."]
-findings = ["The ID registers report PAuth APA=3 and GPA=1, which meets the arm64e requirement."]
+paths = ["dts/axrpuck.dts", "package/AxrpuckCpuFreq.cpp", "package/NiobeCpuFreq.h", "scripts/check-cpufreq-host.py"]
+inputs = ["Six Cortex-A78C r0p2 (MPIDR 0x000-0x500), PSCI over SMC through Gunyah, arch timer at 19.2 MHz."]
+configuration = ["smp=1 cpus=5: five cores run XNU, the sixth is kept for the RAM-log escape; cpu0-1 are tagged E, cpu2-5 P."]
+procedure = ["Boot with smp=1 cpus=5 and check that work is scheduled on all five cores."]
+findings = ["PAC (APA=3, GPA=1) works at EL1 under Gunyah, which meets the arm64e requirement.", "Secondary start needed an MPIDR mask, cache cleaning of what the cores read uncached, and recovery of a lost start-up IPI (UniXNU-niobe-common)."]
 completion = ["Every enabled CPU reaches its entry checkpoint and handles timer interrupts and IPIs."]
-limits = ["PAC instructions at EL1 under Gunyah are not yet verified on the device."]
-next_action = ["Run a PACIA/AUTIA probe at EL1 on each CPU."]
-evidence = []
+limits = ["The sixth core is not used by XNU."]
+next_action = ["Measure sustained clocks and scheduling under UI load."]
+evidence = [
+  { kind = "source", reference = "dts/axrpuck.dts", result = "CPU topology and PSCI enable method." },
+]
 
 [[area]]
 id = "memory"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["dts/**"]
-inputs = ["16 GiB DRAM; low 2 GiB window at 0x80000000 with firmware carve-outs; UEFI map generated from xbl_config."]
-configuration = ["memory@80000000 size 0x80000000; splash_region 0xb8000000 (incl. the UEFI mailbox) no-map."]
+paths = ["dts/**", "package/AxrpuckSmmu.cpp", "package/AxrpuckSmmu.h"]
+inputs = ["16 GiB DRAM; low window at 0x80000000 with firmware carve-outs; UEFI map generated from xbl_config and ABL's FDT."]
+configuration = ["owned_memory_size 0x100000000 (4 GiB), placed by DarwinBoot in the largest conventional run.", "Private apps SMMU domains for the display and USB masters."]
 procedure = ["Compare DarwinBoot's memory map with the UEFI map before the first kernel entry."]
-findings = ["Reading some no-map carve-outs from Linux resets the SoC, so XNU must not touch unlisted regions."]
+findings = ["Reading some no-map carve-outs resets the SoC, so XNU must not touch unlisted regions."]
 completion = ["All hand-off regions are accounted for and XNU allocates only from usable ranges."]
-limits = ["Only the low 2 GiB is given to XNU."]
-next_action = ["Check how DarwinBoot derives XNU's memory map from UEFI."]
-evidence = []
+limits = ["XNU owns 4 GiB of the 16 GiB."]
+next_action = ["Grow the XNU window."]
+evidence = [
+  { kind = "source", reference = "package/AxrpuckSmmu.cpp", result = "Board SMMU domains." },
+]
 
 [[area]]
 id = "storage"
-status = "planned"
-components = []
-paths = ["board.toml"]
+status = "implemented"
+components = ["AppleKeyStoreState"]
+paths = ["drivers/QcomXnuUsbDebug/**", "package/AxrpuckKeyStore.cpp", "scripts/add-native4k-pack.py", "scripts/make-ram-root.sh", "scripts/make-ram-trust.py"]
 inputs = ["UFS holds Android, which must stay the default boot; there is no EDL recovery."]
-configuration = ["No UFS in the DTS; root comes from a RAM block device."]
-procedure = ["Boot a RAM root first; a later driver may expose only the rawdump and testparti extents."]
-findings = ["Any flash write path is a brick risk without EDL, so storage stays read-only and partition-confined."]
-completion = ["XNU mounts a RAM root without touching UFS."]
-limits = ["No persistent storage."]
-next_action = ["Size the RAM root and payload against the kernel-blob limit."]
-evidence = []
+configuration = ["No UFS node in the DTS. qcom-usb-block=1 attaches a block device served by a host over USB: the unmodified visionOS System image read-only, and a writable Data container."]
+procedure = ["Start the block server on the host, then boot; root matches the partition UUID in [payload.adt]."]
+findings = ["Any flash write path is a brick risk without EDL, so UniXNU never touches UFS.", "APFS mounts the sealed 24N124 System volume unmodified."]
+completion = ["XNU mounts the visionOS root and Data without touching UFS."]
+limits = ["Needs a tethered host; loading the shared cache dominates boot time.", "No on-device storage."]
+next_action = ["Speed up the block bridge."]
+evidence = [
+  { kind = "source", reference = "patches/xnu-12377/niobe-usb-block-start.patch", result = "Starts the USB block bridge before root matching." },
+]
 
 [[area]]
 id = "display"
-status = "not-applicable"
-components = []
-paths = ["board.toml"]
-inputs = ["The puck has no panel; the glasses are a DisplayPort sink behind USB-C."]
-configuration = ["No display node; no framebuffer handed to XNU yet."]
-procedure = ["Revisit with the DP alt-mode work."]
-findings = ["Headless: logs go to the RAM mailbox and later USB."]
-completion = ["Not applicable until the glasses phase."]
-limits = ["No local display."]
-next_action = ["Plan the DP path after USB debug."]
-evidence = []
+status = "implemented"
+components = ["GopFramebuffer"]
+paths = ["package/AxrpuckDp.cpp", "package/AxrpuckDisplay*.cpp", "package/AxrpuckDispfw.cpp", "package/AxrpuckAltmode.c", "package/AxrpuckI2c.cpp", "package/AxrpuckDashboard.cpp", "package/AxrpuckPst.cpp", "package/AxrpuckMsg.cpp", "package/AxrpuckScodec.cpp", "package/AxrpuckCcdrm.cpp", "scripts/build-axrpuck-legacy-display.py", "scripts/legacy-display-24A446.json"]
+inputs = ["No panel. DisplayPort alt mode on USB-C port 0 (MDSS0, 2 lanes), HPD and pin assignment from the ADSP."]
+configuration = ["adsp=2 ucsi=1 dp=4: the DPU scans a 1920x1080 60 Hz RGB framebuffer out over DisplayPort; compositor swaps are copied into it by the CPU."]
+procedure = ["Boot with adsp=2 ucsi=1 dp=4 and a DisplayPort sink on port 0."]
+findings = ["Full-frame scanout needs RPMh bandwidth votes; without them the DPU underflows and CPU memory throughput collapses.", "The bootloader leaves UBWC and CDP state in DMA0 that must be cleared for a linear framebuffer.", "The compositor starts only with stand-ins for the headset's display services and the virtual RealityDevice product ID."]
+completion = ["The visionOS Home View is visible on a DisplayPort sink."]
+limits = ["Mono 1080p60 on a monitor; the glasses' side-by-side mode is not driven.", "Copies are not synchronized with scanout, so frames can tear."]
+next_action = ["Drive the glasses at 3840x1200 side by side."]
+evidence = [
+  { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
+]
 
 [[area]]
 id = "input"
-status = "not-applicable"
+status = "implemented"
 components = []
-paths = ["board.toml"]
-inputs = ["The puck has a touchpad and buttons handled by the stock Android stack."]
-configuration = ["No input nodes."]
-procedure = ["Revisit after the kernel boots."]
-findings = ["Not needed for headless bring-up."]
-completion = ["Not applicable for bring-up."]
-limits = ["No input."]
-next_action = ["Inventory the touchpad interface later."]
-evidence = []
+paths = ["package/AxrpuckTouch*", "package/AxrpuckButton*", "package/tests/**", "scripts/axrpuck_hid.py", "scripts/hid-device-24A446.json"]
+inputs = ["Azoteq IQS9150 trackpad on I2C (address 0x56) and three buttons read through the PMICs: home/power, volume up, volume down."]
+configuration = ["touch (default 3) publishes a pointer with scrolling; buttons (default 2) maps home to a Digital Crown press and the volume pair to Crown turns."]
+procedure = ["Move the pointer and open an app from the Home View; press home to return."]
+findings = ["visionOS takes the board for a virtual device and drops pointer events until its trackpad support flag is set.", "The Crown service needs an inner physical HID collection, or no event leaves the kernel."]
+completion = ["The pointer, scrolling, home and Crown turns work in visionOS."]
+limits = ["No head, eye or hand tracking.", "The top button has no equivalent."]
+next_action = ["Read the glasses' IMU for head tracking."]
+evidence = [
+  { kind = "source", reference = "package/AxrpuckTouchHid.cpp", result = "HID pointer service." },
+  { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
+]
 
 [[area]]
 id = "gpu"
-status = "not-applicable"
+status = "implemented"
 components = []
-paths = ["configs/**"]
-inputs = ["Adreno gen8; no UniXNU driver exists."]
-configuration = ["CONFIG_XNU_NATIVE_ADRENO is not set."]
-procedure = ["Revisit after display."]
-findings = ["No reusable implementation."]
-completion = ["Not applicable for bring-up."]
-limits = ["No GPU."]
-next_action = ["Survey gen8 GPU options later."]
-evidence = []
+paths = ["package/AxrpuckGpu*", "scripts/build-axrpuck-gpu.py", "scripts/build-axrpuck-gpu-userspace.py", "scripts/prepare-axrpuck-gpu-inputs.py", "scripts/add-addon-dir.py", "scripts/replace-addon-entries.py", "scripts/data/**"]
+inputs = ["Adreno 831 (gen8_4_0, chip ID 0x44050100) with the device's own gen80000 SQE, GMU, AQE and zap firmware."]
+configuration = ["Adreno830 kernel driver from UniXNU-niobe-common with this board's glue; AdrenoMetal and Turnip in userspace, loaded from the GPU add-on."]
+procedure = ["Build with scripts/build-axrpuck-gpu.py and scripts/build-axrpuck-gpu-userspace.py, then boot with the GPU add-on."]
+findings = ["Pages returned to the default cacheable attribute left stale command words in memory; write-combine is re-asserted before each submission.", "visionOS's sandbox refuses the driver's user client to apps unless the grant also covers mapping its memory."]
+completion = ["RealityKit renders the Home View and apps through Metal."]
+limits = ["Occasional command-processor hangs are recovered, not eliminated.", "AdrenoMetal is deprecated upstream; NativeMetal does not support this GPU."]
+next_action = ["Port NativeMetal to the Adreno 831."]
+evidence = [
+  { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "Board glue of the Adreno830 driver." },
+]
 
 [[area]]
 id = "network"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["board.toml"]
-inputs = ["Wi-Fi and Bluetooth on the puck; USB networking to the host is the first network."]
-configuration = ["None selected."]
-procedure = ["Start with USB device networking or a debug channel on port 1."]
-findings = ["Port 1 DWC_usb31 is powered and stopped at hand-off."]
-completion = ["A host can reach XNU over USB."]
-limits = ["No network."]
-next_action = ["Evaluate QcomDwc3 for port 1."]
-evidence = []
+paths = ["package/AxrpuckUsb*", "scripts/axrpuck_xhci.py", "scripts/usb-xhci-24A446.json"]
+inputs = ["USB host on port 0 (DWC3 at 0xa600000); Wi-Fi and Bluetooth on the puck."]
+configuration = ["usbh=1 runs Apple's xHCI driver on port 0 with its own SMMU domain; USB Ethernet uses Apple's CDC NCM and ECM drivers."]
+procedure = ["Boot with usbh=1 and a USB Ethernet adapter on port 0; check en0 for a DHCP address."]
+findings = ["Only event ring 0 has an interrupt line, so rings 1 and 2 are polled."]
+completion = ["visionOS is online over USB Ethernet."]
+limits = ["High speed only, no SuperSpeed.", "No Wi-Fi or Bluetooth."]
+next_action = ["Bring up SuperSpeed on the combo PHY."]
+evidence = [
+  { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "USB host bring-up on port 0." },
+]
 
 [[area]]
 id = "audio"
-status = "not-applicable"
+status = "planned"
 components = []
-paths = ["board.toml"]
-inputs = ["Audio goes through the glasses."]
-configuration = ["None."]
-procedure = ["Revisit with the glasses."]
-findings = ["Not needed for bring-up."]
-completion = ["Not applicable for bring-up."]
-limits = ["No audio."]
-next_action = ["None."]
-evidence = []
+paths = ["package/AxrpuckAudio*", "hal/**", "scripts/build-axrpuck-audio.py"]
+inputs = ["No speaker on the puck; audio goes to the DisplayPort sink or the glasses."]
+configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that measures the mix and discards it."]
+procedure = ["Boot with aud=1 and the audio add-on; trigger an interface sound and read the driver's peak meter."]
+findings = ["A union mount lists a replaced bundle twice, so VirtualAudio is mounted over its bundle, not its folder."]
+completion = ["Interface sounds are audible on the DisplayPort sink."]
+limits = ["No audible output."]
+next_action = ["Route audio to DisplayPort through the ADSP."]
+evidence = [
+  { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
+]
 
 [[area]]
 id = "power"
 status = "planned"
 components = []
-paths = ["board.toml"]
-inputs = ["Battery and charging under PMIC firmware; Gunyah owns reset and the watchdog."]
-configuration = ["No power drivers; reset through PSCI."]
-procedure = ["Keep PMIC, SPMI and QFPROM untouched until reads are qualified."]
-findings = ["No watchdog fired during a 120 s spin after ExitBootServices."]
-completion = ["Reset and shutdown work through PSCI."]
-limits = ["No battery or thermal management."]
-next_action = ["Measure thermal behaviour during long runs."]
-evidence = []
+paths = ["package/AxrpuckThermal.cpp", "package/AxrpuckAdsp*", "package/AxrpuckQrtr.c", "package/Qcom*", "scripts/add-adsp-firmware.py"]
+inputs = ["Battery and charging under PMIC and ADSP firmware; Gunyah owns reset and the watchdog."]
+configuration = ["thermal=2 reads the temperature sensors and drives the fan; cf=1 enables CPU frequency control; reset goes through PSCI."]
+procedure = ["Boot with thermal=2 and watch the temperature and fan log."]
+findings = ["The fan and temperature sensors work.", "Long runs drain the battery even on wall power."]
+completion = ["Charging, thermal control, reset and shutdown work under visionOS."]
+limits = ["No battery reporting, charge control or sleep."]
+next_action = ["Find why the battery drains on wall power."]
+evidence = [
+  { kind = "source", reference = "package/AxrpuckThermal.cpp", result = "Temperature sensors and fan control." },
+]
 
 [[area]]
 id = "packaging"
 status = "planned"
 components = []
-paths = ["scripts/**", "package/**"]
-inputs = ["Boot image packed by tools/puck_uefi/pack.py: shim, FD, Linux fallback and the FAT payload."]
-configuration = ["The upstream bootimg path is not used: ABL rejects boot.img ramdisks and vendor_boot must stay stock."]
-procedure = ["Integrate the puck packer with ./unixnu payload output."]
-findings = ["The kernel blob is capped at 240 MiB below ABL's FDT placement until measured."]
-completion = ["A packaged image boots through fastboot boot with the payload."]
-limits = ["Packaging lives outside this repository for now."]
-next_action = ["Move the packer behind board.toml packaging."]
+paths = ["scripts/package.sh", "scripts/patch-sandbox-collections.py", "package/.gitkeep"]
+inputs = ["Boot image: shim, firmware volume, Linux fallback and the compressed FAT payload."]
+configuration = ["The upstream bootimg path is not used: the ABL rejects boot.img ramdisks and vendor_boot must stay stock."]
+procedure = ["./unixnu build kernel payload -D ../UniXNU-axrpuck, then pack the payload into the kernel image."]
+findings = ["fastboot accepts images up to 768 MiB, which is enough for kernel, add-on and trust cache."]
+completion = ["scripts/package.sh produces an image that boots with fastboot boot."]
+limits = ["The boot image packer and the USB block server live outside this repository, so it cannot be built from here alone.", "The CI packaging workflow is still the template."]
+next_action = ["Move the packer into this repository."]
 evidence = []
 
 [[area]]
 id = "diagnostics"
 status = "implemented"
 components = []
-paths = ["reports/**"]
-inputs = ["No UART. The RAM mailbox at 0xc1500000 survives the chainload to Android."]
-configuration = ["UEFI DEBUG output and stage markers go to the mailbox; Android reads it with physdump.ko."]
-procedure = ["fastboot boot the image, then read the mailbox with tools/puck_uefi/read_mailbox.py."]
-findings = ["XNU has no way back to Android, so its logs need USB or a reset that preserves DRAM."]
-completion = ["Firmware and loader progress is readable after every run."]
-limits = ["Whether DRAM survives a forced reset is not measured."]
-next_action = ["Measure DRAM retention across a power-button reset."]
+paths = ["drivers/QcomXnuUsbDebug/**", "scripts/build-axrpuck-usb-debug.py", "reports/**"]
+inputs = ["No UART. USB port 1 and a RAM mailbox at 0xc1500000."]
+configuration = ["qcom-usb-debug=1 streams the kernel log over a USB serial port; qcom-usb-ctl=1 accepts control commands from the host, including screenshots and reset."]
+procedure = ["Attach a host to port 1 and read the serial device from boot."]
+findings = ["DRAM does not survive a reset, so a log must leave the device before one.", "niobe-panic-reset=1 drains the log and resets after a panic."]
+completion = ["Kernel and unified logs are readable from the host for the whole boot."]
+limits = ["The mailbox is readable only when firmware chainloads Android without a reset."]
+next_action = ["Keep the USB link alive across host reconnects."]
 evidence = [
-  { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "Mailbox log read after each firmware run." },
+  { kind = "source", reference = "patches/xnu-12377/niobe-panic-psci-reset.patch", result = "Log drain and PSCI reset after a panic." },
 ]

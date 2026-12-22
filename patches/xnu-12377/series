@@ -1,6 +1,6 @@
 # Board patch paths, one per line in application order.
 #
-# Replaces the OS profile's series (os:patches/xnu/series of ipados-27.0.1-24A446), whose
+# Replaces the OS profile's series (os:patches/xnu/series of visionos-27.2.1-24N124), whose
 # zzz-boot-progress.patch has a hunk that only applies after the sm8550 SoC patches
 # (it instruments sheng_pmgr_run). Same four patches, same order; that hunk dropped.
 zzz-boot-progress-niobe.patch
