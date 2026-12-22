@@ -6,17 +6,16 @@ soc = "niobe"
 soc_source = "niobe"
 description = "XREAL Android XR Puck (Aura), Qualcomm SXR2330P"
 kit = "axrpuck"
-# First bring-up profile: the OS-27 arm64e family that visionOS 24N124 belongs to. A visionOS profile is a
-# separate task (no upstream profile exists).
-os_profile = "ipados-27.0.1-24A446"
+# visionOS 27.2.1 userspace. The profile (UniXNU profiles/os) links the kernel against the iPadOS 24A446 kernel collection.
+os_profile = "visionos-27.2.1-24N124"
 
 [components]
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer", "AppleKeyStoreState", "SoftwareAES"]
 
 [kernel]
 defconfig = "axrpuck_defconfig"
-config_fragments = ["arch:configs/common.config", "soc:configs/niobe.config", "os:configs/ipados.config"]
-# iPadOS 27 builds xnu-12377: SoC and device series live under patches/xnu-12377 (as on sheng).
+config_fragments = ["arch:configs/common.config", "soc:configs/niobe.config", "os:configs/visionos.config"]
+# The OS-27 profiles build xnu-12377: SoC and device series live under patches/xnu-12377 (as on sheng).
 # os:patches/xnu/series is replaced by the device series (see its header).
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "device:patches/xnu-12377/series"]
 # Archive builders, run in order before the kernel link: sheng's iPadOS 27 list without UFS/source storage, RAM block, GPU, display and key store.
@@ -35,7 +34,7 @@ embedded_components = { SoftwareAES = "build-axrpuck-gpu.py" }
 # The profile's bounds without sheng's HID adapter branch (see the file's description). The device package
 # appears in the build tree as kits/axrpuck.
 regression_policy = "kits/axrpuck/prelink-regression-24A446.json"
-# The iPadOS 27 profile's roots plus the USB host stack (usbh=1, package/AxrpuckUsbHost.cpp) and USB Ethernet (CDC NCM and ECM). A
+# The OS profile's roots plus the USB host stack (usbh=1, package/AxrpuckUsbHost.cpp) and USB Ethernet (CDC NCM and ECM). A
 # bundle that is only a dependency loses its personalities, so the CDC and networking families are roots too. As on sheng,
 # AppleOnboardSerial and AppleSMC stay out: the stack reaches them only through a metaclass in an OSDynamicCast, which then finds nothing.
 roots = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver", "com.apple.iokit.IOUSBHostFamily", "com.apple.driver.usb.AppleUSBXHCI", "com.apple.driver.usb.AppleUSBHub", "com.apple.driver.usb.AppleUSBHostCompositeDevice", "com.apple.driver.AppleUSBHostMergeProperties", "com.apple.iokit.IONetworkingFamily", "com.apple.driver.usb.networking", "com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ncm", "com.apple.driver.usb.cdc.ecm", "!com.apple.driver.AppleOnboardSerial", "!com.apple.driver.AppleSMC"]
@@ -96,7 +95,7 @@ kernel_patch_tools = [["scripts/patch-sandbox-collections.py", "--vision-kernelc
 kernel_args = ["rd=disk0s1", "dyld_flags=0x8", "debug=0x12014e", "serial=3", "cpus=5", "smp=1", "armcpu-self-ipi=1", "use_contiguous_hint=0", "kt_fixed_zones=120", "-no_slto_panic", "unixnu-ramlog=0xc1500000", "qcom-usb-debug=1", "qcom-usb-ctl=1", "niobe-panic-reset=1", "qcom-usb-block=1", "qcom-usb-block-wait=120", "niobe-bridge-root=1", "niobe-bridge-data=667213EC-7D8B-48B4-B15A-614B13BDE393", "niobe-bridge-overlays=1", "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-phase=4", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1", "offline-legacy-cpu-present=1", "offline-legacy-unit-scale=2", "vsync=60", "panic_on_crash_disabled=1"]
 
 [payload.adt]
-# Identity of the OS profile's device (same values as the iPadOS 27 reference board).
+# Same values as the iPadOS 27 reference board.
 chip_id = "8142"
 unique_chip_id = "required"
 # XNU's memory window. The 256 MiB default cannot hold the kernel and a 232 MiB RAM root. 2 GiB fits only above 4 GiB
@@ -104,19 +103,19 @@ unique_chip_id = "required"
 owned_memory_size = "0x100000000"
 # Bridge root: the OS partition of tools/puck_usbdisk's composite disk (GPT partition GUID uuid5(NS, "partition\0OS\0size")
 # of the visionOS 24N124 System image). IOGUIDPartitionScheme publishes it as the "UUID" of disk0s1; APFS mounts the
-# container through it. Overrides the iPadOS profile's OS volume UUID.
+# container through it. Overrides the OS profile's volume UUID.
 root_match_volume_uuid = "76B7DF37-9F0B-55F1-B546-8F04F1952AC3"
 
 [package]
 unixnu = "../UniXNU"
 
 [package.defconfig]
-"ipados-27.0.1-24A446" = "axrpuck_defconfig"
+"visionos-27.2.1-24N124" = "axrpuck_defconfig"
 
 # visionOS identity: Apple Vision Pro N301 (RealityDevice14,1), values from the 24N124 IPSW's DeviceTree.n301ap.im4p.
 # MobileGestalt (device_map.c) takes the product type from /product product-id (20 bytes) and its device map; without it,
 # MGGetProductType() is -1 and wakeboardd, the compositor, crashes ("Unsupported hmd type (-1)"). CoreUI reads the artwork
-# traits (kMGArtworkDisplayGamut) for RealitySimulation's boot logo. The iPadOS profile's root identity is replaced.
+# traits (kMGArtworkDisplayGamut) for RealitySimulation's boot logo. The OS profile carries the same root identity.
 [adt.root.string]
 model = "RealityDevice14,1"
 target-type = "N301"
