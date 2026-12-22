@@ -32,6 +32,7 @@ void axrpuck_altmode_start(void);
  * mux << 16, or -1 before any report; events counts the reports. Written by the DSP thread. */
 extern volatile int32_t axrpuck_dp_state;
 extern volatile uint32_t axrpuck_dp_events;
+extern volatile uint32_t axrpuck_dp_drops;   /* reports without HPD: the sink left, even if it is back by now */
 /* One RPMh active vote by cmd-db name (AxrpuckAdsp.cpp): arc 0 = VRM {value mV, mode, enable}, arc 1 = ARC level >= value (vlvl). */
 int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);
 int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable);
@@ -40,6 +41,7 @@ void axrpuck_dp_start(void);
 /* Whether the video stream runs; the audio packets and clock recovery of the controller, switched on for a PCM stream (0, or -1 with
  * no stream); one line of those registers. Thread context. */
 int axrpuck_dp_stream_up(void);
+int axrpuck_dp_has_audio(void);  /* valid once the stream is up */
 int axrpuck_dp_audio_on(unsigned channels);
 void axrpuck_dp_audio_report(const char *when);
 /* AxrpuckDpAudio.cpp: sound over that output through the DSP (boot-arg dpaud); its own thread. */

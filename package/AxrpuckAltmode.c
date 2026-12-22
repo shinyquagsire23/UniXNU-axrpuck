@@ -234,6 +234,7 @@ static void state(void *context, int up)
 
 volatile int32_t axrpuck_dp_state = -1;
 volatile uint32_t axrpuck_dp_events;
+volatile uint32_t axrpuck_dp_drops;
 
 static void receive(void *context, const uint8_t *data, uint32_t length)
 {
@@ -272,7 +273,9 @@ static void receive(void *context, const uint8_t *data, uint32_t length)
             /* The DP-out port: AxrpuckDp.cpp follows it (HPD, pin assignment, orientation). */
             if (data[12] == 0 && (opcode >> 16) == DP_SVID && !((data[20] >> 5) & 1u)) {
                 axrpuck_dp_state = (int32_t)((uint32_t)data[20] | (uint32_t)data[13] << 8 | (uint32_t)data[14] << 16);
+                if (!(data[20] & 0x40u)) axrpuck_dp_drops++;
                 axrpuck_dp_events++;
+                printf("axrpuck altmode: port 0 dp %#x, event %u, drops %u\n", data[20], axrpuck_dp_events, axrpuck_dp_drops);
             }
         }
         break;

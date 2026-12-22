@@ -296,6 +296,7 @@ void audioThread(void *, wait_result_t) {
     if (!frameworkReady() || gA->mode == 3) return;
     // The graph's clock comes from the DisplayPort stream, so nothing of it is set up before there is one.
     if (!waitFor(300, axrpuck_dp_stream_up)) {printf("axrpuck dpaud: no DisplayPort stream\n"); return;}
+    if (!axrpuck_dp_has_audio()) {printf("axrpuck dpaud: the glasses are the sink, they take sound over USB\n"); return;}
     axrpuck_dp_audio_report("before");
     if (gA->prm) {
         uint8_t b[GPR_MAX_PACKET];

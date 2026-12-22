@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Host checks of AxrpuckDpMode.h (scripts/check-dpmode-host.py). */
+#include <assert.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include "../AxrpuckDpMode.h"
+
+/* The base EDID blocks of the capture card and of the glasses in full mode, read under Android on this puck. */
+static const uint8_t kCard[128] = {
+    0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x0c, 0x30, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00,
+    0x08, 0x1c, 0x01, 0x03, 0x80, 0x2f, 0x1a, 0x78, 0x22, 0x23, 0xad, 0xa4, 0x54, 0x4d, 0x99, 0x26,
+    0x0f, 0x47, 0x4a, 0x21, 0x08, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x74, 0x00, 0x30, 0xf2, 0x70, 0x5a, 0x80, 0xb0, 0x58,
+    0x8a, 0x00, 0x50, 0x1d, 0x74, 0x00, 0x00, 0x1e, 0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40,
+    0x58, 0x2c, 0x45, 0x00, 0x50, 0x1d, 0x74, 0x00, 0x00, 0x1e, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x3b,
+    0x3d, 0x1e, 0x70, 0x1e, 0x01, 0x00, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0xfc,
+    0x00, 0x43, 0x61, 0x70, 0x74, 0x75, 0x72, 0x65, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x01, 0x50};
+static const uint8_t kGlasses[128] = {
+    0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x36, 0x47, 0x10, 0x41, 0x00, 0x00, 0x00, 0x00,
+    0x29, 0x23, 0x01, 0x04, 0xa5, 0x20, 0x0a, 0x78, 0x16, 0xe2, 0xf5, 0xa7, 0x54, 0x49, 0x99, 0x23,
+    0x10, 0x50, 0x54, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x50, 0x91, 0x00, 0x40, 0xf1, 0xb0, 0x2a, 0x40, 0x60, 0x40,
+    0x36, 0x00, 0x00, 0xb0, 0xf4, 0x00, 0x00, 0x1e, 0x18, 0x79, 0x00, 0x40, 0xf1, 0xb0, 0x2a, 0x40,
+    0x60, 0x40, 0x36, 0x00, 0x00, 0xb0, 0xf4, 0x00, 0x00, 0x1e, 0xa4, 0xb5, 0x00, 0x40, 0xf1, 0xb0,
+    0x2a, 0x40, 0x60, 0x40, 0x36, 0x00, 0x00, 0xb0, 0xf4, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0xfc,
+    0x00, 0x58, 0x52, 0x45, 0x41, 0x4c, 0x20, 0x31, 0x20, 0x55, 0x6c, 0x74, 0x72, 0x61, 0x01, 0x8f};
+
+static void picks(void) {
+    uint8_t e[128];
+    assert(axrpuck_dp_pick(kCard, 128) == &kAxrpuckDpMonitor);
+    assert(axrpuck_dp_pick(kGlasses, 128) == &kAxrpuckDpGlasses);
+    assert(axrpuck_dp_pick(NULL, 0) == &kAxrpuckDpMonitor && axrpuck_dp_pick(kGlasses, 127) == &kAxrpuckDpMonitor);
+    /* A damaged EDID is a monitor, wherever the damage is. */
+    for (unsigned i = 0; i < 128; ++i) {
+        memcpy(e, kGlasses, 128);
+        e[i] ^= 0x10;
+        assert(axrpuck_dp_pick(e, 128) == &kAxrpuckDpMonitor);
+    }
+    /* Same size, another refresh rate only (the 60 Hz timing's clock replaced by the 72 Hz one): not the mode we drive. */
+    memcpy(e, kGlasses, 128);
+    for (unsigned at = 54; at < 126; at += 18) if (e[at] == 0x18 && e[at + 1] == 0x79) {e[at] = 0x50; e[at + 1] = 0x91;}
+    e[127] = 0;
+    for (unsigned i = 0; i < 127; ++i) e[127] = (uint8_t)(e[127] - e[i]);
+    assert(axrpuck_dp_pick(e, 128) == &kAxrpuckDpMonitor);
+}
+
+static void monitorAsBefore(void) {  /* the constants AxrpuckDp.cpp used through v223 */
+    const struct AxrpuckDpTiming t = axrpuck_dp_timing(&kAxrpuckDpMonitor, 1, kAxrpuckDpMonitor.foldPorches);
+    assert(t.hsyncCtl == 0x0898002c && t.vsyncPeriod == 0x0025c3f8 && t.vsyncWidth == 0x00002af8 && t.hctl == 0x083f00c0);
+    assert(t.vStart == 0x00016118 && t.vEnd == 0x0025a13f && t.activeVEnd == 0x0025a257);
+    struct AxrpuckDpStream s;
+    assert(axrpuck_dp_stream(&kAxrpuckDpMonitor, 0x0a, &s));
+    assert(s.total == 0x04650898 && s.start == 0x002900c0 && s.sync == 0x0005002c && s.active == 0x04380780);
+    assert(s.mvid == 0x4666 && s.boundary == 0xf0021 && s.tu == 0x27 && s.boundary2 == 0);
+    assert(axrpuck_dp_stream(&kAxrpuckDpMonitor, 0x14, &s));
+    assert(s.mvid == 0x2333 && s.boundary == 0x26000e && s.tu == 0x1f && s.boundary2 == 0x41001b);
+}
+
+static void glassesAsAndroid(void) {  /* INTF_0 live with the glasses attached (90 Hz: same sizes, wide bus) */
+    const struct AxrpuckDpTiming t = axrpuck_dp_timing(&kAxrpuckDpGlasses, 2, 1);
+    assert(t.hsyncCtl == 0x08200020 && t.vsyncPeriod == 0x00276b40 && t.vsyncWidth == 0x000030c0 && t.hctl == 0x081f00a0);
+    assert(t.vStart == 0x000155e0 && t.vEnd == 0x00276b3f && t.activeVEnd == 0x00276bdf);
+    struct AxrpuckDpStream s;
+    assert(!axrpuck_dp_stream(&kAxrpuckDpGlasses, 0x0a, &s) && axrpuck_dp_stream(&kAxrpuckDpGlasses, 0x14, &s));
+    assert(s.total == (1242u << 16 | 4160) && s.active == (1200u << 16 | 3840) && s.mvid == 18811);
+    /* 310 MHz * 3 bytes over 2 lanes * 540 MHz is 31/36: a transfer unit of 36 symbols with exactly 31 valid. */
+    assert(s.tu + 1 == 36 && (s.boundary & 0xffff) == 31 && s.boundary2 == 0);
+}
+
+static void clocks(void) {
+    const struct AxrpuckDpMode *modes[] = {&kAxrpuckDpMonitor, &kAxrpuckDpGlasses};
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct AxrpuckDpMode *m = modes[i];
+        assert((uint64_t)1350000 * m->pixelM == (uint64_t)m->khz * m->pixelN && 2 * m->pixelM < m->pixelN);
+        const double hz = m->khz * 1000.0 / ((m->width + m->hfp + m->hsw + m->hbp) * (m->height + m->vfp + m->vsw + m->vbp));
+        assert(fabs(hz - 60) < 0.01);
+    }
+}
+
+static uint32_t tableCrc(const uint8_t *bytes, size_t count) {
+    uint32_t table[256], crc = 0;
+    for (uint32_t i = 0; i < 256; ++i) {
+        table[i] = i;
+        for (unsigned b = 0; b < 8; ++b) table[i] = table[i] & 1 ? table[i] >> 1 ^ 0x82f63b78u : table[i] >> 1;
+    }
+    while (count--) crc = crc >> 8 ^ table[(crc ^ *bytes++) & 0xff];
+    return crc;
+}
+static float f32(uint32_t bits) {float v; memcpy(&v, &bits, 4); return v;}
+static void pose(void) {
+    assert(sizeof(struct AxrpuckPose) == 160 && offsetof(struct AxrpuckPose, timeNs) == 0x20 && offsetof(struct AxrpuckPose, base) == 0x28);
+    assert(offsetof(struct AxrpuckPose, baseAt) == 0x48 && offsetof(struct AxrpuckPose, rightFov) == 0x78);
+    assert(offsetof(struct AxrpuckPose, leftFov) == 0x88 && offsetof(struct AxrpuckPose, crc) == 0x9c);
+    struct AxrpuckPose p;
+    axrpuck_pose_forward(&p, 123456789012ull, 123465000000ull);
+    axrpuck_pose_seal(&p);
+    double w;
+    memcpy(&w, &p.base[3], 8);
+    assert(w == 1 && f32(p.render[3]) == 1 && p.illuminationUs == 123465000u && p.crc == tableCrc((const uint8_t *)&p, 156));
+    assert(fabsf(f32(p.leftFov[1]) - atanf(0.422f)) < 1e-6f && fabsf(f32(p.leftFov[0]) + atanf(0.422f)) < 1e-6f);
+    assert(fabsf(f32(p.rightFov[2]) - atanf(0.258f)) < 1e-6f && fabsf(f32(p.rightFov[3]) + atanf(0.258f)) < 1e-6f);
+    uint8_t back[160] = {0};
+    for (unsigned x = 0; x < AXRPUCK_POSE_PIXELS; ++x) {
+        const uint32_t pixel = axrpuck_pose_pixel(&p, x);
+        assert(pixel == 0xffffffffu || pixel == 0xff000000u);
+        if (pixel & 1) back[x / 8] |= (uint8_t)(1u << x % 8);
+    }
+    assert(!memcmp(back, &p, 160));
+}
+
+int main(void) {
+    picks();
+    monitorAsBefore();
+    glassesAsAndroid();
+    clocks();
+    pose();
+    puts("PASS: mode choice, monitor and glasses timing, clocks, pose header");
+    return 0;
+}
