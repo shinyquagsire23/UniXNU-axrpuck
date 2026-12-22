@@ -311,6 +311,7 @@ int lineAudit(uint64_t pa,size_t bytes,uint32_t *dirty,uint32_t *stale)
 extern "C" void axrpuck_gpu_start(void)
 {
     axrpuck_thermal_start();   // the temperatures and the fan (boot-arg thermal), with or without the GPU
+    axrpuck_touch_start();     // the trackpad (boot-arg touch)
     uint32_t enabled=0;
     if(!PE_parse_boot_argn("niobe-gpu",&enabled,sizeof enabled) || enabled!=1)return;
     if(__atomic_exchange_n(&started,true,__ATOMIC_ACQ_REL))return;

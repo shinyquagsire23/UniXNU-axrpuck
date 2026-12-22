@@ -244,7 +244,8 @@ def main():
                    check=True)
     objects.append(OUT / 'NativeKeyStoreEvents.late.o')
     # cf=<n>: the CPU frequency domains (package/AxrpuckCpuFreq.cpp).
-    for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq'):
+    # touch=<n>: the trackpad (package/AxrpuckTouch.cpp).
+    for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq', 'AxrpuckTouch'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
     for stem in ADSP_C_SOURCES:

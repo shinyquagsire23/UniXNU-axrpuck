@@ -49,6 +49,11 @@ void axrpuck_usb_link_service(void);
 int axrpuck_i2c_init(void);
 int axrpuck_i2c_read(uint8_t device, uint8_t reg, uint8_t *out, unsigned count);
 int axrpuck_i2c_write(uint8_t device, uint8_t reg, uint8_t value);
+/* The trackpad's bus (GENI SE5): 16-bit register addresses. As above; at most 58 data bytes a write. */
+int axrpuck_touch_i2c_read(uint8_t device, uint16_t reg, uint8_t *out, unsigned count);
+int axrpuck_touch_i2c_write(uint8_t device, uint16_t reg, const uint8_t *data, unsigned count);
+/* AxrpuckTouch.cpp: the trackpad (boot-arg touch); its own thread. */
+void axrpuck_touch_start(void);
 /* AxrpuckThermal.cpp: TSENS readout and the fan (boot-arg thermal); its own thread. */
 void axrpuck_thermal_start(void);
 

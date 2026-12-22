@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// The puck's trackpad (boot-arg touch): Azoteq IQS9150 at I2C 0x56 on qupv3_se9_i2c (AxrpuckI2c.cpp, engine SE5), reset GPIO 49,
+// ready line GPIO 50 (active low), I/O supply GPIO 51 (niobe Android DT, iqs9150@56).
+//
+//   touch=0  off
+//   touch=1  power up and read the product number only
+//   touch=2  (default) then load the start-up settings and read touch frames
+//
+// Protocol (behaviour of the vendor driver iqs9150.ko; register names from the IQS9150 data sheet): 16-bit register addresses, low
+// byte first. The controller opens a communication window by pulling the ready line low; a write to 0xEEEE closes it. All settings are
+// in the controller's RAM and last until its next reset; it raises "show reset" (info flags bit 7) when it needs them again.
+#include <IOKit/IOLib.h>
+#include <IOKit/IODeviceMemory.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+#include "AxrpuckAdsp.h"
+
+namespace {
+
+constexpr uint8_t kDevice = 0x56;
+constexpr uint16_t kProduct = 0x1000, kFrame = 0x101c, kConfig = 0x11be, kEndWindow = 0xeeee;
+constexpr uint16_t kProductNumber = 0x076a;
+constexpr unsigned kFrameBytes = 64, kFingers = 7;
+constexpr uint8_t kShowReset = 0x80;                 // info flags (0x1020), low byte
+constexpr uint32_t kMaxX = 1440, kMaxY = 2880;
+
+struct Setting {uint16_t reg; uint8_t count; uint8_t data[52];};
+// The vendor driver's IQS9150_Init, in its order: 36 writes, 1172 bytes.
+const Setting kSettings[] = {
+    {0x115c, 26, {0x7b, 0x0e, 0x7d, 0x0e, 0x1e, 0x13, 0x7b, 0x0e, 0x83, 0x0e, 0x75, 0x0e, 0x83, 0x0e, 0x61, 0x0e, 0x7d,
+        0x0e, 0x64, 0x0e, 0x87, 0x0e, 0x62, 0x0e, 0x8a, 0x0e}},
+    {0x1176, 2, {0xff, 0xff}},
+    {0x1178, 2, {0x01, 0x00}},
+    {0x117a, 28, {0x21, 0x4d, 0x02, 0x61, 0x02, 0x61, 0x02, 0x63, 0x02, 0x61, 0x02, 0x61, 0x02, 0x61, 0x02, 0x5d, 0x02,
+        0x5f, 0x02, 0x5f, 0x02, 0x5f, 0x02, 0x61, 0xc1, 0x68, 0x02, 0x5f}},
+    {0x1196, 12, {0xc8, 0x00, 0x2c, 0x01, 0x32, 0x00, 0x32, 0x00, 0xe8, 0x03, 0x32, 0x14}},
+    {0x11a2, 26, {0x0a, 0x00, 0x60, 0x00, 0x30, 0x00, 0x14, 0x00, 0x28, 0x00, 0x08, 0x00, 0x3c, 0x00, 0x08, 0x00, 0x78,
+        0x00, 0xdc, 0x05, 0x03, 0x04, 0x64, 0x00, 0x10, 0x00}},
+    {0x11bc, 6, {0xe0, 0x00, 0x4e, 0x37, 0x30, 0x00}},
+    {0x11c2, 10, {0xff, 0x17, 0x00, 0xf1, 0x00, 0x00, 0x00, 0x00, 0xff, 0x0f}},
+    {0x11cc, 8, {0x14, 0x10, 0x08, 0x08, 0x01, 0x01, 0x32, 0x32}},
+    {0x11d4, 4, {0x8c, 0x08, 0xa0, 0x10}},
+    {0x11d8, 10, {0x28, 0x02, 0x02, 0x28, 0x02, 0x02, 0xc5, 0x43, 0x40, 0x4b}},
+    {0x11e2, 20, {0x6c, 0x19, 0x0c, 0x07, 0xa0, 0x05, 0x40, 0x0b, 0x06, 0x00, 0x7c, 0x00, 0x07, 0x80, 0x14, 0x08, 0x14,
+        0x14, 0x04, 0x14}},
+    {0x11f6, 32, {0x1f, 0xff, 0xff, 0x00, 0xfa, 0x00, 0x2c, 0x01, 0xa0, 0x00, 0xe8, 0x03, 0xf4, 0x01, 0xe0, 0x01, 0xe0,
+        0x01, 0xd0, 0x07, 0xa0, 0x00, 0x50, 0x00, 0x50, 0x00, 0x20, 0x00, 0x64, 0x00, 0x20, 0x00}},
+    {0x1218, 46, {0x15, 0x09, 0x16, 0x06, 0x13, 0x07, 0x14, 0x08, 0x0a, 0x17, 0x0b, 0x0c, 0x01, 0x0d, 0x00, 0x12, 0x05,
+        0x11, 0x04, 0x10, 0x03, 0x0f, 0x02, 0x0e, 0x18, 0x20, 0x21, 0x23, 0x22, 0x2b, 0x2a, 0x24, 0x25, 0x26, 0x27, 0x28,
+        0x29, 0x20, 0x1b, 0x1c, 0x1a, 0x1e, 0x1d, 0x1f, 0x00, 0x00}},
+    {0x1246, 44, {0x01, 0x00, 0x00, 0x01, 0x13, 0x07, 0x14, 0x08, 0x0a, 0x17, 0x0b, 0x0c, 0x01, 0x0d, 0x00, 0x12, 0x05,
+        0x11, 0x04, 0x10, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    {0x1272, 44, {0x01, 0x00, 0x00, 0x01, 0x13, 0x07, 0x14, 0x08, 0x0a, 0x17, 0x0b, 0x0c, 0x01, 0x0d, 0x00, 0x12, 0x05,
+        0x11, 0x04, 0x10, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    {0x129e, 44, {}},
+    {0x12ca, 44, {}},
+    {0x12f6, 50, {}},
+    {0x1328, 50, {}},
+    {0x135a, 50, {}},
+    {0x138c, 50, {}},
+    {0x13be, 50, {}},
+    {0x13f0, 50, {}},
+    {0x1422, 50, {}},
+    {0x1454, 50, {}},
+    {0x1486, 50, {}},
+    {0x14b8, 50, {}},
+    {0x14ea, 6, {}},
+    {0x14f0, 34, {}},
+    {0x1512, 48, {}},
+    {0x1542, 48, {}},
+    {0x1572, 52, {}},
+    {0x15a6, 30, {}},
+    {0x15c4, 40, {}},
+    {0x2000, 6, {0x01, 0x02, 0x03, 0x03, 0x1e, 0x00}},
+};
+
+// TLMM 0xf000000 + REG_BASE 0x100000, 0x1000 a pin (pinctrl-niobe.c): CFG at 0 (pull 1:0, function 5:2, drive 8:6, output enable
+// 9), IN_OUT at 4 (input bit 0, output bit 1).
+constexpr uint64_t kTlmmPins = 0xf100000;
+constexpr unsigned kResetPin = 49, kReadyPin = 50, kSupplyPin = 51;
+volatile uint8_t *gPins;   // from pin 49
+uint32_t gMode = 2;
+
+volatile uint32_t &pinReg(unsigned pin, unsigned offset) {
+    return *reinterpret_cast<volatile uint32_t *>(gPins + (pin - kResetPin) * 0x1000 + offset);
+}
+void barrier() {__asm__ volatile("dsb sy" ::: "memory");}
+void drive(unsigned pin, bool high) {
+    pinReg(pin, 4) = high ? 2u : 0u;
+    barrier();
+    pinReg(pin, 0) = (pinReg(pin, 0) & ~0x3ffu) | (1u << 9);   // GPIO, no pull, 2 mA, output
+    barrier();
+}
+bool ready() {return !(pinReg(kReadyPin, 4) & 1u);}
+bool waitReady(unsigned milliseconds) {
+    for (unsigned waited = 0; waited < milliseconds; ++waited) {
+        if (ready()) return true;
+        IOSleep(1);
+    }
+    return ready();
+}
+bool endWindow() {
+    const uint8_t zero = 0;
+    const bool ok = axrpuck_touch_i2c_write(kDevice, kEndWindow, &zero, 1) == 0;
+    // The line goes high shortly after; without this wait the same window would be read twice.
+    for (unsigned n = 0; ok && ready() && n < 5; ++n) IOSleep(1);
+    return ok;
+}
+
+bool powerUp() {
+    IODeviceMemory *memory = IODeviceMemory::withRange(kTlmmPins + kResetPin * 0x1000ull, 0x3000);
+    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (memory) memory->release();
+    if (!map) return false;
+    gPins = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+    printf("axrpuck touch: pins at start %#x/%#x %#x/%#x %#x/%#x\n", pinReg(kResetPin, 0), pinReg(kResetPin, 4), pinReg(kReadyPin, 0),
+           pinReg(kReadyPin, 4), pinReg(kSupplyPin, 0), pinReg(kSupplyPin, 4));
+    pinReg(kReadyPin, 0) = (pinReg(kReadyPin, 0) & ~0x3ffu) | 3u;   // GPIO, pull-up, input
+    barrier();
+    drive(kResetPin, false);
+    drive(kSupplyPin, false);
+    IOSleep(10);
+    drive(kSupplyPin, true);
+    IOSleep(10);
+    drive(kResetPin, true);
+    return true;
+}
+
+bool identify() {
+    if (!waitReady(3000)) {
+        printf("axrpuck touch: the ready line stayed high\n");
+        return false;
+    }
+    uint8_t id[8] = {};
+    const int got = axrpuck_touch_i2c_read(kDevice, kProduct, id, sizeof id);
+    const unsigned product = id[0] | unsigned(id[1]) << 8;
+    printf("axrpuck touch: product %#x version %u.%u (read %d)%s\n", product, id[2] | id[3] << 8, id[4] | id[5] << 8, got,
+           product == kProductNumber ? ": IQS9150" : "");
+    endWindow();
+    return got == int(sizeof id) && product == kProductNumber;
+}
+
+bool configure() {
+    // First window: a stop bit no longer closes the window, so the settings can go in one.
+    const uint8_t config = 0x4e;
+    if (!waitReady(1000) || axrpuck_touch_i2c_write(kDevice, kConfig, &config, 1)) return false;
+    if (!waitReady(1000)) return false;
+    for (const Setting &s : kSettings)
+        if (axrpuck_touch_i2c_write(kDevice, s.reg, s.data, s.count)) {
+            printf("axrpuck touch: setting %#x failed\n", s.reg);
+            return false;
+        }
+    return endWindow();
+}
+
+void report(const uint8_t *frame) {
+    static uint32_t lines;
+    static bool wasDown;
+    char line[200];
+    size_t used = 0;
+    unsigned down = 0;
+    for (unsigned f = 0; f < kFingers; ++f) {
+        const uint8_t *p = frame + 8 + 8 * f;
+        const unsigned x = p[0] | p[1] << 8, y = p[2] | p[3] << 8, strength = p[4] | p[5] << 8, area = p[6] | p[7] << 8;
+        if (x == 0xffff || x > kMaxX || y > kMaxY) continue;
+        ++down;
+        if (used < sizeof line - 40) used += size_t(snprintf(line + used, sizeof line - used, " %u:(%u,%u s%u a%u)", f, x, y, strength, area));
+    }
+    // The first frames, each touch's start and end, and one frame in 32 between.
+    static uint32_t frames;
+    if (!down && !wasDown) return;
+    if (lines < 20 || (down != 0) != wasDown || !(frames++ % 32)) {
+        ++lines;
+        printf("axrpuck touch: %u down%s flags %#x\n", down, down ? line : "", frame[6] | frame[7] << 8);
+    }
+    wasDown = down != 0;
+}
+
+void touchThread(void *, wait_result_t) {
+    if (!powerUp()) {
+        printf("axrpuck touch: mapping failed\n");
+        return;
+    }
+    if (!identify() || gMode < 2) return;
+    unsigned failures = 0, resets = 0;
+    bool configured = false;
+    while (failures < 20 && resets < 20) {
+        if (!configured) {
+            configured = configure();
+            printf("axrpuck touch: settings %s\n", configured ? "loaded" : "failed");
+            if (!configured) {++failures; IOSleep(500); continue;}
+        }
+        if (!ready()) {IOSleep(4); continue;}
+        uint8_t frame[kFrameBytes];
+        if (axrpuck_touch_i2c_read(kDevice, kFrame, frame, sizeof frame) != int(sizeof frame)) {
+            ++failures;
+            IOSleep(20);
+            continue;
+        }
+        failures = 0;
+        if (frame[4] & kShowReset) {   // it restarted: the settings are gone
+            ++resets;
+            printf("axrpuck touch: controller reset seen (flags %#x)\n", frame[4] | frame[5] << 8);
+            configured = false;
+            endWindow();
+            continue;
+        }
+        report(frame);
+        endWindow();
+    }
+    printf("axrpuck touch: stopped after %u failures, %u resets\n", failures, resets);
+}
+
+}  // namespace
+
+extern "C" void axrpuck_touch_start(void) {
+    static bool started;
+    if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
+    PE_parse_boot_argn("touch", &gMode, sizeof gMode);
+    if (!gMode) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(touchThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else printf("axrpuck touch: thread start failed\n");
+}
