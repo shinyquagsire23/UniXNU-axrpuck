@@ -4,10 +4,10 @@ UniXNU device repository for the XREAL Android XR Puck (Aura), Qualcomm SXR2330P
 
 ## Status
 
-visionOS 27.2.1 (24N124) boots to the Home View over DisplayPort, with trackpad, buttons, GPU rendering and USB
-Ethernet. It is tethered: the image is RAM-booted, and a host serves root and Data over USB. There is no audible
-sound, Wi-Fi, Bluetooth or on-device storage yet, and the glasses are not driven. `porting.toml` has the state of
-each area.
+visionOS 27.2.1 (24N124) boots to the Home View over DisplayPort, on a 1080p monitor or in stereo on the glasses, with
+sound, head rotation, trackpad, buttons, GPU rendering and USB Ethernet. It is tethered: the image is RAM-booted, and a
+host serves root and Data over USB. There is no Wi-Fi, Bluetooth, on-device storage or head position yet.
+`porting.toml` has the state of each area.
 
 ## Boot model
 

@@ -64,3 +64,5 @@ niobe-feature-flags.patch
 niobe-top-memory.patch
 # The kernel map's shared data range, where GPU buffers are mapped, gets what the other two do not need.
 niobe-kmem-shared-range.patch
+# The add-on's tools directory over /usr/libexec: the log forwarder and the glasses' control connection (tools/puck_glassesd).
+niobe-tools-addon.patch

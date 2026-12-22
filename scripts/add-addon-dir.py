@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Copy a GPU add-on and add the files of DIR below PREFIX, in place of any entries already there.
 
-  add-addon-dir.py IN.bin OUT.bin PREFIX DIR
+  add-addon-dir.py IN.bin OUT.bin PREFIX DIR [--keep]
+
+--keep replaces only entries of the same names and keeps the rest below PREFIX.
 
 UniXNU's addon-add-dir.py inflates every entry, which the raw native4k/ ones of add-native4k-pack.py are not made for; here all other
 entries are kept byte for byte and in order. Executables get mode 0755, other files 0644."""
@@ -19,7 +21,8 @@ def pad(b):
 
 
 def main():
-    if len(sys.argv) != 5:
+    keep = sys.argv[5:] == ['--keep']
+    if len(sys.argv) != 5 and not keep:
         sys.exit(__doc__)
     addon, prefix, directory = Path(sys.argv[1]).read_bytes(), sys.argv[3].strip('/') + '/', Path(sys.argv[4])
     if addon[:8] != b'NGPUADD2':
@@ -30,11 +33,13 @@ def main():
     files = sorted(p for p in directory.rglob('*') if p.is_file())
     if not files:
         sys.exit(f'no files in {directory}')
+    names = {(prefix + path.relative_to(directory).as_posix()).encode() for path in files}
     out, at, kept = bytearray(addon[:24]), 24, 0
     for _ in range(count):
         name_bytes, _, _, packed = struct.unpack_from('<IIQQ', addon, at)
         end = at + 24 + ((name_bytes + 7) & ~7) + ((packed + 7) & ~7)
-        if addon[at + 24:at + 24 + len(prefix)] != prefix.encode():
+        name = addon[at + 24:at + 24 + name_bytes - 1]
+        if name not in names if keep else not name.startswith(prefix.encode()):
             out += addon[at:end]
             kept += 1
         at = end

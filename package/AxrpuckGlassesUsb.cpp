@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The glasses' two vendor USB interfaces (3318:043a in their full mode, com.google.frames-protocol), from inside the kernel, because the
+// The glasses' USB interfaces: sound (below) and the two vendor ones (3318:043a in their full mode, com.google.frames-protocol), from inside the kernel, because the
 // display output needs both: interface 7 aligns the glasses' clock with ours, and only then do the pose headers in the picture mean
 // anything to them (AxrpuckDp.cpp sends black headers until then); interface 8 streams the IMU once the clocks agree.
 //
@@ -17,6 +17,7 @@
 #include <IOKit/IOService.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #include <IOKit/usb/IOUSBHostInterface.h>
@@ -24,9 +25,38 @@
 #pragma clang diagnostic pop
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "AxrpuckAdsp.h"
+#include "AxrpuckAudioRing.h"
+#include "AxrpuckDpAudio.h"
 #include "AxrpuckHeadTrack.h"
 
 volatile uint32_t axrpuck_glasses_synced;
+
+// kern.axrpuck_glasses, for tools/puck_glassesd: 1 the clocks agree, 2 frames carry pose headers, 4 the head is tracked,
+// 8 visionOS draws an eye in each half. Writing a
+// number other than 0 says that somebody wears the glasses, which keeps the picture on a while longer.
+static int glassesState SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    double q[4];
+    uint64_t at, now;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    const bool tracked = axrpuck_glasses_head(q, &at) && int64_t(now - at) < 200000000;  // a sample may be newer than now
+    int state = (__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) ? 1 : 0) | (axrpuck_dp_posing() ? 2 : 0) | (tracked ? 4 : 0) | (axrpuck_dp_wide() ? 8 : 0);
+    const int error = sysctl_handle_int(oidp, &state, 0, req);
+    if (!error && req->newptr && state) axrpuck_dp_wake();
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_glasses, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesState, "I", "");
+
+// kern.axrpuck_head, for the same program: the head's orientation (x, y, z, w; +Y up, -Z forward) and when it was measured, in ns of
+// mach_absolute_time. Nothing before the first sample.
+static int glassesHead SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    struct {double q[4]; uint64_t ns;} head;
+    static_assert(sizeof head == 40);
+    if (!axrpuck_glasses_head(head.q, &head.ns)) return ENOENT;
+    return SYSCTL_OUT(req, &head, sizeof head);
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_head, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesHead, "S", "");
 
 namespace {
 constexpr uint32_t kVendor = 0x3318, kProduct = 0x043a, kPacket = 1024, kTypeSync = 10000, kTypeImu = 11002, kSample = 128, kSyncBytes = 41;
@@ -198,6 +228,154 @@ void report() {
            le32(gLastSample + 0x20), le32(gLastSample + 0x24), le32(gLastSample + 0x28), le32(gLastSample + 0x2c), le32(gLastSample + 0x30));
 }
 
+// ---- the speakers ----
+// Interface 10, USB Audio Class 1.0: alternate setting 1 has isochronous endpoint 0x05, 48 kHz stereo in 32-bit samples, a packet every
+// millisecond. The endpoint is adaptive: the glasses follow the packets, so the bus clock is the clock and the ring's reader
+// (AxrpuckAudioRing.h) takes up its drift against the host's. Feature unit 5 of interface 9 has the mute and the volume.
+constexpr uint32_t kSoundInterface = 10, kSoundPackets = 10, kSoundPeriods = 4, kSoundBytes = AX_RING_PERIOD * 8;
+static_assert(AX_RING_PERIOD == 48 * kSoundPackets && kSoundBytes <= 4096);
+struct Period {IOUSBHostIsochronousTransaction packets[kSoundPackets]; IOBufferMemoryDescriptor *memory; int32_t *out;};
+struct Sound {
+    Period periods[kSoundPeriods];
+    int16_t samples[AX_RING_PERIOD * AX_RING_CHANNELS];
+    AxRingReader reader;
+    const AxRing *ring;
+    Link link;
+    uint64_t next;                  // the bus frame the next period starts in; 0 when the controller has no count
+    uint32_t inFlight, lost, sent, loud, peak, late, bad, badRun, lastBad;
+};
+Sound *gSound;
+void soundSent(void *, void *, IOReturn, IOUSBHostIsochronousTransaction *);
+
+// The next period of the ring in the endpoint's format, from frame `first` on.
+void sendSound(Period &p, uint64_t first) {
+    Sound &s = *gSound;
+    const int16_t *data = axRingSamples(const_cast<AxRing *>(s.ring));
+    if (axRingTake(&s.reader, s.ring, data, s.samples)) ++s.loud;
+    for (uint32_t i = 0; i < AX_RING_PERIOD * AX_RING_CHANNELS; ++i) {
+        const int32_t v = s.samples[i];
+        const uint32_t size = (uint32_t)(v < 0 ? -v : v);
+        if (size > s.peak) s.peak = size;
+        p.out[i] = v * 65536;
+    }
+    for (uint32_t i = 0; i < kSoundPackets; ++i) {
+        p.packets[i] = {};
+        p.packets[i].requestCount = kSoundBytes / kSoundPackets;
+        p.packets[i].offset = i * (kSoundBytes / kSoundPackets);
+    }
+    IOUSBHostIsochronousTransactionCompletion completion = {nullptr, soundSent, &p};
+    __atomic_add_fetch(&s.inFlight, 1u, __ATOMIC_ACQ_REL);
+    const IOReturn rc = s.link.out->io(p.memory, p.packets, kSoundPackets, first, kIsochronousTransferOptionsNone, &completion);
+    if (rc == kIOReturnSuccess) return;
+    __atomic_sub_fetch(&s.inFlight, 1u, __ATOMIC_ACQ_REL);
+    if (!__atomic_exchange_n(&s.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck glasses: sound refused %#x\n", rc);
+}
+// Completions come one at a time, from the controller's work loop.
+void soundSent(void *, void *parameter, IOReturn status, IOUSBHostIsochronousTransaction *) {
+    Period &p = *static_cast<Period *>(parameter);
+    Sound &s = *gSound;
+    __atomic_sub_fetch(&s.inFlight, 1u, __ATOMIC_ACQ_REL);
+    ++s.sent;
+    uint32_t bad = 0;
+    for (const IOUSBHostIsochronousTransaction &packet : p.packets)
+        if (packet.status != kIOReturnSuccess) {++bad; s.lastBad = (uint32_t)packet.status;}
+    s.bad += bad;
+    s.badRun = bad == kSoundPackets ? s.badRun + 1 : 0;
+    if (status == kIOReturnAborted || status == kIOReturnNotResponding || status == kIOReturnNoDevice || s.badRun >= 100) {
+        if (!__atomic_exchange_n(&s.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck glasses: sound ended %#x, packets %#x\n", status, s.lastBad);
+    }
+    if (__atomic_load_n(&s.lost, __ATOMIC_ACQUIRE)) return;
+    uint64_t first = s.next;
+    if (first) {
+        const uint64_t now = s.link.interface->getFrameNumber();
+        if (first < now + 2) {first = now + 3; ++s.late;}
+        s.next = first + kSoundPackets;
+    }
+    sendSound(p, first);
+}
+
+// A class request about the sound; false when the glasses refuse it.
+bool soundRequest(uint8_t type, uint8_t request, uint16_t value, uint16_t index, void *data, uint16_t bytes) {
+    StandardUSB::DeviceRequest r = {type, request, value, index, bytes};
+    uint32_t moved = 0;
+    return gSound->link.interface->deviceRequest(r, data, moved, 1000) == kIOReturnSuccess && moved == bytes;
+}
+void soundControls() {
+    constexpr uint8_t kSet = 0x01, kCurrent = 0x81, kLowest = 0x82, kHighest = 0x83, kToUnit = 0x21, kFromUnit = 0xa1, kToEndpoint = 0x22;
+    constexpr uint16_t kUnit = 5 << 8 | 9, kMute = 1 << 8, kVolume = 2 << 8, kRate = 1 << 8;
+    uint8_t rate[3] = {0x80, 0xbb, 0x00}, mute = 0xff, off = 0;
+    int16_t volume = 0, lowest = 0, highest = 0;
+    const bool rated = soundRequest(kToEndpoint, kSet, kRate, 0x05, rate, sizeof rate);
+    const bool muted = soundRequest(kFromUnit, kCurrent, kMute, kUnit, &mute, 1);
+    const bool level = soundRequest(kFromUnit, kCurrent, kVolume, kUnit, &volume, 2) && soundRequest(kFromUnit, kLowest, kVolume, kUnit, &lowest, 2) &&
+                       soundRequest(kFromUnit, kHighest, kVolume, kUnit, &highest, 2);
+    const bool opened = muted && mute && soundRequest(kToUnit, kSet, kMute, kUnit, &off, 1);
+    printf("axrpuck glasses: sound: 48 kHz %s, mute %s%u%s, volume %s%d of %d..%d (1/256 dB)\n", rated ? "set" : "refused", muted ? "" : "unread ", mute,
+           opened ? " and now off" : "", level ? "" : "unread ", volume, lowest, highest);
+}
+bool openSound() {
+    Link &link = gSound->link;
+    link.interface = copyInterface(kSoundInterface);
+    if (!link.interface) return false;
+    if (!link.interface->open(gClient)) {
+        OSSafeReleaseNULL(link.interface);
+        return false;
+    }
+    const IOReturn rc = link.interface->selectAlternateSetting(1);
+    if (rc == kIOReturnSuccess && (link.out = link.interface->copyPipe(0x05))) return true;
+    printf("axrpuck glasses: the sound interface has no stream (%#x)\n", rc);
+    closeLink(link);
+    return false;
+}
+void soundThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "glasses-sound");
+    Sound &s = *gSound;
+    bool ok = true;
+    for (Period &p : s.periods) {
+        p.memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), kSoundBytes, 4096);
+        ok = ok && p.memory && p.memory->prepare() == kIOReturnSuccess && (p.out = static_cast<int32_t *>(p.memory->getBytesNoCopy()));
+    }
+    if (!ok) printf("axrpuck glasses: no memory for the sound\n");
+    while (ok) {
+        // After the clocks agree: until then the glasses may still start over (AxrpuckDp.cpp).
+        if (!__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) || !openSound()) {IOSleep(500); continue;}
+        soundControls();
+        s.sent = s.loud = s.peak = s.late = s.bad = s.badRun = 0;
+        s.reader = {};
+        __atomic_store_n(&s.lost, 0u, __ATOMIC_RELEASE);
+        const uint64_t now = s.link.interface->getFrameNumber();
+        const uint64_t first = now ? now + 8 : 0;
+        s.next = first ? first + kSoundPeriods * kSoundPackets : 0;   // the completions' from here on
+        printf("axrpuck glasses: sound over USB from bus frame %llu\n", first);
+        for (uint32_t i = 0; i < kSoundPeriods && !__atomic_load_n(&s.lost, __ATOMIC_ACQUIRE); ++i)
+            sendSound(s.periods[i], first ? first + i * kSoundPackets : 0);
+        for (uint32_t ms = 0; !__atomic_load_n(&s.lost, __ATOMIC_ACQUIRE) && !s.link.interface->isInactive(); ms += 100) {
+            if (ms == 2000 || ms == 10000 || (ms && ms % 60000 == 0)) {
+                printf("axrpuck glasses: sound: %u periods, %u with sound, peak %u; ring: starts %u dry %u jumps %u slewed %u distance %d; late %u bad "
+                       "packets %u (%#x)\n", s.sent, s.loud, s.peak, s.reader.starts, s.reader.dry, s.reader.jumps, s.reader.slewed,
+                       s.reader.average / 256, s.late, s.bad, s.lastBad);
+                s.peak = 0;
+            }
+            IOSleep(100);
+        }
+        __atomic_store_n(&s.lost, 1u, __ATOMIC_RELEASE);
+        closeLink(s.link);
+        for (unsigned i = 0; __atomic_load_n(&s.inFlight, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(10);
+        printf("axrpuck glasses: sound closed after %u periods, %u left\n", s.sent, s.inFlight);
+        if (s.inFlight) break;
+        IOSleep(500);
+    }
+    thread_terminate(current_thread());
+}
+void startSound() {
+    IOBufferMemoryDescriptor *memory = axrpuck_dp_audio_ring();
+    if (!memory || gSound) return;
+    gSound = IOMallocType(Sound);   // zeroed
+    gSound->ring = static_cast<const AxRing *>(memory->getBytesNoCopy());
+    thread_t thread = nullptr;
+    if (kernel_thread_start(soundThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "glasses-usb");
     gClient = OSTypeAlloc(IOService);
@@ -205,6 +383,7 @@ void worker(void *, wait_result_t) {
     for (Transfer &t : gImuIn) ok = ok && allocate(t);
     for (Transfer &t : gSyncIn) ok = ok && allocate(t);
     if (!ok) printf("axrpuck glasses: no memory\n");
+    else startSound();
     while (ok) {
         if (!openLink(gSync, 7, 0x86, 0x03) || !openLink(gImu, 8, 0x87, 0)) {
             closeLink(gSync);

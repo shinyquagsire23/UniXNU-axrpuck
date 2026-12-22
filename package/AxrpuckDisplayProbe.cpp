@@ -33,6 +33,15 @@ extern "C" bool native_gop_gpu_offer(IOService *,void *display,IOMemoryDescripto
 extern "C" void native_gop_presenter_set_source(IOService *presenter,IOService *nub);
 volatile uint32_t native_legacy_gpu_fallbacks,native_legacy_gpu_last_status;
 static IOService *activeLegacyDisplay;
+// The boot framebuffer, with the size AxrpuckDp.cpp (in the same archive) chose for the display that is plugged in. The display
+// driver and the presenter ask here too (scripts/build-axrpuck-legacy-display.py).
+extern "C" __attribute__((weak)) int axrpuck_dp_screen(uint32_t *,uint32_t *) {return 0;}
+extern "C" int axrpuck_current_console(PE_Video *video) {
+    const int error=PE_current_console(video);
+    uint32_t width=0,height=0;
+    if(!error && axrpuck_dp_screen(&width,&height)){video->v_width=width;video->v_height=height;video->v_rowBytes=(unsigned long)width*4;}
+    return error;
+}
 // Keep one diagnostic mapping alive until reboot, even after backend stop.
 // The pulse is permanently closed before any system-frame copy.
 static IOMemoryMap *diagnosticAnchorMapping;
@@ -531,8 +540,7 @@ void native_legacy_client_observed(IOReturn status,IOUserClient *client) {
 extern "C" {
 enum qcom_usb_framebuffer_format {QCOM_USB_BGRA8888=1,QCOM_USB_RGBA8888=2};
 struct qcom_usb_framebuffer {const volatile uint8_t *pixels;size_t bytes;uint32_t width,height,stride;enum qcom_usb_framebuffer_format format;};
-int qcom_usb_debug_set_screenshot_buffer(uint8_t *buffer,size_t bytes);
-int qcom_usb_debug_register_framebuffer(const struct qcom_usb_framebuffer *framebuffer);
+int qcom_usb_debug_replace_framebuffer(const struct qcom_usb_framebuffer *framebuffer,uint8_t *buffer,size_t bytes);
 }
 static void registerGopScreenshot(IOMemoryMap *mapping,uint32_t width,uint32_t height,uint32_t stride) {
     static bool registered;
@@ -540,10 +548,11 @@ static void registerGopScreenshot(IOMemoryMap *mapping,uint32_t width,uint32_t h
     const size_t bytes=(size_t)width*height*3u;
     uint8_t *storage=static_cast<uint8_t *>(IOMallocData(bytes));
     if(!storage)return;
-    if(!qcom_usb_debug_set_screenshot_buffer(storage,bytes)){IOFreeData(storage,bytes);return;}
     const qcom_usb_framebuffer framebuffer={reinterpret_cast<const volatile uint8_t *>(mapping->getVirtualAddress()),
                                             (size_t)mapping->getLength(),width,height,stride,QCOM_USB_BGRA8888};
-    registered=qcom_usb_debug_register_framebuffer(&framebuffer)!=0;
+    // The boot console may have registered its own size already (the USB worker does): this one replaces it.
+    registered=qcom_usb_debug_replace_framebuffer(&framebuffer,storage,bytes)!=0;
+    if(!registered)IOFreeData(storage,bytes);
     printf("axrpuck: GOP %ux%u stride %u %s the USB screenshot\n",width,height,stride,registered?"registered for":"refused by");
 }
 __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *object,IOMemoryMap *mapping,uint32_t width,uint32_t height) {
@@ -553,7 +562,7 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
     native_legacy_gop_width=width;native_legacy_gop_height=height;
     if(boot_progress_pulse_anchor && !diagnosticAnchorMapping) {
         PE_Video anchorVideo={};
-        if(!PE_current_console(&anchorVideo) && anchorVideo.v_depth==32 &&
+        if(!axrpuck_current_console(&anchorVideo) && anchorVideo.v_depth==32 &&
            anchorVideo.v_rowBytes<=65536 &&
            anchorVideo.v_width==width && anchorVideo.v_height==height &&
            anchorVideo.v_baseAddr==mapping->getPhysicalAddress() && !anchorVideo.v_rotate) {
@@ -566,7 +575,7 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
     native_legacy_gop_mapping_checkpoint();
     {
         PE_Video video={};
-        if(!PE_current_console(&video) && video.v_depth==32 && video.v_width==width && video.v_height==height &&
+        if(!axrpuck_current_console(&video) && video.v_depth==32 && video.v_width==width && video.v_height==height &&
            video.v_baseAddr==mapping->getPhysicalAddress())
             registerGopScreenshot(mapping,width,height,(uint32_t)video.v_rowBytes);
     }
@@ -577,7 +586,7 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
     PE_Video video={};
     // The value is the UI scale: logical points = actual scanout pixels / scale (1..3). It changes
     // only the published display-scale; the scanout copy still moves one actual pixel per pixel.
-    if(enabled<1 || enabled>3 || phase!=4 || unitScaleChosen || PE_current_console(&video) ||
+    if(enabled<1 || enabled>3 || phase!=4 || unitScaleChosen || axrpuck_current_console(&video) ||
        video.v_width!=width || video.v_height!=height || video.v_rotate ||
        mapping->getPhysicalAddress()!=video.v_baseAddr)return false;
     // Explicit offline UI policy: `enabled` actual GOP scanout pixels per logical
@@ -619,7 +628,7 @@ void native_legacy_display_probe(void) {
     native_legacy_display_static_init();native_gop_presenter_static_init();native_legacy_meta_status=OSMetaClass::postModLoad(handle);
     if(native_legacy_meta_status){native_legacy_display_checkpoint();return;}
     PE_Video video={};native_legacy_stage=2;
-    if(PE_current_console(&video) || !video.v_baseAddr || !video.v_width || !video.v_height || video.v_depth!=32
+    if(axrpuck_current_console(&video) || !video.v_baseAddr || !video.v_width || !video.v_height || video.v_depth!=32
         || video.v_rotate || video.v_width>16384 || video.v_height>16384 || video.v_rowBytes<video.v_width*4
         || video.v_rowBytes>UINT64_MAX/video.v_height){native_legacy_display_checkpoint();return;}
     IOService *display=native_legacy_display_allocate();native_legacy_object=(uintptr_t)display;
@@ -724,7 +733,16 @@ extern "C" __attribute__((weak)) void axrpuck_keystore_start(void) {}
 extern "C" __attribute__((weak)) void axrpuck_cpufreq_start(void) {}
 // aud=1: the service of visionOS's audio server plug-in (AxrpuckAudio.cpp, in the same archive), before audiomxd looks for it.
 extern "C" __attribute__((weak)) void axrpuck_audio_start(void) {}
+// The framebuffer's size for the display that is plugged in (AxrpuckDp.cpp, in the same archive); waits for it.
+extern "C" __attribute__((weak)) void axrpuck_dp_choose_screen(void) {}
 
+// Which display is plugged in decides the framebuffer's size, and the DSP that finds it boots from the add-on's files. A bridge boot with
+// DisplayPort therefore publishes the display only once those are there, just before launchd (niobe-tools-addon.patch).
+static void publishLegacyDisplay(void);
+static uint32_t displayDeferred;
+extern "C" void axrpuck_display_publish(void) {
+    if(__atomic_exchange_n(&displayDeferred,0u,__ATOMIC_ACQ_REL)){axrpuck_dp_choose_screen();publishLegacyDisplay();}
+}
 void native_legacy_display_late_probe(void) {
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
@@ -733,6 +751,14 @@ void native_legacy_display_late_probe(void) {
     axrpuck_audio_start();
     axrpuck_gpu_start();
     axrpuck_adsp_start();
+    {
+        unsigned bridge=0,dp=0;
+        PE_parse_boot_argn("niobe-bridge-root",&bridge,sizeof(bridge));PE_parse_boot_argn("dp",&dp,sizeof(dp));
+        if(bridge==1 && dp>=4){__atomic_store_n(&displayDeferred,1u,__ATOMIC_RELEASE);return;}
+    }
+    publishLegacyDisplay();
+}
+static void publishLegacyDisplay(void) {
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     // The IOSurface root service: iOS and iPadOS name it IOCoreSurfaceRoot; macOS leaves it unnamed, so its name is its class,
@@ -748,7 +774,7 @@ void native_legacy_display_late_probe(void) {
     IOService *surface=matching?IOService::waitForMatchingService(matching,5000000000ULL):nullptr;
     native_legacy_surface_found=surface!=nullptr;OSSafeReleaseNULL(surface);OSSafeReleaseNULL(matching);
     PE_Video video={};
-    if(!native_legacy_surface_status && native_legacy_surface_found && !PE_current_console(&video)
+    if(!native_legacy_surface_status && native_legacy_surface_found && !axrpuck_current_console(&video)
         && video.v_baseAddr && video.v_width && video.v_height && video.v_depth==32
         && !video.v_rotate && video.v_width<=16384 && video.v_height<=16384
         && video.v_rowBytes>=video.v_width*4 && video.v_rowBytes<=UINT64_MAX/video.v_height) {

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Test the stereo library on the Mac, build it for visionOS, and make wakeboardd and backboardd load it. OUT/tools (the two programs) is for
+# the add-on's "tools", which niobe-tools-addon.patch puts over /usr/libexec; OUT/bundle (the library) goes into the Metal driver's bundle,
+# because backboardd's sandbox maps no library from /usr/libexec, and the weak load then fails without a word. OUT/cdhashes.txt has all three.
+# The two programs are made from Apple's: never commit OUT.
+#   build.sh OS_ROOT OUT
+set -eu
+OS=$1; rm -rf "$2/tools" "$2/bundle"; mkdir -p "$2/tools" "$2/bundle"; OUT=$(cd "$2" && pwd)
+cd "$(dirname "$0")"
+xcrun --sdk macosx clang -arch arm64 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -lobjc -o "$OUT/tests" tests/VisionOSXRTests.c
+"$OUT/tests"
+LIB=libaxrpuckxr.dylib
+HOME_DIR=/System/Library/Extensions/NativeAdrenoMetal.bundle
+xcrun --sdk xros clang -target arm64e-apple-xros27.0 -Os -Wall -Wextra -Werror -Wno-unused-parameter -dynamiclib \
+  -install_name $HOME_DIR/$LIB -lobjc -Wl,-not_for_dyld_shared_cache -o "$OUT/bundle/$LIB" AxrpuckXr.c
+codesign --force --sign - --pagesize 4096 --identifier com.unixnu.puck.xr "$OUT/bundle/$LIB"
+if otool -L "$OUT/bundle/$LIB" | tail -n +3 | grep -v '/usr/lib/libobjc.A.dylib\|/usr/lib/libSystem.B.dylib'; then
+  echo "wakeboardd's link guard allows only libobjc and libSystem" >&2; exit 1
+fi
+codesign -dvvv "$OUT/bundle/$LIB" 2>&1 | sed -n 's/^CDHash=//p' > "$OUT/cdhashes.txt"
+python3 ../scripts/inject-dylib.py "$OS/usr/libexec/wakeboardd" "$OUT/tools/wakeboardd" $HOME_DIR/$LIB >> "$OUT/cdhashes.txt"
+python3 ../scripts/inject-dylib.py "$OS/usr/libexec/backboardd" "$OUT/tools/backboardd" $HOME_DIR/$LIB >> "$OUT/cdhashes.txt"
+for f in "$OUT"/tools/* "$OUT"/bundle/*; do codesign --verify "$f"; done
+echo "built $(ls "$OUT/tools" | tr '\n' ' ')cdhashes $(tr '\n' ' ' < "$OUT/cdhashes.txt")"

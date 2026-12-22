@@ -843,10 +843,14 @@ void intfPath() {
 // BG/FG_SRC_SEL reset value 0xc0c0 at 0x14/0x44 and its CTL_LAYER registers stay 0 (tmp/dp-recipe/android-live/sde-blocks.txt).
 constexpr uint32_t kMdpCtl0 = 0x16000, kMdpDma0 = 0x25000, kMdpIntf0 = 0x35000, kMdpLm0 = 0x45000;
 constexpr uint32_t kMdpDmaStep = 0x2000, kMdpLmStep = 0x1000, kMdpMerge0 = 0x4f000, kMdpPp0 = 0x6a000;
-constexpr uint32_t kGopPa = 0xb8000000, kGopWidth = 1920, kGopHeight = 1080, kGopStride = kGopWidth * 4;
-// The pose rows, two buffers of two lines each, sit behind the framebuffer in the same reserved, mapped 8 MiB (Display_Reserved).
-constexpr uint32_t kPosePa = kGopPa + 0x7f0000, kPoseStride = AXRPUCK_POSE_PIXELS * 4, kPoseStep = 0x4000;
-static_assert(kGopStride * kGopHeight <= kPosePa - kGopPa && kPosePa + 2 * kPoseStep <= kGopPa + 0x800000 && kPoseStep >= 2 * kPoseStride);
+// The framebuffer: 1920x1080 from the boot loader, or 3840x1200 with an eye in each half once axrpuck_dp_choose_screen has seen the
+// glasses. The boot loader's memory map reserves 157 MiB here (Display_Reserved, Splash_Reserved), so XNU never uses what follows.
+constexpr uint32_t kGopPa = 0xb8000000, kGopBlocks = 10, kEyeWidth = 1920;
+uint32_t gScreenWidth = kEyeWidth, gScreenHeight = 1080;
+uint32_t gPicked;  // 1 once an EDID has picked the picture
+// The pose rows, two buffers of two lines each, at the end of the 20 MiB that the display can read.
+constexpr uint32_t kPosePa = kGopPa + (kGopBlocks << 21) - 0x10000, kPoseStride = AXRPUCK_POSE_PIXELS * 4, kPoseStep = 0x4000;
+static_assert(2 * kEyeWidth * 1200 * 4 <= kPosePa - kGopPa && 2 * kPoseStep <= 0x10000 && kPoseStep >= 2 * kPoseStride);
 
 // dispcc PLL1 (Lucid OLE, 600 MHz: clk_lucid_ole_pll_configure + alpha_pll_lucid_evo_enable with the niobe config) and the
 // MDP clock at PLL1/3 = 200 MHz (map_6 src 4; LOW_SVS on disp_cx and mx, inside the dcx SVS vote).
@@ -975,7 +979,7 @@ bool smmuDisplayPhysical() {
 }
 
 // Private S1 domain for MDSS0's unsecure stream (SID 0x1c00, mask 0x2; AxrpuckSmmu.cpp). The tables map only the GOP framebuffer:
-// IOVA 0xb8000000 = PA, 4 x 2 MiB read-only non-cacheable blocks. Run-time tables: a static 8 KiB array grows __DATA into a
+// IOVA 0xb8000000 = PA, 10 x 2 MiB read-only non-cacheable blocks. Run-time tables: a static 8 KiB array grows __DATA into a
 // retained prelink segment.
 IOBufferMemoryDescriptor *gDispTableMemory;
 AxrpuckSmmuDomain gDispDomain;
@@ -993,7 +997,7 @@ bool dispDomainInstall() {
     uint64_t *t = reinterpret_cast<uint64_t *>(gDispTables);
     memset(gDispTables, 0, 8192);
     t[(kGopPa >> 30) & 3] = l2 | 3;
-    for (unsigned b = 0; b < 4; ++b) t[512 + ((kGopPa >> 21) & 511) + b] = (uint64_t)(kGopPa + (b << 21)) | 0x0060000000000ec5ull;
+    for (unsigned b = 0; b < kGopBlocks; ++b) t[512 + ((kGopPa >> 21) & 511) + b] = (uint64_t)(kGopPa + (b << 21)) | 0x0060000000000ec5ull;
     for (uintptr_t a = (uintptr_t)gDispTables; a < (uintptr_t)gDispTables + 8192; a += 64)
         __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
@@ -1087,7 +1091,7 @@ void pipeFetch(unsigned n, uint32_t address, uint32_t w, uint32_t h, uint32_t st
 // ---- the pose header (glasses) ----
 // Two buffers: the one not on screen gets the next header, then DMA2's address moves to it with a flush, which takes effect at the
 // next frame. The glasses' clock is not known yet, so the time is this side's uptime.
-Window gPoseRows;
+Window gPoseRows, gStampRow;
 uint32_t gPoseRun;  // 1 while the pose pipe is on screen
 bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
 void poseWrite(unsigned buffer, bool valid) {
@@ -1101,9 +1105,19 @@ void poseWrite(unsigned buffer, bool valid) {
     double q[4];
     uint64_t at;
     static uint64_t last;
-    if (axrpuck_glasses_head(q, &at) && at <= ns && ns - at < 100000000) {
+    if (axrpuck_glasses_head(q, &at) && int64_t(ns - at) < 100000000) {  // a sample may have come since ns was read
         if (at <= last) at = last + 1000000;
         axrpuck_pose_turn(&pose, q, at);
+        // A stereo picture says itself which pose it was drawn for (xr/AxrpuckXr.c), in the pixels this header covers. The last one
+        // stays good while a new picture is being copied over it.
+        static uint32_t drawn[4];
+        static bool stamped;
+        if (gStampRow.va) {
+            uint32_t pixels[AXRPUCK_STAMP_PIXELS];
+            for (unsigned x = 0; x < AXRPUCK_STAMP_PIXELS; ++x) pixels[x] = rd(gStampRow, 4 * x);
+            if (axrpuck_stamp_read(pixels, drawn)) stamped = true;
+            if (stamped) memcpy(pose.render, drawn, sizeof drawn);
+        }
     }
     last = pose.timeNs;
     axrpuck_pose_seal(&pose);
@@ -1153,6 +1167,41 @@ bool idleBlank(bool blank) {
     return idle;
 }
 
+// Does each eye's half leave the DPU? Checksums of one frame (upstream dpu_hw_setup_misr: a one-frame count, free running) at both
+// mixers and at the interface, whose input select is 1. Nothing here needs somebody to look through the glasses.
+struct EyeSums {uint32_t lm[2], intf;};
+EyeSums eyeSums() {
+    static constexpr uint32_t kAt[3] = {kMdpLm0 + 0x310, kMdpLm0 + kMdpLmStep + 0x310, kMdpIntf0 + 0x180};
+    uint32_t sum[3];
+    for (uint32_t at : kAt) wr(gMdp, at, 1u << 10);  // clear
+    for (unsigned i = 0; i < 3; ++i) wr(gMdp, kAt[i], 1u << 31 | 1u << 8 | 1 | (i == 2 ? 1u << 24 : 0));
+    IOSleep(50);
+    for (unsigned i = 0; i < 3; ++i) sum[i] = rd(gMdp, kAt[i]) >> 9 & 1 ? rd(gMdp, kAt[i] + 4) : 0;  // 0: no frame was summed
+    for (uint32_t at : kAt) wr(gMdp, at, 0);
+    return {{sum[0], sum[1]}, sum[2]};
+}
+// The border alone, white in no eye, the left, the right, both. True when either eye changes what the interface sends.
+bool eyeBorders(const char *when) {
+    EyeSums s[4];
+    for (unsigned lit = 0; lit < 5; ++lit) {
+        for (unsigned eye = 0; eye < 2; ++eye) {
+            const uint32_t m = kMdpLm0 + eye * kMdpLmStep;
+            const bool white = lit < 4 && (lit >> eye & 1);
+            wr(gMdp, m + 0x1c, white ? 0x03ff03ff : 0);
+            wr(gMdp, m + 0x20, white ? 0x03ff03ff : 0x03ff0000);
+        }
+        ctlFlush(0);
+        IOSleep(40);
+        if (lit == 4) break;  // black again
+        s[lit] = eyeSums();
+        printf("axrpuck dp eyes %s: white %s: lm0 %#x lm1 %#x intf %#x\n", when, lit == 0 ? "none" : lit == 1 ? "left" : lit == 2 ? "right" : "both",
+               s[lit].lm[0], s[lit].lm[1], s[lit].intf);
+    }
+    const bool left = s[1].intf != s[0].intf, right = s[2].intf != s[0].intf;
+    printf("axrpuck dp eyes %s: left %s, right %s\n", when, left ? "sent" : "MISSING", right ? "sent" : "MISSING");
+    return left && right;
+}
+
 void dpuScanout() {
     if (!mdpClockPll()) return;
     if (!gMdp.va && !mapWindow(gMdp, 0xae00000, 0x80000)) {printf("axrpuck dp: mdp map failed\n"); return;}
@@ -1188,6 +1237,10 @@ void dpuScanout() {
     dpuStatus("sent");
     if (!ready) return;
     printf("axrpuck dp: border colour up\n");
+    if (stereo && !eyeBorders("as is")) {
+        for (unsigned eye = 0; eye < 2; ++eye) wr(gMdp, kMdpPp0 + eye * 0x1000 + 0x1c, gPicture->width / 2);  // Android's live value
+        eyeBorders("with the ping-pong width");
+    }
     if (!smmuDisplayPhysical() && !dispDomainInstall()) {printf("axrpuck dp: no path from the display stream to the GOP; not fetching\n"); return;}
     // Display bandwidth, sized like Android's mdss_mdp votes (interconnect_summary): 2.5 GB/s peak on the hf path into the LLCC,
     // 800 MB/s on DDR. Upstream sm8750.c: MM0 = qns_mem_noc_hf (32 B), SH0 = qns_llcc (16 B), MC0 = ebi (4 B); ACV and SH1
@@ -1202,16 +1255,28 @@ void dpuScanout() {
     bw |= axrpuck_rpmh_bcm_vote("MM0", fabric, 32, 0);
     if (bw) {printf("axrpuck dp: bandwidth vote failed (%d); not fetching\n", bw); return;}
     cpuCopyRate("before scanout");
-    // The framebuffer in every eye, centred.
+    // The framebuffer in every eye, centred. x counts across both mixers: the one marked as the right half starts at half the width.
+    // A framebuffer with an eye in each half gives each eye its own; a monitor that replaced the glasses shows the left one's top.
     uint32_t pipes = 0;
+    const bool wide = gScreenWidth == 2 * kEyeWidth;
+    const uint32_t lines = gScreenHeight < gPicture->height ? gScreenHeight : gPicture->height;
     for (unsigned eye = 0; eye < gPicture->eyes; ++eye) {
-        pipeFetch(eye, kGopPa, kGopWidth, kGopHeight, kGopStride, eye, 0, (gPicture->width / gPicture->eyes - kGopWidth) / 2,
-                  (gPicture->height - kGopHeight) / 2);
+        pipeFetch(eye, kGopPa + (wide ? eye * kEyeWidth * 4 : 0), kEyeWidth, lines, gScreenWidth * 4, eye, 0, eye * kEyeWidth,
+                  (gPicture->height - lines) / 2);
         pipes |= 1u << eye;
     }
     unsigned pose = 1;
     PE_parse_boot_argn("dp-pose", &pose, sizeof pose);
     const bool poseRow = stereo && (gPoseRows.va || mapWindow(gPoseRows, kPosePa, 2 * kPoseStep));
+    if (stereo && wide && !gStampRow.va) mapWindow(gStampRow, kGopPa, 0x4000);
+    if (stereo) {
+        ctlFlush(pipes);
+        IOSleep(40);
+        for (unsigned i = 0; i < 3; ++i) {  // the same picture in both eyes: the same sums, unless it changed in between
+            const EyeSums s = eyeSums();
+            printf("axrpuck dp eyes framebuffer: lm0 %#x lm1 %#x intf %#x\n", s.lm[0], s.lm[1], s.intf);
+        }
+    }
     if (poseRow) {
         gPoseAlways = pose == 2;
         poseWrite(0, gPoseAlways);
@@ -1232,7 +1297,7 @@ void dpuScanout() {
     dispDomainFaults("scanout");
     dma0Dump("scanout");
     cpuCopyRate("scanout");
-    printf("axrpuck dp: scanning out the GOP framebuffer (%#x, %ux%u XRGB8888) on the %s\n", kGopPa, kGopWidth, kGopHeight, gPicture->name);
+    printf("axrpuck dp: scanning out the GOP framebuffer (%#x, %ux%u XRGB8888) on the %s\n", kGopPa, gScreenWidth, gScreenHeight, gPicture->name);
     __atomic_store_n(&gStreamUp, 1u, __ATOMIC_RELEASE);
     axrpuck_dp_wake();
     bool blank = false;
@@ -1263,10 +1328,18 @@ void stopStream() {
         wr(gMdp, kMdpIntf0 + 0x00, 0);
         IOSleep(40);
     }
+    // Linux's order (dp_ctrl_push_idle, dp_ctrl_off): idle, main link off, then the controller's reset while the link clocks still run.
+    // Without that reset the link block stays in its video state and the next training pattern never becomes ready (v230).
+    wr(gCtrl, kLink + 0x04, 0x100);
+    IOSleep(20);
     wr(gCtrl, kLink + 0x04, 0);
     wr(gCtrl, kP0 + 0x10, 0);
     wr(gCtrl, kP0 + 0x00, 0);
     wr(gCtrl, kLink + 0x00, rd(gCtrl, kLink + 0x00) & ~1u);
+    wr(gCtrl, kAhb + 0x10, 1);
+    IOSleep(2);
+    wr(gCtrl, kAhb + 0x10, 0);
+    printf("axrpuck dp: link reset (mainlink_ready %#x state %#x)\n", rd(gCtrl, kLink + 0x40), rd(gCtrl, kLink + 0x04));
     branchDisable(kDispPixel0, "dptx0 pixel0");
     branchDisable(kDispLinkIntf, "dptx0 link_intf");
     branchDisable(kDispLink, "dptx0 link");
@@ -1287,6 +1360,7 @@ void stage3() {
     gPicture = axrpuck_dp_pick(edid, edidRead ? sizeof edid : 0);
     printf("axrpuck dp: %s (EDID %s, %02x%02x %02x%02x)\n", gPicture->name, edidRead ? "read" : "not read", edid[8], edid[9], edid[10],
            edid[11]);
+    __atomic_store_n(&gPicked, 1u, __ATOMIC_RELEASE);
     gRate = (force == 0x14 || gPicture->minRate == 0x14) && gDpcd[1] >= 0x14 ? 0x14 : 0x0a;
     if (gDpcd[1] < gPicture->minRate || gLanes != 2) {
         printf("axrpuck dp: sink max rate %#x lanes %u: need %#x x2\n", gDpcd[1], gLanes, gPicture->minRate);
@@ -1412,6 +1486,42 @@ constexpr DpaIo kAudioIo = {linkRead, linkWrite, nullptr};
 }  // namespace
 
 volatile int32_t axrpuck_usb3_phy;
+int axrpuck_dp_wide(void) {return gScreenWidth == 2 * kEyeWidth;}
+// Before the display driver looks at the boot framebuffer (AxrpuckDisplayProbe.cpp): waits for the display on the other end, and gives
+// visionOS a 3840x1200 framebuffer when that is the glasses. Without a display, or for a monitor, everything stays as it was.
+// dp-wide=0: always 1920x1080, the same picture in both eyes.
+// The framebuffer's size when it is not the boot loader's any more. PE_state, which has the boot loader's, is read-only by then.
+extern "C" int axrpuck_dp_screen(uint32_t *width, uint32_t *height) {
+    *width = gScreenWidth;
+    *height = gScreenHeight;
+    return gScreenWidth != kEyeWidth;
+}
+extern "C" void axrpuck_dp_choose_screen(void) {
+    unsigned mode = 0, dsp = 0, wide = 1;
+    PE_parse_boot_argn("dp", &mode, sizeof mode);
+    PE_parse_boot_argn("adsp", &dsp, sizeof dsp);
+    PE_parse_boot_argn("dp-wide", &wide, sizeof wide);
+    if (mode < 4 || !dsp || !wide) return;
+    unsigned tenths = 0;
+    for (; !__atomic_load_n(&gPicked, __ATOMIC_ACQUIRE); ++tenths) {
+        const int32_t state = axrpuck_dp_state;
+        if (tenths >= 200 || (tenths >= 100 && !(state >= 0 && (state & 0x40)))) break;  // 10 s for a display to report itself
+        IOSleep(100);
+    }
+    const bool glasses = __atomic_load_n(&gPicked, __ATOMIC_ACQUIRE) && gPicture->eyes == 2;
+    Window all;
+    if (glasses && mapWindow(all, kGopPa, 2 * kEyeWidth * 1200 * 4)) {
+        volatile uint64_t *word = reinterpret_cast<volatile uint64_t *>(all.va);
+        for (uint32_t i = 0; i < all.size / 8; ++i) word[i] = 0xff000000ff000000ull;
+        __asm__ volatile("dsb sy" ::: "memory");
+        all.map->release();
+        gScreenWidth = 2 * kEyeWidth;
+        gScreenHeight = 1200;
+    }
+    printf("axrpuck dp: visionOS draws %ux%u (%s after %u ms)\n", gScreenWidth, gScreenHeight,
+           !gPicked ? "no display" : glasses ? "glasses" : "monitor", tenths * 100);
+}
+int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_wake(void) {
     uint64_t now;
     absolutetime_to_nanoseconds(mach_absolute_time(), &now);

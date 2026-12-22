@@ -29,11 +29,28 @@ int main(int argc, char **argv)
         assert(info.width == 2 && info.height == 1 && info.bytes == 6 && !info.rle);
         assert(qcom_usb_shot_peek(data, sizeof(data), &offset) == 6);
         assert(!memcmp(data, "\1\2\3\4\5\6", 6));
+        /* A display that changed its size: the new framebuffer replaces the old one, a bad one leaves it in place. */
+        const uint8_t wide[] = {9,8,7,255,6,5,4,255,3,2,1,255};
+        static uint8_t snapshot[9];
+        struct qcom_usb_framebuffer now, next = {wide, sizeof(wide), 3, 1, 12, QCOM_USB_BGRA8888};
+        assert(!qcom_usb_debug_replace_framebuffer(&next, 0, 9));
+        assert(!qcom_usb_debug_replace_framebuffer(&next, snapshot, 8));
+        assert(qcom_usb_debug_framebuffer(&now) && now.width == 2);
+        assert(qcom_usb_shot_capture(9) == 1 && qcom_usb_shot_info(&info) && info.width == 2);
+        assert(qcom_usb_debug_replace_framebuffer(&next, snapshot, sizeof(snapshot)));
+        assert(!qcom_usb_shot_info(&info) && qcom_usb_debug_framebuffer(&now) && now.width == 3);
+        assert(qcom_usb_shot_capture(10) == 1 && qcom_usb_shot_info(&info) && info.bytes == 9);
+        assert(qcom_usb_shot_peek(data, sizeof(data), &offset) == 9 && !memcmp(data, "\7\10\11\4\5\6\1\2\3", 9));
         puts("PASS fixed BGRA adapter, size validation and one-time registration"); return 0;
     }
     assert(!qcom_usb_debug_register_screenshot(0, 0));
     assert(qcom_usb_debug_register_screenshot(capture, &mode));
     assert(!qcom_usb_debug_register_screenshot(capture, &mode));
+    {
+        const uint8_t bgra[] = {3,2,1,255};
+        const struct qcom_usb_framebuffer fb = {bgra, sizeof(bgra), 1, 1, 4, QCOM_USB_BGRA8888};
+        assert(!qcom_usb_debug_replace_framebuffer(&fb, data, sizeof(data)));  /* another provider stays */
+    }
     for (mode = 0; mode < 2; ++mode) {
         uint32_t total = 0;
         assert(qcom_usb_shot_capture(9) == 1 && qcom_usb_shot_info(&info));

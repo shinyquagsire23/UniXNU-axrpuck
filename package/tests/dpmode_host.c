@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../AxrpuckDpMode.h"
+#include "../../xr/VPhoneVisionOSXRPacket.h"
 
 /* The base EDID blocks of the capture card and of the glasses in full mode, read under Android on this puck. */
 static const uint8_t kCard[128] = {
@@ -99,8 +100,9 @@ static void pose(void) {
     double w;
     memcpy(&w, &p.base[3], 8);
     assert(w == 1 && f32(p.render[3]) == 1 && p.illuminationUs == 123465000u && p.crc == tableCrc((const uint8_t *)&p, 156));
-    assert(fabsf(f32(p.leftFov[1]) - atanf(0.422f)) < 1e-6f && fabsf(f32(p.leftFov[0]) + atanf(0.422f)) < 1e-6f);
-    assert(fabsf(f32(p.rightFov[2]) - atanf(0.258f)) < 1e-6f && fabsf(f32(p.rightFov[3]) + atanf(0.258f)) < 1e-6f);
+    /* monado-aura aura_hmd.c, distortion.fov: left, right, up, down */
+    static const float right[4] = {-0.51617420f, 0.50187993f, 0.31486228f, -0.31430134f}, left[4] = {-0.51391670f, 0.50868100f, 0.31378278f, -0.31202582f};
+    for (unsigned i = 0; i < 4; ++i) assert(f32(p.rightFov[i]) == right[i] && f32(p.leftFov[i]) == left[i]);
     uint8_t back[160] = {0};
     for (unsigned x = 0; x < AXRPUCK_POSE_PIXELS; ++x) {
         const uint32_t pixel = axrpuck_pose_pixel(&p, x);
@@ -110,7 +112,25 @@ static void pose(void) {
     assert(!memcmp(back, &p, 160));
 }
 
+/* The compositor's stamp comes back out of its pixels bit for bit, and a damaged one not at all. */
+static void stamps(void) {
+    const float q[4] = {0.1f, -0.2f, 0.3f, 0.9273618f};
+    vphone_openxr_frame_stamp_t stamp;
+    uint32_t pixels[AXRPUCK_STAMP_PIXELS], got[4] = {0};
+    vphone_openxr_frame_stamp_encode(&stamp, 0, 7, q);
+    vphone_openxr_frame_stamp_encode_barcode_bgra(&stamp, pixels);
+    assert(axrpuck_stamp_read(pixels, got) && !memcmp(got, stamp.head_quat, 16));
+    for (unsigned i = 0; i < AXRPUCK_STAMP_PIXELS; ++i) {
+        pixels[i] ^= 0x00ffffffu;
+        assert(!axrpuck_stamp_read(pixels, got));
+        pixels[i] ^= 0x00ffffffu;
+    }
+    memset(pixels, 0, sizeof pixels);
+    assert(!axrpuck_stamp_read(pixels, got));
+}
+
 int main(void) {
+    stamps();
     picks();
     monitorAsBefore();
     glassesAsAndroid();

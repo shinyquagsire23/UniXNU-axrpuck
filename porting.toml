@@ -93,14 +93,14 @@ evidence = [
 id = "display"
 status = "implemented"
 components = ["GopFramebuffer"]
-paths = ["package/AxrpuckDp.cpp", "package/AxrpuckDisplay*.cpp", "package/AxrpuckDispfw.cpp", "package/AxrpuckAltmode.c", "package/AxrpuckI2c.cpp", "package/AxrpuckDashboard.cpp", "package/AxrpuckPst.cpp", "package/AxrpuckMsg.cpp", "package/AxrpuckScodec.cpp", "package/AxrpuckCcdrm.cpp", "scripts/build-axrpuck-legacy-display.py", "scripts/legacy-display-24A446.json"]
+paths = ["package/AxrpuckDp.cpp", "package/AxrpuckDisplay*.cpp", "package/AxrpuckDispfw.cpp", "package/AxrpuckAltmode.c", "package/AxrpuckI2c.cpp", "package/AxrpuckDashboard.cpp", "package/AxrpuckPst.cpp", "package/AxrpuckMsg.cpp", "package/AxrpuckScodec.cpp", "package/AxrpuckCcdrm.cpp", "scripts/build-axrpuck-legacy-display.py", "scripts/legacy-display-24A446.json", "scripts/inject-dylib.py", "xr/**"]
 inputs = ["No panel. DisplayPort alt mode on USB-C port 0 (MDSS0, 2 lanes), HPD and pin assignment from the ADSP."]
-configuration = ["adsp=2 ucsi=1 dp=4: the DPU scans a 1920x1080 60 Hz RGB framebuffer out over DisplayPort; compositor swaps are copied into it by the CPU."]
+configuration = ["adsp=2 ucsi=1 dp=4: the DPU scans a 60 Hz RGB framebuffer out over DisplayPort, 1920x1080 for a monitor or 3840x1200 side by side for the glasses (chosen from the EDID at start-up); compositor swaps are copied into it by the CPU."]
 procedure = ["Boot with adsp=2 ucsi=1 dp=4 and a DisplayPort sink on port 0."]
-findings = ["Full-frame scanout needs RPMh bandwidth votes; without them the DPU underflows and CPU memory throughput collapses.", "The bootloader leaves UBWC and CDP state in DMA0 that must be cleared for a linear framebuffer.", "The compositor starts only with stand-ins for the headset's display services and the virtual RealityDevice product ID."]
+findings = ["Full-frame scanout needs RPMh bandwidth votes; without them the DPU underflows and CPU memory throughput collapses.", "The bootloader leaves UBWC and CDP state in DMA0 that must be cleared for a linear framebuffer.", "The compositor starts only with stand-ins for the headset's display services and the virtual RealityDevice product ID.", "RealityKit fills the second eye's slice only through vertex amplification.", "backboardd's sandbox maps no library from /usr/libexec, so the stereo library lives in the Metal driver's bundle."]
 completion = ["The visionOS Home View is visible on a DisplayPort sink."]
-limits = ["Mono 1080p60 on a monitor; the glasses' side-by-side mode is not driven.", "Copies are not synchronized with scanout, so frames can tear."]
-next_action = ["Drive the glasses at 3840x1200 side by side."]
+limits = ["60 Hz only on the glasses.", "What is plugged in at start-up decides the mode; changing it needs a restart.", "Copies are not synchronized with scanout, so frames can tear."]
+next_action = ["Drive the glasses at 72 and 90 Hz (YUV 4:2:2)."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
 ]
@@ -115,8 +115,8 @@ configuration = ["touch (default 3) publishes a pointer with scrolling; buttons 
 procedure = ["Move the pointer and open an app from the Home View; press home to return."]
 findings = ["visionOS takes the board for a virtual device and drops pointer events until its trackpad support flag is set.", "The Crown service needs an inner physical HID collection, or no event leaves the kernel."]
 completion = ["The pointer, scrolling, home and Crown turns work in visionOS."]
-limits = ["No head, eye or hand tracking.", "The top button has no equivalent."]
-next_action = ["Read the glasses' IMU for head tracking."]
+limits = ["Head tracking on the glasses is rotation only; no eye or hand tracking.", "The top button has no equivalent."]
+next_action = ["Add head position (6DoF)."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckTouchHid.cpp", result = "HID pointer service." },
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
@@ -164,7 +164,7 @@ configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that mea
 procedure = ["Boot with aud=1 and the audio add-on; trigger an interface sound and read the driver's peak meter."]
 findings = ["A union mount lists a replaced bundle twice, so VirtualAudio is mounted over its bundle, not its folder."]
 completion = ["Interface sounds are audible on the DisplayPort sink."]
-limits = ["About 80 ms behind the picture, not reported to CoreAudio.", "Sound does not come back after the display is replugged."]
+limits = ["Sound on the glasses' USB speakers is measured but nobody has listened yet.", "About 80 ms behind the picture, not reported to CoreAudio.", "Sound does not come back after the display is replugged."]
 next_action = ["Play media in an app; report the output latency."]
 evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
@@ -209,7 +209,7 @@ paths = ["drivers/QcomXnuUsbDebug/**", "scripts/build-axrpuck-usb-debug.py", "re
 inputs = ["No UART. USB port 1 and a RAM mailbox at 0xc1500000."]
 configuration = ["niobe-top=8 reports the busiest threads, free memory and the largest processes every 30 s.", "qcom-usb-debug=1 streams the kernel log over a USB serial port; qcom-usb-ctl=1 accepts control commands from the host, including screenshots and reset."]
 procedure = ["Attach a host to port 1 and read the serial device from boot."]
-findings = ["DRAM does not survive a reset, so a log must leave the device before one.", "niobe-panic-reset=1 drains the log and resets after a panic."]
+findings = ["DRAM does not survive a reset, so a log must leave the device before one.", "niobe-panic-reset=1 drains the log and resets after a panic.", "Screenshots follow the display mode: the USB side takes a new framebuffer when the glasses' 3840x1200 one replaces the firmware's."]
 completion = ["Kernel and unified logs are readable from the host for the whole boot."]
 limits = ["The mailbox is readable only when firmware chainloads Android without a reset."]
 next_action = ["Keep the USB link alive across host reconnects."]

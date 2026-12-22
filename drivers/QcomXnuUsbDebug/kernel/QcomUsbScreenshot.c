@@ -69,6 +69,20 @@ int qcom_usb_debug_register_framebuffer(const struct qcom_usb_framebuffer *fb)
     __atomic_store_n(&provider_state, 2u, __ATOMIC_RELEASE);
     return 1;
 }
+int qcom_usb_debug_replace_framebuffer(const struct qcom_usb_framebuffer *fb, uint8_t *buffer, size_t bytes)
+{
+    unsigned state = __atomic_load_n(&provider_state, __ATOMIC_ACQUIRE);
+    uint8_t *const old = pixels;
+    const size_t old_capacity = pixels_capacity;
+    if (!buffer || (state != 0u && (state != 2u || provider != copy_fixed)) ||
+        !__atomic_compare_exchange_n(&provider_state, &state, 3u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
+    ready = 0; pixels = buffer; pixels_capacity = bytes;
+    __atomic_store_n(&provider_state, 0u, __ATOMIC_RELEASE);
+    if (qcom_usb_debug_register_framebuffer(fb)) return 1;
+    pixels = old; pixels_capacity = old_capacity;
+    __atomic_store_n(&provider_state, state, __ATOMIC_RELEASE);
+    return 0;
+}
 int qcom_usb_debug_framebuffer(struct qcom_usb_framebuffer *fb)
 {
     if (!fb || __atomic_load_n(&provider_state, __ATOMIC_ACQUIRE) != 2u || provider != copy_fixed) return 0;

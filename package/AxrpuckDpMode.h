@@ -105,15 +105,16 @@ static inline uint32_t axrpuck_pose_crc(const uint8_t *bytes, unsigned count) {
     return crc;
 }
 
-/* Looking straight ahead from the origin, with the glasses' field of view (tangents 0.422 across, 0.258 up and down). */
+/* Looking straight ahead from the origin, with the field of view of the glasses' factory calibration (verified_fov, as in monado-aura's
+ * aura_hmd.c), in radians: right -0.516174 0.501880 0.314862 -0.314301, left -0.513917 0.508681 0.313783 -0.312026. */
 static inline void axrpuck_pose_forward(struct AxrpuckPose *p, uint64_t timeNs, uint64_t lightNs) {
-    static const uint32_t fov[4] = {0xbecc7493u, 0x3ecc7493u, 0x3e8146deu, 0xbe8146deu};
+    static const uint32_t right[4] = {0xbf0423feu, 0x3f007b34u, 0x3ea135a1u, 0xbea0ec1bu}, left[4] = {0xbf03900bu, 0x3f0238ebu, 0x3ea0a823u, 0xbe9fc1d9u};
     __builtin_memset(p, 0, sizeof *p);
     p->render[3] = 0x3f800000u;
     p->base[3] = 0x3ff0000000000000ull;
     p->timeNs = timeNs;
     p->illuminationUs = (uint32_t)(lightNs / 1000);
-    for (unsigned i = 0; i < 4; ++i) p->rightFov[i] = p->leftFov[i] = fov[i];
+    for (unsigned i = 0; i < 4; ++i) {p->rightFov[i] = right[i]; p->leftFov[i] = left[i];}
 }
 // The same for a head turned by q (x, y, z, w), measured at timeNs.
 static inline void axrpuck_pose_turn(struct AxrpuckPose *p, const double q[4], uint64_t timeNs) {
@@ -127,5 +128,27 @@ static inline void axrpuck_pose_turn(struct AxrpuckPose *p, const double q[4], u
 static inline void axrpuck_pose_seal(struct AxrpuckPose *p) {p->crc = axrpuck_pose_crc((const uint8_t *)p, AXRPUCK_POSE_BYTES - 4);}
 static inline uint32_t axrpuck_pose_pixel(const struct AxrpuckPose *p, unsigned x) {
     return ((const uint8_t *)p)[x / 8] >> (x % 8) & 1 ? 0xffffffffu : 0xff000000u;
+}
+
+/* The pose a stereo picture was drawn for, as the compositor leaves it in the picture's first pixels: vphone-cli's 40-byte frame stamp
+ * (xr/VPhoneVisionOSXRPacket.h), one pixel per bit, highest bit first. Copies the quaternion's floats (x y z w) when it is intact. */
+enum {AXRPUCK_STAMP_BYTES = 40, AXRPUCK_STAMP_PIXELS = 320, AXRPUCK_STAMP_MAGIC = 0x56505053, AXRPUCK_STAMP_VERSION = 1, AXRPUCK_STAMP_QUAT = 16};
+static inline int axrpuck_stamp_read(const uint32_t pixels[AXRPUCK_STAMP_PIXELS], uint32_t render[4]) {
+    uint8_t raw[AXRPUCK_STAMP_BYTES];
+    uint32_t head[2], sum, crc = 0xffffffffu;
+    for (unsigned i = 0; i < AXRPUCK_STAMP_BYTES; ++i) {
+        raw[i] = 0;
+        for (unsigned b = 0; b < 8; ++b) raw[i] = (uint8_t)(raw[i] << 1 | (pixels[i * 8 + b] >> 15 & 1));  /* green, at least half */
+    }
+    __builtin_memcpy(head, raw, 8);
+    if (head[0] != AXRPUCK_STAMP_MAGIC || head[1] != AXRPUCK_STAMP_VERSION) return 0;
+    for (unsigned i = 0; i < AXRPUCK_STAMP_BYTES - 4; ++i) {
+        crc ^= raw[i];
+        for (unsigned b = 0; b < 8; ++b) crc = crc & 1 ? crc >> 1 ^ 0xedb88320u : crc >> 1;
+    }
+    __builtin_memcpy(&sum, raw + AXRPUCK_STAMP_BYTES - 4, 4);
+    if (sum != ~crc) return 0;
+    __builtin_memcpy(render, raw + AXRPUCK_STAMP_QUAT, 16);
+    return 1;
 }
 #endif

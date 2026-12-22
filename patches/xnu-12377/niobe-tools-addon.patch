@@ -1,0 +1,37 @@
+niobe-tools-addon.patch: the board's own programs from the add-on (/private/var/ngpu/tools) over /usr/libexec on a bridge boot.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9623,6 +9623,24 @@ niobe_bridge_feature_flags(proc_t p, user_addr_t scrat
+ 		error = native_gpu_addon_write(NIOBE_FEATURE_FLAGS, (const uint8_t *)text, sizeof(text) - 1, 0644, ctx);
+ 	}
+ 	printf("niobe bridge: feature flags %s (%d)\n", error ? "failed" : "written", error);
++}
++
++/* The add-on's tools directory, when it has one, over /usr/libexec and over the Data volume's overlay of the same place: board programs
++ * that change without a new Data image (tools/puck_logconsole as DumpPanic, tools/puck_glassesd as mtmergeprops). The launch constraint waiver for
++ * overlay binaries covers them. */
++extern void axrpuck_display_publish(void);
++static void
++niobe_bridge_tools(proc_t p, user_addr_t scratch)
++{
++	static const char source[] = "/private/var/ngpu/tools", point[] = "/usr/libexec";
++	uint32_t enabled = 0;
++	volatile int stage = 0, status = 0;
++	if (!PE_parse_boot_argn("niobe-bridge-overlays", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	native_gpu_addon_mount(p, scratch, 0x600, source, sizeof(source), point, sizeof(point), "/usr/libexec/xpcproxy",
++	    "/usr/libexec/mtmergeprops", &stage, &status);
++	printf("niobe bridge: tools mount %s stage %d status %d\n", point, stage, status);
+ }
+ 
+ static int
+@@ -9640,6 +9658,8 @@ niobe_bridge_volumes(proc_t p, user_addr_t scratch)
+ 	if (!error) {
+ 		niobe_bridge_overlays(p, scratch);
+ 		niobe_bridge_gpu_addon(p, scratch);
++		niobe_bridge_tools(p, scratch);
++		axrpuck_display_publish(); /* the DSP that finds the display has its firmware now */
+ 		niobe_bridge_audio(p, scratch);
+ 		niobe_bridge_launchd_disable(p, scratch);
+ 		niobe_bridge_feature_flags(p, scratch);
