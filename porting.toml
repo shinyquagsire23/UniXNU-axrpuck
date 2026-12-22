@@ -160,15 +160,15 @@ status = "planned"
 components = []
 paths = ["package/AxrpuckAudio*", "package/AxrpuckDpAudio*", "package/AxrpuckGpr*", "hal/**", "scripts/build-axrpuck-audio.py", "scripts/check-dpaudio-host.py"]
 inputs = ["No speaker on the puck; audio goes to the DisplayPort sink or the glasses."]
-configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that measures the mix and discards it.", "dpaud=1 (with adsp=2 ucsi=1 dp=4) is meant to play it over DisplayPort, dpaud=2 a test tone first; neither has run on the puck yet."]
+configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that measures the mix and discards it.", "dpaud=1 (with adsp=2 ucsi=1 dp=4) plays it over DisplayPort through the audio DSP, dpaud=2 a 30 s test tone first."]
 procedure = ["Boot with aud=1 and the audio add-on; trigger an interface sound and read the driver's peak meter."]
 findings = ["A union mount lists a replaced bundle twice, so VirtualAudio is mounted over its bundle, not its folder."]
 completion = ["Interface sounds are audible on the DisplayPort sink."]
-limits = ["No audible output.", "DisplayPort playback is host tested only."]
-next_action = ["Boot with dpaud=3, then dpaud=2, and listen for the tone on the DisplayPort sink."]
+limits = ["About 80 ms behind the picture, not reported to CoreAudio.", "Sound does not come back after the display is replugged."]
+next_action = ["Play media in an app; report the output latency."]
 evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
-  { kind = "source", reference = "package/AxrpuckDpAudio.cpp", result = "DisplayPort playback through the ADSP, not run yet." },
+  { kind = "source", reference = "package/AxrpuckDpAudio.cpp", result = "DisplayPort playback through the ADSP: 48000 frames/s for nine minutes, no stall; the test tone was heard on the monitor and visionOS's own sound was recorded from the port." },
 ]
 
 [[area]]

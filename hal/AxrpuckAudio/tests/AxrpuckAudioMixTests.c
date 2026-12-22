@@ -47,7 +47,28 @@ int main(void) {
     AXAudioMixBlock(&mix, (float[4]){0}, 1, 2200);
     float loud[4] = {NAN, 4.0f, -INFINITY, -8.0f};
     AXAudioMixBlock(&mix, loud, 1, 2300);
-    CHECK(loud[0] > 0.75f && loud[0] < 1.0f && loud[1] < -0.75f && loud[1] > -1.0f);
+    CHECK(loud[0] > 0.37f && loud[0] < 0.38f && loud[1] < -0.74f && loud[1] > -0.76f);
+
+    // The limiter keeps the balance between the sides, holds the ceiling, and is gone again after a second of quiet sound.
+    AXAudioMix loudMix;
+    AXAudioMixInit(&loudMix, 2.0f);
+    for (int round = 0; round < 101; round++) {
+        float level = round ? 0.05f : 0.5f;
+        for (int i = 0; i < 480; i++) {
+            float x = level * sinf((float)i * 0.0654498f);
+            block[i * 4] = block[i * 4 + 1] = x;
+            block[i * 4 + 2] = block[i * 4 + 3] = x / 2;
+        }
+        AXAudioMixBlock(&loudMix, block, 480, 1);
+        float left = 0, right = 0;
+        for (int i = 0; i < 480; i++) {
+            left = fmaxf(left, fabsf(block[i * 2]));
+            right = fmaxf(right, fabsf(block[i * 2 + 1]));
+        }
+        CHECK(left <= 0.7501f && fabsf(right - left / 2) < 0.01f);
+        if (round == 0) CHECK(left > 0.74f);
+        if (round == 100) CHECK(fabsf(left - 0.2f) < 0.002f);
+    }
 
     AXAudioMixReset(&mix);
     c = AXAudioMixTake(&mix);

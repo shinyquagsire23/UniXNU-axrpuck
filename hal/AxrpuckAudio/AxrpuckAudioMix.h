@@ -12,6 +12,8 @@ typedef struct {
     float appliedGain;
     /// Applied when the four crossover channels are recombined.
     float makeupGain;
+    /// The limiter's gain, 0 to 1 (I/O thread only).
+    float limit;
     /// Since the last start.
     _Atomic uint64_t frames, blocks;
     /// Largest samples since the last take: the HAL's mix, and the stereo result.
@@ -31,7 +33,7 @@ void AXAudioMixReset(AXAudioMix *mix);
 void AXAudioMixSetGain(AXAudioMix *mix, float gain);
 
 /// Folds `frames` frames of four-channel Float32 (left woofer, left tweeter, right woofer, right tweeter, the output of AID10001's
-/// speaker_general.dspg) in place to interleaved stereo, applies the gain and counts the block. The stereo result is what a real
+/// speaker_general.dspg) in place to interleaved stereo, limits it, applies the gain and counts the block. The stereo result is what a real
 /// output would be handed.
 void AXAudioMixBlock(AXAudioMix *mix, float *samples, uint32_t frames, uint64_t now);
 

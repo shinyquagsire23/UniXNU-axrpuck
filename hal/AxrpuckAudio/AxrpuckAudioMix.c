@@ -25,6 +25,9 @@ static void raise(_Atomic uint32_t *slot, float candidate) {
     }
 }
 
+/// The limiter turns both sides down together as soon as one would pass the ceiling and comes back over about 0.2 s at 48 kHz.
+static const float kCeiling = 0.75f, kRelease = 1.0f / (0.2f * 48000);
+
 /// Linear up to 0.75, then bounded below 1.
 static float softClip(float sample) {
     float magnitude = fabsf(sample);
@@ -40,6 +43,7 @@ void AXAudioMixInit(AXAudioMix *mix, float makeupGain) {
     atomic_init(&mix->gainBits, bitsOf(1.0f));
     mix->appliedGain = 1.0f;
     mix->makeupGain = makeupGain;
+    mix->limit = 1.0f;
 }
 
 void AXAudioMixReset(AXAudioMix *mix) {
@@ -72,8 +76,15 @@ void AXAudioMixBlock(AXAudioMix *mix, float *samples, uint32_t frames, uint64_t 
             inPeak = fmaxf(inPeak, fabsf(quad[channel]));
         }
         gain += step;
-        float left = softClip((quad[0] + quad[1]) * mix->makeupGain) * gain;
-        float right = softClip((quad[2] + quad[3]) * mix->makeupGain) * gain;
+        float left = (quad[0] + quad[1]) * mix->makeupGain;
+        float right = (quad[2] + quad[3]) * mix->makeupGain;
+        float peak = fmaxf(fabsf(left), fabsf(right));
+        mix->limit += (1 - mix->limit) * kRelease;
+        if (peak * mix->limit > kCeiling) {
+            mix->limit = kCeiling / peak;
+        }
+        left = softClip(left * mix->limit) * gain;
+        right = softClip(right * mix->limit) * gain;
         outPeak = fmaxf(outPeak, fmaxf(fabsf(left), fabsf(right)));
         samples[(size_t)frame * 2] = left;
         samples[(size_t)frame * 2 + 1] = right;
