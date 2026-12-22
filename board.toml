@@ -99,8 +99,10 @@ kernel_args = ["rd=disk0s1", "dyld_flags=0x8", "debug=0x12014e", "serial=3", "cp
 chip_id = "8142"
 unique_chip_id = "required"
 # XNU's memory window. The 256 MiB default cannot hold the kernel and a 232 MiB RAM root. 2 GiB fits only above 4 GiB
-# (HLOS_RAM_8 0x8c0000000, 5 GiB, is the first run that large); DarwinBoot picks the largest conventional run.
-owned_memory_size = "0x100000000"
+# (HLOS_RAM_8 0x8c0000000, 5 GiB, is the first run that large); DarwinBoot picks the largest conventional run. HLOS_RAM_9
+# (0xa00000000, 8 GiB) follows it without a gap, so the run is 13 GiB; with 4 KiB pages XNU's bootstrap tables map 6 GiB at
+# most. 4 GiB ran out when backboardd compiled its shaders again after a Turnip change (v216).
+owned_memory_size = "0x170000000"
 # Bridge root: the OS partition of tools/puck_usbdisk's composite disk (GPT partition GUID uuid5(NS, "partition\0OS\0size")
 # of the visionOS 24N124 System image). IOGUIDPartitionScheme publishes it as the "UUID" of disk0s1; APFS mounts the
 # container through it. Overrides the OS profile's volume UUID.

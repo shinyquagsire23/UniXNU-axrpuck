@@ -1,0 +1,31 @@
+niobe: a larger share of the kernel map for the shared data range, which holds the GPU's buffers. With a 5.75 GiB memory
+window the three equal ranges were 2819M each, and backboardd was refused White Sands' textures (v218).
+
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -3053,6 +3053,13 @@ kmem_add_extra_claims(struct mach_vm_range km_range)
+ 	 * divide the available VA by 7.
+ 	 */
+ 	ptr_range_size = free_size / (kmem_ptr_ranges * 2 + 1);
++	/*
++	 * niobe: every GPU buffer is mapped in the shared data range (IOBufferMemoryDescriptor), and a larger memory window
++	 * leaves less address space for all of them: with equal thirds it ran out at 2819M. The other two get 1.5 GiB at
++	 * most, the shared range the rest.
++	 */
++	const vm_map_size_t niobe_range_max = 1536ull << 20;
++	ptr_range_size = MIN(ptr_range_size, niobe_range_max);
+ 	ptr_range_size = round_page(ptr_range_size);
+ 
+ 	/* Less any necessary allocation padding... */
+@@ -3107,8 +3114,9 @@ kmem_add_extra_claims(struct mach_vm_range km_range)
+ 	 * these sizes to page size, and we need to make sure we never
+ 	 * exceed the remaining allocable space we divided.
+ 	 */
+-	shared_data_range_size = data_range_size =
+-	    trunc_page(data_range_size / 2);
++	shared_data_range_size = data_range_size;
++	data_range_size = trunc_page(MIN(data_range_size / 2, niobe_range_max));
++	shared_data_range_size = trunc_page(shared_data_range_size - data_range_size);
+ 
+ 	/* Less any necessary allocation padding... */
+ 	data_range_size = kmem_allocation_to_claim_size(data_range_size);

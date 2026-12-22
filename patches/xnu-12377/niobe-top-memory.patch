@@ -1,0 +1,55 @@
+niobe: niobe-top=N also prints free, wired and compressed memory and the N processes with the largest physical
+footprint (v216 ran out of memory with nothing in the log to say who took it). DEVELOPMENT/DEBUG, arm64 only.
+
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -10982,6 +10982,42 @@ niobe_top_by_tid(const void *a, const void *b)
+ 	return x->tid < y->tid ? -1 : x->tid > y->tid;
+ }
+ 
++/* Memory beside the CPU times: free, wired and compressed pages, and the `shown` tasks with the largest physical footprint. */
++static void
++niobe_top_memory(unsigned int shown)
++{
++	enum { NIOBE_TOP_TASKS = 16 };
++	struct { uint64_t bytes; int pid; char name[20]; } top[NIOBE_TOP_TASKS] = {};
++	uint64_t sum = 0;
++	task_t task;
++
++	shown = MIN(shown, NIOBE_TOP_TASKS);
++	lck_mtx_lock(&tasks_threads_lock);
++	queue_iterate(&tasks, task, task_t, tasks) {
++		void *bsd = get_bsdtask_info(task);
++		uint64_t bytes = get_task_phys_footprint(task);
++		unsigned int k = shown;
++
++		sum += task == kernel_task ? 0 : bytes;
++		while (k > 0 && top[k - 1].bytes < bytes) {
++			k--;
++		}
++		if (k == shown) {
++			continue;
++		}
++		memmove(&top[k + 1], &top[k], (shown - k - 1) * sizeof(top[0]));
++		top[k].bytes = bytes;
++		top[k].pid = task == kernel_task ? 0 : bsd != NULL ? proc_pid(bsd) : -1;
++		strlcpy(top[k].name, task == kernel_task ? "kernel_task" : bsd != NULL ? proc_name_address(bsd) : "?", sizeof(top[k].name));
++	}
++	lck_mtx_unlock(&tasks_threads_lock);
++	printf("niobe mem: free %llu wired %llu compressor %llu MiB; processes %llu MiB\n", ptoa_64(vm_page_free_count) >> 20,
++	    ptoa_64(vm_page_wire_count) >> 20, ptoa_64(VM_PAGE_COMPRESSOR_COUNT) >> 20, sum >> 20);
++	for (unsigned int k = 0; k < shown && top[k].bytes != 0; k++) {
++		printf("niobe mem: %s[%d] %llu MiB\n", top[k].name, top[k].pid, top[k].bytes >> 20);
++	}
++}
++
+ void niobe_top_report(unsigned int shown);
+ void
+ niobe_top_report(unsigned int shown)
+@@ -11079,5 +11115,6 @@ niobe_top_report(unsigned int shown)
+ 	}
+ 	before_count = count;
+ 	before_at = at;
++	niobe_top_memory(shown);
+ }
+ #endif

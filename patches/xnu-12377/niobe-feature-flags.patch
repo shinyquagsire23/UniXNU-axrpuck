@@ -1,30 +1,36 @@
-niobe-feature-flags.patch: on a bridge boot, the feature flag that lets visionOS offer environments on a device it takes for a virtual one
-is written into Data before launchd starts (niobe-feature-flags=0 leaves it out).
+niobe-feature-flags.patch: on a bridge boot, two feature flags are written into Data before launchd starts (niobe-feature-flags=0 leaves
+them out): one lets visionOS offer environments on a device it takes for a virtual one, the other avoids locationd's start-up crash.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9551,7 +9551,44 @@
- 		    strlen(mounts[i].point) + 1, mounts[i].visible, mounts[i].own, &stage, &status);
- 		printf("niobe bridge: audio mount %s stage %d status %d\n", mounts[i].point, stage, status);
- 		error = status;
-+	}
-+}
-+
+@@ -9554,6 +9554,77 @@
+ 	}
+ }
+ 
 +/*
 + * niobe-feature-flags=0 leaves this out. visionOS takes this board for a virtual device (vmm-present, product-id), and the Home View then
 + * offers environments only with the feature flag RealityEnvironment/ShowEnvironmentsOnSimulator (vphone-cli,
-+ * Research/Firmware/visionos_environments.md). libfeatureflags reads /Library/Preferences/FeatureFlags (Data's /private/var/preferences)
-+ * over the system's own files. A Settings.plist that is not this one is left alone.
++ * Research/Firmware/visionos_environments.md). CoreLocation/CLAutoCohort off keeps locationd out of the queue code that crashes it at
++ * start-up on iOS 27 (vphone-cli, Research/Guest/locationd_27_0_1_startup_race.md; the same fault here, v212). libfeatureflags reads
++ * /Library/Preferences/FeatureFlags (Data's /private/var/preferences) over the system's own files. An earlier version of this file is
++ * replaced; any other Settings.plist is left alone.
 + */
 +#define NIOBE_FEATURE_FLAGS "/private/var/preferences/FeatureFlags/Settings.plist"
++#define NIOBE_FEATURE_FLAGS_HEAD "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
++	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" \
++	"<plist version=\"1.0\">\n<dict>\n"
++#define NIOBE_FEATURE_FLAGS_ENVIRONMENTS "\t<key>RealityEnvironment</key>\n\t<dict>\n\t\t<key>ShowEnvironmentsOnSimulator</key>\n" \
++	"\t\t<dict>\n\t\t\t<key>Enabled</key>\n\t\t\t<true/>\n\t\t</dict>\n\t</dict>\n"
++#define NIOBE_FEATURE_FLAGS_TAIL "</dict>\n</plist>\n"
 +
 +static void
 +niobe_bridge_feature_flags(proc_t p, user_addr_t scratch)
 +{
-+	static const char text[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-+	    "<plist version=\"1.0\">\n<dict>\n\t<key>RealityEnvironment</key>\n\t<dict>\n\t\t<key>ShowEnvironmentsOnSimulator</key>\n"
-+	    "\t\t<dict>\n\t\t\t<key>Enabled</key>\n\t\t\t<true/>\n\t\t</dict>\n\t</dict>\n</dict>\n</plist>\n";
++	static const char text[] = NIOBE_FEATURE_FLAGS_HEAD
++	    "\t<key>CoreLocation</key>\n\t<dict>\n\t\t<key>CLAutoCohort</key>\n"
++	    "\t\t<dict>\n\t\t\t<key>Enabled</key>\n\t\t\t<false/>\n\t\t</dict>\n\t</dict>\n"
++	    NIOBE_FEATURE_FLAGS_ENVIRONMENTS NIOBE_FEATURE_FLAGS_TAIL;
++	static const char text_v210[] = NIOBE_FEATURE_FLAGS_HEAD NIOBE_FEATURE_FLAGS_ENVIRONMENTS NIOBE_FEATURE_FLAGS_TAIL;
 +	uint32_t enabled = 1;
 +	if (PE_parse_boot_argn("niobe-feature-flags", &enabled, sizeof(enabled)) && !enabled) {
 +		return;
@@ -32,23 +38,50 @@ is written into Data before launchd starts (niobe-feature-flags=0 leaves it out)
 +	vfs_context_t ctx = vfs_context_current();
 +	vnode_t vp = NULLVP;
 +	int error = vnode_open(NIOBE_FEATURE_FLAGS, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
-+	if (error != ENOENT) {
-+		int same = !error && native_gpu_addon_equal(vp, (const uint8_t *)text, sizeof(text) - 1, 0644, ctx);
++	if (!error) {
++		/* Contents only: the system gives the file another mode after the first boot. */
++		char have[sizeof(text)] = {0};
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_WANTED(&va, va_data_size);
++		VATTR_WANTED(&va, va_mode);
++		int resid = 0;
++		error = vnode_getattr(vp, &va, ctx);
 +		if (!error) {
-+			vnode_close(vp, FREAD, ctx);
++			error = vn_rdwr(UIO_READ, vp, have, (int)sizeof(have), 0, UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid,
++			    vfs_context_proc(ctx));
 +		}
-+		printf("niobe bridge: feature flags %s (%d)\n", same ? "unchanged" : "left alone: another file is there", error);
++		vnode_close(vp, FREAD, ctx);
++		if (error) {
++			printf("niobe bridge: feature flags not readable (%d)\n", error);
++			return;
++		}
++		const size_t length = sizeof(have) - (size_t)resid;
++		if (length == sizeof(text) - 1 && !memcmp(have, text, length)) {
++			printf("niobe bridge: feature flags unchanged\n");
++			return;
++		}
++		if (length != sizeof(text_v210) - 1 || memcmp(have, text_v210, length)) {
++			printf("niobe bridge: feature flags left alone: another file is there (%lld bytes, mode 0%o, starts %02x%02x%02x%02x)\n",
++			    (long long)va.va_data_size, (unsigned)va.va_mode & 07777, (uint8_t)have[0], (uint8_t)have[1], (uint8_t)have[2],
++			    (uint8_t)have[3]);
++			return;
++		}
++	} else if (error != ENOENT) {
++		printf("niobe bridge: feature flags not readable (%d)\n", error);
 +		return;
 +	}
 +	error = native_gpu_addon_parents(p, scratch, NIOBE_FEATURE_FLAGS);
 +	if (!error) {
 +		error = native_gpu_addon_write(NIOBE_FEATURE_FLAGS, (const uint8_t *)text, sizeof(text) - 1, 0644, ctx);
- 	}
++	}
 +	printf("niobe bridge: feature flags %s (%d)\n", error ? "failed" : "written", error);
- }
- 
++}
++
  static int
-@@ -9571,6 +9608,7 @@
+ niobe_bridge_volumes(proc_t p, user_addr_t scratch)
+ {
+@@ -9571,6 +9642,7 @@
  		niobe_bridge_gpu_addon(p, scratch);
  		niobe_bridge_audio(p, scratch);
  		niobe_bridge_launchd_disable(p, scratch);

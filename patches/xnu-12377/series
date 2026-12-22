@@ -60,3 +60,7 @@ iokit-power-parent.patch
 niobe-preemption-report.patch
 # RealityEnvironment/ShowEnvironmentsOnSimulator in Data's feature-flag settings: environments on a device taken for a virtual one.
 niobe-feature-flags.patch
+# niobe-top=N: memory and the largest processes too.
+niobe-top-memory.patch
+# The kernel map's shared data range, where GPU buffers are mapped, gets what the other two do not need.
+niobe-kmem-shared-range.patch
