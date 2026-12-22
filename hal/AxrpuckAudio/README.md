@@ -1,8 +1,10 @@
 # AxrpuckAudio.driver
 
 The CoreAudio HAL device of the puck on visionOS (boot argument `aud=1`): one speaker, UID `PuffinOutput`, 48 kHz, four Float32
-channels, which VirtualAudio builds its speaker route on. For now it is a clocked null sink: it takes the mix in real time, folds it to
-stereo, measures it and drops it. `package/AxrpuckAudio.cpp` is the kernel service it opens (host clock constant, console lines).
+channels, which VirtualAudio builds its speaker route on. It takes the mix in real time, folds it to stereo, measures it and, with
+the boot argument `dpaud=1` or `2`, writes it to the ring (`package/AxrpuckAudioRing.h`) that `package/AxrpuckDpAudio.cpp` plays over
+DisplayPort through the audio DSP; without it, the device is a clocked null sink. `package/AxrpuckAudio.cpp` is the kernel service it
+opens (host clock constant, console lines, the ring). The ring adds about 80 ms that the device does not report as latency yet.
 
 Ported from vphone-cli's VirtIOSound plug-in (https://github.com/Lakr233/vphone-cli, MIT, `LICENSE.vphone-cli`):
 

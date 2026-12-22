@@ -158,16 +158,17 @@ evidence = [
 id = "audio"
 status = "planned"
 components = []
-paths = ["package/AxrpuckAudio*", "hal/**", "scripts/build-axrpuck-audio.py"]
+paths = ["package/AxrpuckAudio*", "package/AxrpuckDpAudio*", "package/AxrpuckGpr*", "hal/**", "scripts/build-axrpuck-audio.py", "scripts/check-dpaudio-host.py"]
 inputs = ["No speaker on the puck; audio goes to the DisplayPort sink or the glasses."]
-configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that measures the mix and discards it."]
+configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that measures the mix and discards it.", "dpaud=1 (with adsp=2 ucsi=1 dp=4) is meant to play it over DisplayPort, dpaud=2 a test tone first; neither has run on the puck yet."]
 procedure = ["Boot with aud=1 and the audio add-on; trigger an interface sound and read the driver's peak meter."]
 findings = ["A union mount lists a replaced bundle twice, so VirtualAudio is mounted over its bundle, not its folder."]
 completion = ["Interface sounds are audible on the DisplayPort sink."]
-limits = ["No audible output."]
-next_action = ["Route audio to DisplayPort through the ADSP."]
+limits = ["No audible output.", "DisplayPort playback is host tested only."]
+next_action = ["Boot with dpaud=3, then dpaud=2, and listen for the tone on the DisplayPort sink."]
 evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
+  { kind = "source", reference = "package/AxrpuckDpAudio.cpp", result = "DisplayPort playback through the ADSP, not run yet." },
 ]
 
 [[area]]

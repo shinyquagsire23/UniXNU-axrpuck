@@ -37,6 +37,13 @@ int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);
 int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable);
 /* AxrpuckDp.cpp: the DisplayPort output (boot-arg dp); started with the DSP. */
 void axrpuck_dp_start(void);
+/* Whether the video stream runs; the audio packets and clock recovery of the controller, switched on for a PCM stream (0, or -1 with
+ * no stream); one line of those registers. Thread context. */
+int axrpuck_dp_stream_up(void);
+int axrpuck_dp_audio_on(unsigned channels);
+void axrpuck_dp_audio_report(const char *when);
+/* AxrpuckDpAudio.cpp: sound over that output through the DSP (boot-arg dpaud); its own thread. */
+void axrpuck_dp_audio_start(void);
 /* AxrpuckUsbHost.cpp: USB host on the DP-out port (boot-arg usbh); its own thread. */
 void axrpuck_usb_host_start(void);
 /* Prints the altmode state when it changed since the last call (DSP thread). */
