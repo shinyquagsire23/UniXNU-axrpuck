@@ -72,6 +72,7 @@ constexpr uint32_t kAttempts = 3;            // per request, same tag
 constexpr uint32_t kIoTimeoutMs = 5000;      // per attempt: host disk + 128 KiB at full speed fit easily
 constexpr uint32_t kProbeTimeoutMs = 1000;   // INFO while waiting for the host
 constexpr uint32_t kLostProbeTimeoutMs = 500;
+constexpr uint32_t kRetryBudgetMs = 30000;   // per request: how long I/O retries attempts that fail
 constexpr uint32_t kDownBudgetMs = 60000;    // per request: how long I/O waits for a dropped link to come back
 
 struct Pending {
@@ -191,6 +192,22 @@ bool abortExchange()
 
 enum Outcome { kAnswered, kTimedOut, kAborted, kDown, kBroken };
 
+// Why the last attempt did not answer: the step, the USB module's result and the core it ran on (the module refuses every core but the
+// boot core as "busy"). Printed when a request is retried past its attempts or fails.
+struct {
+  const char *where;
+  int result, cpu;
+  uint32_t outResult;
+} failure;
+Outcome failed(Outcome outcome, const char *where, int result, uint32_t outResult = 0)
+{
+  failure.where = where;
+  failure.result = result;
+  failure.cpu = cpu_number();
+  failure.outResult = outResult;
+  return outcome;
+}
+
 // One attempt: post request (already in the request buffer, requestBytes long), wait for the matching response.
 Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes, uint32_t timeoutMs,
                 uint32_t *status, uint32_t *responseBytes)
@@ -200,22 +217,22 @@ Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes
   // EBUSY: the console worker or a printf holds the controller this instant; it is never held for long.
   for (unsigned busy = 0; (r = qcom_usb_block_progress(&progress)) == QCOM_USB_BLOCK_EBUSY && busy < 1000; busy++)
     IOSleep(1);
-  if (r || !progress.configured) return kDown;
+  if (r || !progress.configured) return failed(kDown, "not configured", r);
   const uint32_t generation = progress.generation;
   const uint64_t deadline = nowNs() + uint64_t(timeoutMs) * 1000000ull;
   for (unsigned busy = 0; (r = qcom_usb_block_post(kRequestOffset, requestBytes, kResponseOffset, kResponseBytes));) {
-    if (r != QCOM_USB_BLOCK_EBUSY || ++busy > 1000) return r == QCOM_USB_BLOCK_EDOWN ? kDown : kBroken;
+    if (r != QCOM_USB_BLOCK_EBUSY || ++busy > 1000) return failed(r == QCOM_USB_BLOCK_EDOWN ? kDown : kBroken, "post", r);
     IOSleep(1);
   }
   bool answered = false;
   const uint64_t posted = nowNs();
   for (unsigned polls = 0;; polls++) {
     r = qcom_usb_block_progress(&progress);
-    if (r == 0 && progress.generation != generation) return kAborted;  // reset/reconfigured: transfers are gone
+    if (r == 0 && progress.generation != generation) return failed(kAborted, "reconfigured", r);  // the transfers are gone
     if (r == 0 && progress.out_done) {
       if (progress.out_result) {
-        if (!abortExchange()) return kBroken;
-        return kAborted;
+        const Outcome outcome = failed(kAborted, "response transfer", r, uint32_t(progress.out_result));
+        return abortExchange() ? outcome : kBroken;
       }
       const enum uxbk_check check = uxbk_response_check(responseBuffer(), progress.out_actual, op, tag, count,
                                                         op == UXBK_OP_INFO ? 0 : bridge.cookie,
@@ -238,7 +255,7 @@ Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes
           IOSleep(1);
         if (rearm) {
           (void)abortExchange();
-          return kAborted;
+          return failed(kAborted, "rearm after a stale response", rearm);
         }
       }
     }
@@ -248,8 +265,8 @@ Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes
       return kAnswered;
     }
     if (r == QCOM_USB_BLOCK_EDOWN || nowNs() > deadline) {
-      if (!abortExchange()) return kBroken;
-      return r == QCOM_USB_BLOCK_EDOWN ? kDown : kTimedOut;
+      const Outcome outcome = failed(r == QCOM_USB_BLOCK_EDOWN ? kDown : kTimedOut, answered ? "request not taken" : "no response", r);
+      return abortExchange() ? outcome : kBroken;
     }
     // A short request usually completes within a millisecond of being read: poll a few times, then wait 50 us at a time for
     // the first 3 ms (a 4 KiB exchange took about 1.5 ms with 1 ms sleeps), then 1 ms at a time.
@@ -274,13 +291,32 @@ int exchange(uint32_t op, uint32_t flags, uint64_t lba, uint32_t count, uint32_t
   // A real I/O request rides out a link that is down (not configured) for up to kDownBudgetMs without spending its attempts:
   // the port can drop for seconds when the audio DSP's USB-C stack takes it over, and the console's link watchdog
   // (QcomXnuUsbDebug.c) brings it back. Probes keep their short budget.
+  // The same goes for attempts that fail at once (a refused post, an aborted transfer): three of them can pass in milliseconds, and an EIO
+  // for a page of dyld's or launchd's ends the boot. I/O keeps trying, 100 ms apart, until kRetryBudgetMs have passed.
   uint32_t downMs = 0;
-  for (uint32_t n = 0; n < attempts; n++) {
+  const uint64_t began = nowNs();
+  bool reported = false;
+  for (uint32_t n = 0;; n++) {
+    if (n >= attempts) {
+      const bool more = timeoutMs >= kIoTimeoutMs && state() != kPoisoned && state() != kRefused &&
+                        nowNs() - began < uint64_t(kRetryBudgetMs) * 1000000ull;
+      if (!more || !reported)
+        printf("QCOM USB BLOCK: op %u tag %u lba %llu: %u attempts failed in %llu ms, last: %s result %d transfer %#x on cpu %d%s\n", op, tag,
+               lba, n, (nowNs() - began) / 1000000ull, failure.where ? failure.where : "?", failure.result, failure.outResult, failure.cpu,
+               more ? "; still trying" : "");
+      reported = true;
+      if (!more) break;
+      IOSleep(100);
+    }
     uint32_t responseBytes = 0;
     if (n) __atomic_fetch_add(&qcom_usb_block_retries, 1, __ATOMIC_RELAXED);
     const Outcome outcome = attempt(op, tag, count, requestBytes, timeoutMs, status, &responseBytes);
-    if (outcome == kAnswered) return 0;
-    if (outcome == kBroken) return -1;
+    if (outcome == kAnswered) {
+      if (reported) printf("QCOM USB BLOCK: tag %u answered after %llu ms\n", tag, (nowNs() - began) / 1000000ull);
+      return 0;
+    }
+    // Nothing was posted when the post itself was refused: that is retried as well.
+    if (outcome == kBroken && (state() == kPoisoned || state() == kRefused)) return -1;
     if (outcome == kTimedOut) __atomic_fetch_add(&qcom_usb_block_timeouts, 1, __ATOMIC_RELAXED);
     if (outcome == kDown) {
       IOSleep(timeoutMs < 100 ? timeoutMs : 100);  // not configured: give the host a moment

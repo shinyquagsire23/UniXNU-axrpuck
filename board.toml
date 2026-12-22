@@ -151,6 +151,9 @@ product-id = "67fecda6c216272cccefab6ac0ca56d2df04a7a1"
 sleep-disabled = 1
 # No Apple PMGR or SEP: report a virtual platform, so AMFI does not wait for an ApplePMGRNub.
 vmm-present = 1
+# The kernel is built with CONFIG_VNODES=1024 and clips desiredvnodes to it unless this is set. With all cores running, visionOS keeps
+# about 1950 vnodes live, and vnode jetsam killed daemons 1108 times in ten minutes (v167). The value is UniXNU-sheng's.
+"kern.maxvnodes" = 32768
 
 [adt.chosen.u32]
 # niobe has no CTRR: kernel text stays writable by hardware, which XNU must be told (iBoot writes this on Apple SoCs).
