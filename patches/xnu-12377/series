@@ -50,3 +50,5 @@ niobe-smp-marks.patch
 niobe-panic-mapping-owner.patch
 # aud=1: the audio server plug-in's files of the GPU add-on, and the VirtualAudio executable made from the system volume's own.
 niobe-audio-addon.patch
+# niobe-memlimit-extra=<MB>: room for the in-process GPU driver under the OS's per-process memory limits.
+niobe-memlimit-extra.patch
