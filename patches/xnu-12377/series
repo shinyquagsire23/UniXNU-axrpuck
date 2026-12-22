@@ -54,3 +54,7 @@ niobe-audio-addon.patch
 niobe-memlimit-extra.patch
 # NativeSandboxGrantAll also covers mapping that connection's memory, which Protobox refuses datamigrator, druid and iconservicesagent.
 niobe-sandbox-grant-map.patch
+# Power children join their nub (or the nearest provider in the power plane), as under Apple's platform expert, not the root domain.
+iokit-power-parent.patch
+# A preemption-disabled stretch over the limit is reported with its backtraces instead of panicking.
+niobe-preemption-report.patch

@@ -1,0 +1,29 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -547,14 +547,23 @@
+ //*********************************************************************************
+ // PMRegisterDevice
+ //
+-// In this vanilla implementation, all callers are made children of the root power domain.
+-// Where this is inappropriate, PMRegisterDevice is overridden in a platform-specific subclass.
++// As in Apple's own platform expert (AppleARMPE): a caller becomes a child of its nub, or of the nearest provider above it that
++// is in the power plane, and of the root power domain only when there is none. A parent that is not told of its children idles
++// under them: a USB port suspends while its new device is still being identified.
+ //*********************************************************************************
+ 
+ void
+ IOPlatformExpert::PMRegisterDevice(IOService * theNub, IOService * theDevice)
+ {
+-	root->addPowerChild( theDevice );
++	IOService * parent = theNub;
++
++	while (parent && !parent->inPlane(gIOPowerPlane)) {
++		parent = parent->getProvider();
++	}
++	if (!parent) {
++		parent = root;
++	}
++	parent->addPowerChild( theDevice );
+ }
+ 
+ //*********************************************************************************

@@ -1,0 +1,73 @@
+# A preemption-disabled stretch over the limit (6.25 ms here) is reported with both backtraces instead of panicking: the
+# panic reset the puck a few minutes into some boots.
+diff --git a/osfmk/arm/preemption_disable.c b/osfmk/arm/preemption_disable.c
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -41,6 +41,8 @@
+ #include <os/base.h>
+ #include <stdint.h>
+ #include <sys/kdebug.h>
++#include <kern/backtrace.h>
++#include <mach/vm_param.h>
+ 
+ #if SCHED_HYGIENE_DEBUG
+ static void
+@@ -355,11 +357,37 @@
+ 	}
+ }
+ 
++/*
++ * niobe-preemption-report.patch: report a too long preemption-disabled stretch (at most 40 per boot) instead of panicking.
++ * Called with preemption enabled again. "off" is where it was disabled, "on" where it was enabled.
++ */
+ OS_NOINLINE
++static void
++niobe_preemption_report(const kern_timeout_t *to, uint64_t net_duration)
++{
++	static _Atomic uint32_t reports;
++	uintptr_t on[12] = { 0 };
++	const uint32_t report = os_atomic_inc_orig(&reports, relaxed);
++	uint64_t ns;
++
++	if (report >= 40 || panic_active()) {
++		return;
++	}
++	(void) backtrace(&on[0], 12, NULL, NULL);
++	absolutetime_to_nanoseconds(net_duration, &ns);
++	printf("niobe preemption: %llu us on cpu %d thread %llu, slide 0x%lx\n", ns / 1000, cpu_number(),
++	    thread_tid(current_thread()), (unsigned long)vm_kernel_slide);
++	for (unsigned int i = 0; i < 12 && on[i] != 0; i++) {
++		printf("niobe preemption: off 0x%lx on 0x%lx\n", i < TO_BT_FRAMES ? (unsigned long)to->bt[i] : 0, (unsigned long)on[i]);
++	}
++}
++
++OS_NOINLINE
+ void
+ _collect_preemption_disable_measurement(void)
+ {
+ 	kern_timeout_t to;
++	int64_t report = 0;
+ 	const bool abandon = _preemption_disable_snap_end(&to);
+ 
+ 	if (__improbable(abandon)) {
+@@ -381,8 +409,8 @@
+ 		}
+ 
+ 		if (__probable(sched_preemption_disable_debug_mode == SCHED_HYGIENE_MODE_PANIC)) {
+-			kern_timeout_try_panic(KERN_TIMEOUT_PREEMPTION, 0, &to,
+-			    "preemption disable timeout exceeded:", threshold);
++			report = net_duration;
++			goto out;
+ 		}
+ 
+ 		kern_timeout_cpi(&to, &average_cpi_whole, &average_cpi_fractional);
+@@ -397,6 +425,9 @@
+ 	 * the preemption count is SCHED_HYGIENE_MARKER, we need to clear it.
+ 	 */
+ 	_enable_preemption_write_count(current_thread(), 0);
++	if (__improbable(report != 0)) {
++		niobe_preemption_report(&to, (uint64_t)report);
++	}
+ }
+ 
+ /*

@@ -229,6 +229,17 @@ static int acquire(uint64_t *saved_daif)
     }
     return 1;
 }
+/* For the panic drain only. The other CPUs are stopped for good, maybe inside one of the two guards, and the panic can be on any
+ * CPU: acquire() would refuse and the panic text would be lost without a trace. Wait 20 ms for each guard, then take it over; a
+ * reset follows, and the drain has its own deadline should the controller's state be half written. */
+static void acquire_panic(uint64_t *saved_daif)
+{
+    const uint64_t start = counter(), ticks = native.status.counter_frequency / 50u;
+    __asm__ volatile("mrs %0, daif\nmsr daifset, #3" : "=r"(*saved_daif) :: "memory");
+    while (__atomic_exchange_n(&usb_busy, 1u, __ATOMIC_ACQUIRE) && counter() - start < ticks) __asm__ volatile("yield" ::: "memory");
+    while (__atomic_load_n(&usb_log_buffer.busy, __ATOMIC_ACQUIRE) && counter() - start < 2u * ticks) __asm__ volatile("yield" ::: "memory");
+    __atomic_store_n(&usb_log_buffer.busy, 0u, __ATOMIC_RELEASE);
+}
 static void release(uint64_t saved_daif)
 {
     __atomic_store_n(&usb_busy, 0u, __ATOMIC_RELEASE);
@@ -1887,7 +1898,8 @@ void qcom_usb_debug_panic_drain(void)
         diag_reset(100u + 2u * usb_diag_checkpoint);
     /* panic_spin_forever can precede CPU-data initialization. Inactive USB
      * must not call cpu_number(), touch MMIO or acquire a guard in that case. */
-    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
+    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) return;
+    acquire_panic(&flags);
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) goto out;
     {
         char *p = append_text(announcement, "\nQCOM USB PANIC pending_at_start=");

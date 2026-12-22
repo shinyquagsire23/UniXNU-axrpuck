@@ -34,6 +34,7 @@ ROOT = Path.cwd()
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE', Path(__file__).resolve().parents[1])).resolve()
 sys.path.insert(0, str(DEVICE / 'scripts'))
 import axrpuck_hid  # noqa: E402
+import axrpuck_xhci
 WORKSPACE = DEVICE.parents[1]
 DRIVER = Path(os.environ.get('AXRPUCK_ADRENO830', WORKSPACE / 'ports/UniXNU-niobe-common/drivers/Adreno830'))
 DEPS = Path(os.environ.get('AXRPUCK_GPU_DEPS', WORKSPACE / '.cache/community'))
@@ -256,6 +257,11 @@ def main():
         objects.append(OUT / (stem + '.o'))
     # The HID devices of the trackpad and the buttons (package/AxrpuckTouchHid.cpp), bound to the collection's IOHIDDevice.
     objects += axrpuck_hid.build(compile_board, record, ROOT, [DEVICE / 'package/AxrpuckTouchHid.cpp'], OUT / 'hid', target)
+    # The apps SMMU domains of the board's DMA masters (package/AxrpuckSmmu.cpp). usbh=1: USB host on port 0
+    # (package/AxrpuckUsbHost.cpp), bound to the collection's AppleUSBXHCI.
+    compile_board(record, DEVICE / 'package/AxrpuckSmmu.cpp', OUT / 'AxrpuckSmmu.o')
+    objects.append(OUT / 'AxrpuckSmmu.o')
+    objects += axrpuck_xhci.build(compile_board, record, DEVICE / 'package/AxrpuckUsbHost.cpp', OUT / 'usb-host', target)
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
