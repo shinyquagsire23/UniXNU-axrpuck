@@ -150,7 +150,7 @@ bool identify() {
     const unsigned product = id[0] | unsigned(id[1]) << 8;
     printf("axrpuck touch: product %#x version %u.%u (read %d)%s\n", product, id[2] | id[3] << 8, id[4] | id[5] << 8, got,
            product == kProductNumber ? ": IQS9150" : "");
-    endWindow();
+    // After a reset a stop bit closes the window, so there is nothing to end here.
     return got == int(sizeof id) && product == kProductNumber;
 }
 
@@ -164,7 +164,15 @@ bool configure() {
             printf("axrpuck touch: setting %#x failed\n", s.reg);
             return false;
         }
-    return endWindow();
+    // From here the controller opens windows for touches only. It may have closed this one itself (a refused write); if the settings
+    // did not take, the next frame carries "show reset".
+    endWindow();
+    return true;
+}
+void restart() {
+    drive(kResetPin, false);
+    IOSleep(10);
+    drive(kResetPin, true);
 }
 
 // ---- HID ----
@@ -258,7 +266,7 @@ void touchThread(void *, wait_result_t) {
         if (!configured) {
             configured = configure();
             printf("axrpuck touch: settings %s\n", configured ? "loaded" : "failed");
-            if (!configured) {++failures; IOSleep(500); continue;}
+            if (!configured) {++failures; restart(); IOSleep(500); continue;}
         }
         if (!ready()) {feed(nullptr); IOSleep(4); continue;}
         uint8_t frame[kFrameBytes];
@@ -272,7 +280,6 @@ void touchThread(void *, wait_result_t) {
             ++resets;
             printf("axrpuck touch: controller reset seen (flags %#x)\n", frame[4] | frame[5] << 8);
             configured = false;
-            endWindow();
             continue;
         }
         report(frame);
