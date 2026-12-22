@@ -24,6 +24,12 @@
 #include <pexpert/pexpert.h>
 #include "NiobeCpuFreq.h"
 
+// ArmCpu.cpp's per-core start and interrupt counters.
+extern volatile uint32_t armcpu_smp_step[8], armcpu_smp_fail[8], armcpu_core_timer[8], armcpu_core_sgi[8], armcpu_smp_running;
+extern volatile uint64_t armcpu_ipi_sent;
+extern "C" volatile uint32_t native_sigp_recovered;       // niobe-smp-start.patch: cores that had lost their start-up IPI
+extern "C" volatile uint64_t niobe_smp_marks[8][8];   // niobe-smp-marks.patch
+
 namespace {
 using namespace niobe_cpufreq;
 
@@ -207,6 +213,21 @@ void report(int32_t t) {
     }
     deci(text, t);
     printf("axrpuck cpufreq:%s cpu max %s C\n", line, text);
+    // Each core's start (ArmCpu: step 7 is running, fail 0) and the timer and cross-core interrupts it took: a started core whose
+    // counts stand still does no work.
+    used = 0;
+    for (unsigned n = 0; n < 6 && used < sizeof line; ++n)
+        used += size_t(snprintf(line + used, sizeof line - used, " c%u s%u f%u t%u i%u", n, armcpu_smp_step[n], armcpu_smp_fail[n],
+                                armcpu_core_timer[n], armcpu_core_sgi[n]));
+    printf("axrpuck cores: running %u ipi %llu recovered %u%s\n", armcpu_smp_running, armcpu_ipi_sent, native_sigp_recovered, line);
+    // Where the early start of a core that is not running stopped.
+    for (unsigned n = 1; n < 6; ++n) {
+        if (armcpu_smp_step[n] == 7) continue;
+        const volatile uint64_t *m = niobe_smp_marks[n];
+        __asm__ volatile("dc civac, %0\n\tdsb sy" :: "r"(m) : "memory");
+        printf("axrpuck core %u: mark %llu esr %#llx elr %#llx far %#llx ttep %#llx refused %llu handler %#llx\n", n, m[0], m[1], m[2],
+               m[3], m[4], m[6], m[5]);
+    }
 }
 
 uint64_t nowUs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000;}

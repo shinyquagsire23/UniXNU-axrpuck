@@ -42,3 +42,9 @@ niobe-thread-top.patch
 niobe-exit-reason.patch
 # hw.perflevelN cache sysctls: a cluster type with no started core answers with the boot CPU geometry.
 niobe-cacheinfo-unstarted-cluster.patch
+# The panic text over USB, and niobe-top=N on its own.
+niobe-panic-text-usb.patch
+# Where a secondary core that does not come up stopped.
+niobe-smp-marks.patch
+# pmap_assert_free: the process, address and PTE of the mapping that was left.
+niobe-panic-mapping-owner.patch

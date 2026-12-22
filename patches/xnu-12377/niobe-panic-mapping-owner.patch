@@ -1,0 +1,19 @@
+# pmap_assert_free names the process, address and PTE of the mapping that was left (v162 and v165 panicked here).
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 1b2101d..c8b9834 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -3008,9 +3008,11 @@ pmap_assert_free(ppnum_t ppnum)
+ 		pmap_t pmap = ptep_get_pmap(first_ptep);
+ 		const char *type = (pmap == kernel_pmap) ? "Kernel" : "User";
+ 
++		/* niobe-panic-mapping-owner.patch: whose mapping it is, where, and its PTE (the attribute index tells a GPU view apart). */
+ 		panic("%s: Found at least one mapping to %#llx. First PTEP (%p) is a "
+-		    "%s CPU mapping (pmap: %p)",
+-		    __func__, (uint64_t)pa, first_ptep, type, pmap);
++		    "%s CPU mapping (pmap: %p) of %s[%d] at va %#llx pte %#llx",
++		    __func__, (uint64_t)pa, first_ptep, type, pmap, pmap->pmap_procname, pmap->pmap_pid,
++		    (uint64_t)ptep_get_va(first_ptep), (uint64_t)*first_ptep);
+ 	}
+ }
+ #endif /* MACH_ASSERT */

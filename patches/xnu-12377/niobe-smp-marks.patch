@@ -1,0 +1,198 @@
+# Bring-up marks of the secondary cores' early start (start.s, arm_init_cpu), printed by package/AxrpuckCpuFreq.cpp.
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index d027ff2..5605265 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -716,11 +716,20 @@ arm_init(
+  *    Runs on S2R resume (all CPUs) and SMP boot (non-boot CPUs only).
+  */
+ 
++/* niobe-smp-marks.patch (start.s): the C part of a secondary core's start. */
++extern volatile uint64_t niobe_smp_marks[8][8];
++static inline void
++niobe_smp_mark(uint64_t mark)
++{
++	niobe_smp_marks[(__builtin_arm_rsr64("MPIDR_EL1") >> 8) & 7][0] = mark;
++}
++
+ void
+ arm_init_cpu(
+ 	cpu_data_t      *cpu_data_ptr,
+ 	uint64_t __unused hib_header_phys)
+ {
++	niobe_smp_mark(10);
+ #if __ARM_PAN_AVAILABLE__
+ 	__builtin_arm_wsr("pan", 1);
+ #endif
+@@ -741,7 +750,9 @@ arm_init_cpu(
+ 	arm64_icache_check_cpu_ctr();
+ #endif
+ 
++	niobe_smp_mark(11);
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
++	niobe_smp_mark(12);
+ 
+ #if APPLE_ARM64_ARCH_FAMILY
+ 	configure_late_apple_regs(false);
+@@ -777,9 +788,11 @@ arm_init_cpu(
+ 	flush_mmu_tlb();
+ #endif
+ 
++	niobe_smp_mark(13);
+ 	cpu_machine_idle_init(FALSE);
+-
++	niobe_smp_mark(14);
+ 	cpu_init();
++	niobe_smp_mark(15);
+ 
+ #ifdef  APPLETYPHOON
+ 	if ((cpus_defeatures & (0xF << 4 * cpu_data_ptr->cpu_number)) != 0) {
+@@ -808,7 +821,9 @@ arm_init_cpu(
+ 		PE_init_platform(TRUE, NULL);
+ 		commpage_update_timebase();
+ 	}
++	niobe_smp_mark(16);
+ 	PE_init_cpu();
++	niobe_smp_mark(17);
+ #if __arm64__
+ 	apt_msg_init_cpu();
+ #endif
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index f8f04e3..2dd69af 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -101,6 +101,35 @@
+  *	x21 - CPU data pointer
+  */
+ 	.text
++/*
++ * niobe-smp-marks.patch: how far each secondary core came (axrpuck prints them with cf set). One 64-byte slot per core, by MPIDR
++ * affinity 1: [0] the last mark, [1] ESR, [2] ELR, [3] FAR of an exception with the low vectors, [4] cpu_ttep as read. The boot core
++ * only reads them, after a clean and invalidate, since the first ones are written with the caches off. Clobbers x9 and x10.
++ */
++.macro NIOBE_SLOT
++	mrs		x9, MPIDR_EL1
++	ubfx	x9, x9, #8, #3
++	adrp	x10, EXT(niobe_smp_marks)@page
++	add		x10, x10, EXT(niobe_smp_marks)@pageoff
++	add		x10, x10, x9, lsl #6
++.endmacro
++.macro NIOBE_MARK
++	NIOBE_SLOT
++	mov		x9, #$0
++	str		x9, [x10]
++	dsb		sy
++.endmacro
++.macro NIOBE_FAULT
++	NIOBE_SLOT
++	mrs		x9, ESR_EL1
++	str		x9, [x10, #8]
++	mrs		x9, ELR_EL1
++	str		x9, [x10, #16]
++	mrs		x9, FAR_EL1
++	str		x9, [x10, #24]
++	dsb		sy
++.endmacro
++
+ 	.align 12
+ 	.globl EXT(LowResetVectorBase)
+ LEXT(LowResetVectorBase)
+@@ -138,6 +167,7 @@ LEXT(reset_vector)
+ 	add     x0, x0, EXT(LowExceptionVectorBase)@pageoff
+ 	msr     VBAR_EL1, x0
+ #endif
++	NIOBE_MARK 1
+ 
+ 
+ 
+@@ -164,6 +194,7 @@ Lnext_cpu_data_entry:
+ 	b.eq	Lskip_cpu_reset_handler				// Not found
+ 	b		Lcheck_cpu_data_entry	// loop
+ Lfound_cpu_data_entry:
++	NIOBE_MARK 2
+ 
+ #ifdef APPLEEVEREST
+ 	/*
+@@ -202,8 +233,14 @@ Lfound_cpu_data_entry:
+ 	msr		TPIDR_EL1, x13
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
++	NIOBE_MARK 3
+ 	blr		x0
+ Lskip_cpu_reset_handler:
++	NIOBE_SLOT
++	str		x0, [x10, #40]
++	mov		x9, #1
++	str		x9, [x10, #48]
++	dsb		sy
+ 	b		.									// Hang if the handler is NULL or returns
+ 
+ 	.align 3
+@@ -245,6 +282,7 @@ LEXT(_start)
+ 	.global	EXT(LowExceptionVectorBase)
+ LEXT(LowExceptionVectorBase)
+ 	/* EL1 SP 0 */
++	NIOBE_FAULT
+ 	b		.
+ 	.align	7
+ 	b		.
+@@ -254,6 +292,7 @@ LEXT(LowExceptionVectorBase)
+ 	b		.
+ 	/* EL1 SP1 */
+ 	.align	7
++	NIOBE_FAULT
+ 	b		.
+ 	.align	7
+ 	b		.
+@@ -353,6 +392,7 @@ start_cpu:
+ 	msr		SPSel, #0
+ 	mov		sp, x0
+ 
++	NIOBE_MARK 4
+ 	// Convert lr to KVA
+ 	add		lr, lr, x22
+ 	sub		lr, lr, x23
+@@ -735,6 +775,9 @@ common_start:
+ 	adrp	x0, EXT(cpu_ttep)@page
+ 	add		x0, x0, EXT(cpu_ttep)@pageoff
+ 	ldr		x0, [x0]
++	NIOBE_MARK 5
++	str		x0, [x10, #32]
++	dsb		sy
+ 	MSR_TTBR1_EL1_X0
+ 1:
+ 
+@@ -808,6 +851,9 @@ common_start:
+ 	msr		CPU_OVRD, x9
+ #endif
+ 
++	cbz		x21, 1f
++	NIOBE_MARK 7
++1:
+ 	// If x21 != 0, we're doing a warm reset, so we need to trampoline to the kernel pmap.
+ 	cbnz	x21, Ltrampoline
+ 
+@@ -849,6 +895,7 @@ Ltrampoline:
+ 	.align 2
+ arm_init_tramp:
+ 	ARM64_JUMP_TARGET
++	NIOBE_MARK 8
+ 	/* On a warm boot, the full kernel translation table is initialized in
+ 	 * addition to the bootstrap tables. The layout is as follows:
+ 	 *
+@@ -894,6 +941,7 @@ arm_init_tramp:
+ 	bl		EXT(phystokv)
+ 
+ 	mov		lr, x19
++	NIOBE_MARK 9
+ 
+ 	/* Return to arm_init() */
+ 	ret
+@@ -910,3 +958,7 @@ arm_init_tramp:
+ LEXT(native_pac_keys)
+ 	.space	(NATIVE_PAC_KEY_WORDS + 1) * 8, 0
+ #endif /* HAS_NATIVE_PAC */
++
++	/* niobe-smp-marks.patch */
++	.globl EXT(niobe_smp_marks)
++	.zerofill __DATA, __bss, EXT(niobe_smp_marks), 512, 6
