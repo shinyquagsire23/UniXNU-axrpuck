@@ -36,9 +36,12 @@ static int capture(void *cookie, uint8_t *rgb, size_t capacity, uint32_t *w, uin
     for (unsigned i = 0; i < 24; ++i) rgb[i] = (uint8_t)(i * 7);
     return 1;
 }
+static uint64_t pointed;
+static int pointer_result = 1;
+static int pointer(uint64_t argument) { pointed = argument; return pointer_result; }
 static void send_request(enum sxnu_control_verb verb, uint32_t seq)
 {
-    const struct sxnu_control_frame frame = {7, seq, 0, verb};
+    const struct sxnu_control_frame frame = {7, seq, 0, verb, 0x0010fff000000003ull};
     struct qcom_usb_debug_status status = {0};
     control_handle_frame(&frame, &status, 1);
 }
@@ -63,5 +66,10 @@ int main(void)
     assert(!control_reboot_requested);
     control_hook_owned = 1; send_request(SXNU_CONTROL_VERB_REBOOT, 6);
     assert(control_reboot_requested && control_reboot_session == 7 && control_reboot_seq == 6);
+    /* No handler, queued, busy: each answers and advances the sequence; one handler only. */
+    send_request(SXNU_CONTROL_VERB_POINTER, 7); assert(!pointed && usb_control_context.state.last_seq == 7);
+    assert(!qcom_usb_debug_register_pointer(0) && qcom_usb_debug_register_pointer(pointer) && !qcom_usb_debug_register_pointer(pointer));
+    send_request(SXNU_CONTROL_VERB_POINTER, 8); assert(pointed == 0x0010fff000000003ull && usb_control_context.state.last_seq == 8);
+    pointer_result = 0; send_request(SXNU_CONTROL_VERB_POINTER, 9); assert(usb_control_context.state.last_seq == 9);
     return 0;
 }

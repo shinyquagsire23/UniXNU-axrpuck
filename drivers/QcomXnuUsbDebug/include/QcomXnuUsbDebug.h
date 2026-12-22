@@ -117,6 +117,11 @@ size_t qcom_usb_debug_enqueue(const void *bytes, size_t count);
 void qcom_usb_debug_poll(void);
 /* Worker-only opt-in. A qualified SoC profile may install the final PSCI
  * restart callback once, only when PE_halt_restart is NULL. No command runs. */
+/* The POINTER command: synthetic pointer input from the host, for tests. Bits 63..48 dx, 47..32 dy (signed), 31..24 buttons,
+ * 23..16 wheel, 15..8 pan (signed), 7..0 how many reports to send. Called on the control worker: it must only queue the value.
+ * Returns 1 when queued, 0 when still busy with the last one, -1 without a pointer. One handler, registered once. */
+typedef int (*qcom_usb_pointer_handler)(uint64_t argument);
+int qcom_usb_debug_register_pointer(qcom_usb_pointer_handler handler);
 int qcom_usb_debug_control_start(void);
 /* One-shot handoff from the USB worker to a dedicated normal reboot thread. */
 int qcom_usb_debug_control_take_reboot(void);

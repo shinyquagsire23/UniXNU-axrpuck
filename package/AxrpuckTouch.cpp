@@ -5,7 +5,8 @@
 //   touch=0  off
 //   touch=1  power up and read the product number only
 //   touch=2  then load the start-up settings and print touch frames
-//   touch=3  (default) then publish the HID pointer (AxrpuckTouchHid.cpp) and feed it (AxrpuckTouchGesture.h)
+//   touch=3  (default) then publish the HID pointer (AxrpuckTouchHid.cpp) and feed it (AxrpuckTouchGesture.h); the USB console's
+//            POINTER command (xnu_usb_control.py ... pointer --dx N --dy N --buttons N --count N) feeds the same device from the Mac
 //
 // Protocol (behaviour of the vendor driver iqs9150.ko; register names from the IQS9150 data sheet): 16-bit register addresses, low
 // byte first. The controller opens a communication window by pulling the ready line low; a write to 0xEEEE closes it. All settings are
@@ -26,6 +27,7 @@ extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" void axrpuck_touchpad_static_init(void) __asm__("__GLOBAL__sub_I_AxrpuckTouchHid.cpp");
 extern "C" IOService *axrpuck_touchpad_allocate(void);
 extern "C" int axrpuck_touchpad_submit(IOService *, uint8_t *);
+extern "C" int qcom_usb_debug_register_pointer(int (*handler)(uint64_t argument));
 
 namespace {
 
@@ -207,6 +209,16 @@ IOService *publish() {
     OSSafeReleaseNULL(resource);
     return device;
 }
+void send(const touch_report &r) {
+    uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(r.wheel), uint8_t(r.pan)};
+    static uint32_t sent, failed;
+    static uint8_t buttons;
+    const int rc = axrpuck_touchpad_submit(gPad, bytes);
+    ++(rc ? failed : sent);
+    if (sent + failed == 1 || (rc && failed <= 5) || r.buttons != buttons)
+        printf("axrpuck touch: HID report %u rc %#x buttons %u failed %u\n", sent + failed, rc, r.buttons, failed);
+    buttons = r.buttons;
+}
 // A frame, or null for the passing of time (it ends a tap's click).
 void feed(const uint8_t *frame) {
     if (!gPad) return;
@@ -219,15 +231,27 @@ void feed(const uint8_t *frame) {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     touch_report r;
-    if (!touch_step(&gGesture, uint32_t(ns / 1000000), frame ? fingers : nullptr, &r)) return;
-    uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(r.wheel), uint8_t(r.pan)};
-    static uint32_t sent, failed;
-    static uint8_t buttons;
-    const int rc = axrpuck_touchpad_submit(gPad, bytes);
-    ++(rc ? failed : sent);
-    if (sent + failed == 1 || (rc && failed <= 5) || r.buttons != buttons)
-        printf("axrpuck touch: HID report %u rc %#x buttons %u failed %u\n", sent + failed, rc, r.buttons, failed);
-    buttons = r.buttons;
+    if (touch_step(&gGesture, uint32_t(ns / 1000000), frame ? fingers : nullptr, &r)) send(r);
+}
+// One command from the Mac (qcom_usb_pointer_handler) waits here until this file's thread has sent its reports, 8 ms apart.
+uint64_t gInjected;
+int inject(uint64_t argument) {
+    if (!__atomic_load_n(&gPad, __ATOMIC_ACQUIRE)) return -1;
+    uint64_t expected = 0;
+    return (argument & 0xff) && __atomic_compare_exchange_n(&gInjected, &expected, argument, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+void sendInjected() {
+    static uint64_t last;
+    const uint64_t argument = __atomic_load_n(&gInjected, __ATOMIC_ACQUIRE);
+    if (!argument) return;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    if (ns - last < 8000000) return;
+    last = ns;
+    const touch_report r = {uint8_t(argument >> 24), int16_t(argument >> 48), int16_t(argument >> 32), int8_t(argument >> 16), int8_t(argument >> 8)};
+    send(r);
+    // The low byte counts the reports left; no left means the slot is free.
+    __atomic_store_n(&gInjected, (argument & 0xff) > 1 ? argument - 1 : 0, __ATOMIC_RELEASE);
 }
 
 void report(const uint8_t *frame) {
@@ -261,8 +285,12 @@ void touchThread(void *, wait_result_t) {
     if (!identify() || gMode < 2) return;
     unsigned failures = 0, resets = 0;
     bool configured = false;
-    if (gMode >= 3) gPad = publish();
+    if (gMode >= 3) {
+        __atomic_store_n(&gPad, publish(), __ATOMIC_RELEASE);
+        if (gPad) printf("axrpuck touch: pointer from the USB console %s\n", qcom_usb_debug_register_pointer(inject) ? "ready" : "refused");
+    }
     while (failures < 20 && resets < 20) {
+        sendInjected();
         if (!configured) {
             configured = configure();
             printf("axrpuck touch: settings %s\n", configured ? "loaded" : "failed");

@@ -29,7 +29,14 @@ int main(void) {
     reset();
     for (int i = 0; i <= 50; ++i) frame(1000 + (uint32_t)i * 10, 1, 300 + i * 10, 500 + i * 4);
     frame(1510, 0, 0, 0); step(1600, NULL);
-    assert(sumX > 440 && sumX <= 500 && sumY > 170 && sumY <= 200 && !downs);
+    assert(sumX > 280 && sumX <= 360 && sumY > 108 && sumY <= 144 && !downs);
+    // Slow movement adds up (one count a frame), and a fast swipe goes at most twice as far as a slow one of the same length.
+    reset();
+    for (int i = 0; i <= 400; ++i) frame(1000 + (uint32_t)i * 10, 1, 300 + i, 500);
+    assert(sumX >= 176 && sumX <= 204 && !sumY);
+    reset();
+    for (int i = 0; i <= 8; ++i) frame(1000 + (uint32_t)i * 10, 1, 300 + i * 100, 500 - i * 50);
+    assert(sumX > 680 && sumX <= 800 && sumY < -340 && sumY >= -400);
     // A tap: one press, one release, no movement, also when time passes without frames.
     reset();
     frame(100, 1, 700, 700); frame(110, 1, 703, 699); frame(160, 0, 0, 0);
@@ -51,13 +58,13 @@ int main(void) {
     frame(250, 1, 700, 700); assert(buttons == 1);
     for (int i = 1; i <= 20; ++i) {frame(250 + (uint32_t)i * 10, 1, 700 + i * 10, 700); assert(buttons == 1);}
     frame(460, 0, 0, 0); step(520, NULL);
-    assert(!buttons && sumX > 140);
+    assert(!buttons && sumX > 20);
     // Two fingers scroll and do not move the pointer; the remainder is kept across frames.
     reset();
     for (int i = 0; i <= 60; ++i) frame(100 + (uint32_t)i * 10, 2, 300, 400 + i * 10);
     frame(720, 1, 300, 1000); for (int i = 1; i < 10; ++i) frame(720 + (uint32_t)i * 10, 1, 300 + i * 20, 1000);
     frame(900, 0, 0, 0); step(1000, NULL);
-    assert(sumWheel >= 8 && sumWheel <= 10 && !sumPan && !sumX && !sumY && !downs);
+    assert(sumWheel <= -8 && sumWheel >= -10 && !sumPan && !sumX && !sumY && !downs);
     // A finger index that changes hands does not throw the pointer.
     reset();
     frame(100, 1, 100, 100); frame(400, 1, 110, 100); const int32_t before = sumX; frame(410, 1, 1300, 2000); assert(sumX == before);

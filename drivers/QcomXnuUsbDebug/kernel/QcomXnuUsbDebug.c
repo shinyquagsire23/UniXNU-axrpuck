@@ -1525,6 +1525,13 @@ static size_t control_reply_reboot(char *reply, size_t capacity,
         !sxnu_control_writer_text(&writer, reason)) return 0;
     return sxnu_control_reply_finish(&writer);
 }
+static qcom_usb_pointer_handler control_pointer_handler;
+int qcom_usb_debug_register_pointer(qcom_usb_pointer_handler handler)
+{
+    qcom_usb_pointer_handler expected = 0;
+    return handler && __atomic_compare_exchange_n(&control_pointer_handler, &expected, handler, 0,
+                                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
 static void control_handle_frame(const struct sxnu_control_frame *frame,
                                  const struct qcom_usb_debug_status *status,
                                  uint32_t generation)
@@ -1602,6 +1609,13 @@ static void control_handle_frame(const struct sxnu_control_frame *frame,
         for (size_t i = 0; i < shot_bytes; ++i)
             (void)sxnu_control_writer_hex(&writer, chunk[i], 2);
         reply_bytes = sxnu_control_reply_finish(&writer);
+        break;
+    }
+    case SXNU_CONTROL_VERB_POINTER: {
+        const qcom_usb_pointer_handler handler = __atomic_load_n(&control_pointer_handler, __ATOMIC_ACQUIRE);
+        const int result = handler ? handler(frame->argument) : -1;
+        reply_bytes = control_reply_reboot(reply, sizeof(reply), frame, result > 0 ? "OK" : "ERR",
+            result > 0 ? "queued" : result < 0 ? "unavailable" : "busy");
         break;
     }
     case SXNU_CONTROL_VERB_REBOOT:

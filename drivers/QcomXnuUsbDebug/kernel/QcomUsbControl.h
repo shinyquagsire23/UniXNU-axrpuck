@@ -25,7 +25,8 @@ enum sxnu_control_verb {
     SXNU_CONTROL_VERB_STATUS,
     SXNU_CONTROL_VERB_REBOOT,
     SXNU_CONTROL_VERB_SCREENSHOT,
-    SXNU_CONTROL_VERB_SHOTNEXT
+    SXNU_CONTROL_VERB_SHOTNEXT,
+    SXNU_CONTROL_VERB_POINTER
 };
 
 struct sxnu_control_frame {
@@ -33,6 +34,7 @@ struct sxnu_control_frame {
     uint32_t seq;
     uint32_t crc;
     enum sxnu_control_verb verb;
+    uint64_t argument; /* POINTER only: see qcom_usb_pointer_handler */
 };
 
 struct sxnu_control_parser {
@@ -115,6 +117,10 @@ sxnu_control_parse_verb(const uint8_t *text, size_t bytes)
     if (bytes == 8u && text[0] == 'S' && text[1] == 'H' && text[2] == 'O' &&
         text[3] == 'T' && text[4] == 'N' && text[5] == 'E' && text[6] == 'X' &&
         text[7] == 'T') return SXNU_CONTROL_VERB_SHOTNEXT;
+    /* POINTER carries its fixed 16-digit argument in the same token. */
+    if (bytes == 7u + 16u && text[0] == 'P' && text[1] == 'O' && text[2] == 'I' &&
+        text[3] == 'N' && text[4] == 'T' && text[5] == 'E' && text[6] == 'R')
+        return SXNU_CONTROL_VERB_POINTER;
     return SXNU_CONTROL_VERB_INVALID;
 }
 
@@ -128,6 +134,7 @@ sxnu_control_verb_name(enum sxnu_control_verb verb)
     case SXNU_CONTROL_VERB_REBOOT: return "REBOOT";
     case SXNU_CONTROL_VERB_SCREENSHOT: return "SCREENSHOT";
     case SXNU_CONTROL_VERB_SHOTNEXT: return "SHOTNEXT";
+    case SXNU_CONTROL_VERB_POINTER: return "POINTER";
     default: return "";
     }
 }
@@ -179,14 +186,14 @@ sxnu_control_parser_feed(struct sxnu_control_parser *parser, uint8_t byte,
 }
 
 /* Strict grammar:
- * SXNU1 <16hex session> <8hex seq> <HELLO|PING|STATUS|REBOOT|SCREENSHOT|SHOTNEXT> <8hex crc>
+ * SXNU1 <16hex session> <8hex seq> <HELLO|PING|STATUS|REBOOT|SCREENSHOT|SHOTNEXT|POINTER<16hex argument>> <8hex crc>
  * CRC-32/IEEE covers every byte before the space immediately before the CRC. */
 static inline int
 sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *frame)
 {
     const uint8_t *p = (const uint8_t *)line;
     size_t cursor = 5u, verb_start, verb_bytes, crc_start;
-    uint64_t session, seq, crc;
+    uint64_t session, seq, crc, argument = 0;
     enum sxnu_control_verb verb;
 
     if (!line || !frame || bytes < 6u || bytes > SXNU_CONTROL_LINE_BYTES) return 0;
@@ -207,6 +214,8 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
     verb_bytes = cursor - verb_start;
     verb = sxnu_control_parse_verb(p + verb_start, verb_bytes);
     if (verb == SXNU_CONTROL_VERB_INVALID) return 0;
+    if (verb == SXNU_CONTROL_VERB_POINTER &&
+        !sxnu_control_parse_hex(p + verb_start + 7u, 16u, &argument)) return 0;
     cursor++;
     crc_start = cursor;
     if (crc_start > bytes || bytes - crc_start != SXNU_CONTROL_CRC_HEX) return 0;
@@ -217,6 +226,7 @@ sxnu_control_parse(const char *line, size_t bytes, struct sxnu_control_frame *fr
     frame->seq = (uint32_t)seq;
     frame->crc = (uint32_t)crc;
     frame->verb = verb;
+    frame->argument = argument;
     return 1;
 }
 
@@ -239,7 +249,7 @@ sxnu_control_accept(const struct sxnu_control_state *state,
 {
     if (!state || !frame) return SXNU_CONTROL_VERB_INVALID;
     if (frame->verb < SXNU_CONTROL_VERB_HELLO ||
-        frame->verb > SXNU_CONTROL_VERB_SHOTNEXT) return SXNU_CONTROL_VERB_INVALID;
+        frame->verb > SXNU_CONTROL_VERB_POINTER) return SXNU_CONTROL_VERB_INVALID;
     if (frame->verb == SXNU_CONTROL_VERB_HELLO)
         return frame->session == 0 && frame->seq == 0 ?
                SXNU_CONTROL_VERB_HELLO : SXNU_CONTROL_VERB_INVALID;
@@ -255,7 +265,7 @@ sxnu_control_commit(struct sxnu_control_state *state,
                     enum sxnu_control_verb accepted)
 {
     if (!state || !frame || accepted < SXNU_CONTROL_VERB_HELLO ||
-        accepted > SXNU_CONTROL_VERB_SHOTNEXT || frame->verb != accepted) return 0;
+        accepted > SXNU_CONTROL_VERB_POINTER || frame->verb != accepted) return 0;
     if (accepted == SXNU_CONTROL_VERB_HELLO)
         return frame->session == 0 && frame->seq == 0;
     if (!state->session || frame->seq == 0 || frame->session != state->session ||

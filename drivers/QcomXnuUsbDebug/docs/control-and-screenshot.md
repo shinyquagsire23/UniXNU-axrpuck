@@ -70,6 +70,7 @@ static int capture_rgb(void *cookie, uint8_t *rgb, size_t capacity,
 | HELLO | 返回 session/last_seq | 控制未开启或链路未就绪时无应答 |
 | PING / STATUS | 状态及计数 | 会话/序号/CRC 不合法时拒绝 |
 | REBOOT | `state=queued` | `nohook` 或已有重启请求 |
+| POINTER`<16 hex>` | `state=queued`；位 63..48 dx、47..32 dy、31..24 buttons、23..16 wheel、15..8 pan、7..0 count（每 8 ms 一份报告） | `unavailable`（没有注册指针处理函数）、`busy` |
 | SCREENSHOT | `state=ready`，宽高、原始/编码长度、CRC、frame、encoding | `unavailable`、`capture-failed`、`busy` |
 | SHOTNEXT | `state=data`，frame/offset/data | `noimage` 或 `done` |
 

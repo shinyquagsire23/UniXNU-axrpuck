@@ -13,7 +13,7 @@ FRAME_BYTES = 128
 # kernel/QcomUsbControl.h SXNU_CONTROL_REPLY_BYTES: a SHOTNEXT reply carries QUD_SCREENSHOT_CHUNK (768) bytes as hex.
 REPLY_BYTES = 2048
 WORK_BYTES = 256
-VERBS = ('HELLO', 'PING', 'STATUS', 'REBOOT', 'SCREENSHOT', 'SHOTNEXT')
+VERBS = ('HELLO', 'PING', 'STATUS', 'REBOOT', 'SCREENSHOT', 'SHOTNEXT', 'POINTER')
 FIELD_KEYS = frozenset((
     'session', 'last_seq', 'control', 'rx', 'rxo', 'tx', 'poll', 'usb',
     'er', 'bp', 'bo', 'ev', 'gen', 'rej', 'state', 'result',
@@ -36,6 +36,7 @@ class Request:
     verb: str
     crc: int
     raw: bytes
+    argument: int = 0
 
 
 @dataclass(frozen=True)
@@ -82,9 +83,21 @@ def _crc_parts(line, prefix):
     return line[:split], expected
 
 
-def encode_request(verb, session=0, seq=0):
+def pointer_argument(dx=0, dy=0, buttons=0, wheel=0, pan=0, count=1):
+    """include/QcomXnuUsbDebug.h qcom_usb_pointer_handler: COUNT reports of this movement with these buttons held."""
+    for value, low, high, name in ((dx, -32768, 32767, 'dx'), (dy, -32768, 32767, 'dy'), (buttons, 0, 255, 'buttons'),
+                                   (wheel, -128, 127, 'wheel'), (pan, -128, 127, 'pan'), (count, 1, 255, 'count')):
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ControlError(f'{name} is outside {low}..{high}')
+    return ((dx & 0xffff) << 48 | (dy & 0xffff) << 32 | buttons << 24 | (wheel & 0xff) << 16 | (pan & 0xff) << 8 | count)
+
+
+def encode_request(verb, session=0, seq=0, argument=0):
     if verb not in VERBS:
         raise ControlError('unknown control verb')
+    argument = _integer(argument, (1 << 64) - 1, 'argument')
+    if argument and verb != 'POINTER':
+        raise ControlError('only POINTER takes an argument')
     session = _integer(session, (1 << 64) - 1, 'session')
     seq = _integer(seq, (1 << 32) - 1, 'sequence')
     if verb == 'HELLO':
@@ -92,7 +105,8 @@ def encode_request(verb, session=0, seq=0):
             raise ControlError('HELLO requires session zero and sequence zero')
     elif not session or not seq:
         raise ControlError('non-HELLO commands require nonzero session and sequence')
-    prefix = f'SXNU1 {session:016x} {seq:08x} {verb}'.encode('ascii')
+    token = f'{verb}{argument:016x}' if verb == 'POINTER' else verb
+    prefix = f'SXNU1 {session:016x} {seq:08x} {token}'.encode('ascii')
     frame = prefix + f' {crc32(prefix):08x}\n'.encode('ascii')
     if len(frame) > FRAME_BYTES:
         raise ControlError('encoded request exceeds the fixed frame limit')
@@ -111,6 +125,11 @@ def parse_request(frame):
         verb = parts[3].decode('ascii')
     except UnicodeDecodeError as exc:
         raise ControlError('request verb is not ASCII') from exc
+    argument = 0
+    if verb.startswith('POINTER'):
+        if not HEX16.fullmatch(parts[3][7:]):
+            raise ControlError('POINTER requires a sixteen-digit argument')
+        verb, argument = 'POINTER', int(parts[3][7:], 16)
     if verb not in VERBS:
         raise ControlError('unknown control verb')
     session, seq = int(parts[1], 16), int(parts[2], 16)
@@ -119,7 +138,7 @@ def parse_request(frame):
             raise ControlError('HELLO requires session zero and sequence zero')
     elif not session or not seq:
         raise ControlError('non-HELLO commands require nonzero session and sequence')
-    return Request(session, seq, verb, expected_crc, bytes(frame))
+    return Request(session, seq, verb, expected_crc, bytes(frame), argument)
 
 
 def parse_reply(frame):
@@ -162,7 +181,7 @@ def validate_reply(reply):
     if reply.verb == 'HELLO':
         if reply.status != 'OK' or reply.session == 0:
             raise ControlError('HELLO reply is not a successful kernel session announcement')
-    elif reply.verb in ('REBOOT', 'SCREENSHOT', 'SHOTNEXT'):
+    elif reply.verb in ('REBOOT', 'SCREENSHOT', 'SHOTNEXT', 'POINTER'):
         if 'state' not in reply.fields:
             raise ControlError('command reply lacks its state')
     elif reply.status != 'OK' or not required[reply.verb] <= set(reply.fields):
@@ -240,8 +259,8 @@ class UnixControlClient:
                 return validate_reply(parse_reply(bytes(received)))
         raise ControlError('control socket reply exceeds the fixed limit')
 
-    def request(self, verb, session=0, seq=0):
-        return self.request_frame(encode_request(verb, session, seq))
+    def request(self, verb, session=0, seq=0, argument=0):
+        return self.request_frame(encode_request(verb, session, seq, argument))
 
     def close(self):
         self.socket.close()
@@ -266,7 +285,7 @@ def _hello_fields(reply):
     return kernel_session, last_seq
 
 
-def execute_cli_request(socket_path, verb, timeout=5.0):
+def execute_cli_request(socket_path, verb, timeout=5.0, argument=0):
     if verb not in VERBS:
         raise ControlError('unknown control verb')
     with UnixControlClient(socket_path, timeout) as client:
@@ -280,7 +299,7 @@ def execute_cli_request(socket_path, verb, timeout=5.0):
     # connection has been closed; issue the sole state-changing frame on a new
     # one and never retry it.
     with UnixControlClient(socket_path, timeout) as client:
-        reply = client.request(verb, kernel_session, last_seq + 1)
+        reply = client.request(verb, kernel_session, last_seq + 1, argument)
     if (reply.session != kernel_session or reply.seq != last_seq + 1 or
             reply.verb != verb):
         raise ControlError('reply does not match the issued command')
@@ -293,11 +312,15 @@ def main(argv=None):
                         help='collector-created private Unix control socket')
     parser.add_argument('--timeout', type=float, default=5.0)
     parser.add_argument('verb', choices=tuple(v.lower() for v in VERBS))
+    for name in ('dx', 'dy', 'buttons', 'wheel', 'pan'):
+        parser.add_argument('--' + name, type=int, default=0, help='pointer only')
+    parser.add_argument('--count', type=int, default=1, help='pointer only: how many reports, 8 ms apart')
     args = parser.parse_args(argv)
     if not args.timeout > 0:
         parser.error('--timeout must be positive')
     try:
-        reply = execute_cli_request(args.socket, args.verb.upper(), args.timeout)
+        argument = pointer_argument(args.dx, args.dy, args.buttons, args.wheel, args.pan, args.count) if args.verb == 'pointer' else 0
+        reply = execute_cli_request(args.socket, args.verb.upper(), args.timeout, argument)
     except (ControlError, OSError) as exc:
         print(json.dumps({'ok': False, 'verb': args.verb.upper(), 'error': str(exc)}), file=sys.stderr)
         return 2

@@ -12,6 +12,11 @@
 #define TOUCH_DRAG_MS 260u       // a touch this soon after a tap drags
 #define TOUCH_SLOP 40            // counts a tap may travel (about 1.6 mm at 25 counts/mm)
 #define TOUCH_SCROLL_COUNTS 60   // counts per wheel step
+// Pad counts per pointer count. visionOS moves its pointer 0.34 pixels of a 1920-pixel eye image per count (steps of 5; a little more
+// for larger steps), and the pad is 1500 counts wide: a slow swipe across it goes 255 pixels, a fast one (counts a frame) twice that,
+// about the width of the Home View.
+#define TOUCH_MOVE_DIVISOR 2
+#define TOUCH_FAST 40
 #define TOUCH_JUMP 400           // a larger step between two frames is another finger, not movement
 
 struct touch_finger {bool down; uint16_t x, y;};
@@ -20,7 +25,7 @@ struct touch_state {
     struct touch_finger last[TOUCH_FINGERS];
     unsigned down, most;         // fingers now, and the most in this touch
     uint32_t began, released, clickUntil;
-    int32_t travel, scrollX, scrollY;
+    int32_t travel, scrollX, scrollY, moveX, moveY;
     uint8_t click, sent;         // the tap's button while it is held; the buttons last reported
     bool dragging, tapped, moving;
 };
@@ -43,7 +48,7 @@ static inline bool touch_step(struct touch_state *s, uint32_t now, const struct 
             dx += x; dy += y; ++moved;
         }
         if (down && !s->down) {
-            s->began = now; s->most = 0; s->travel = 0; s->moving = false; s->scrollX = s->scrollY = 0;
+            s->began = now; s->most = 0; s->travel = 0; s->moving = false; s->scrollX = s->scrollY = s->moveX = s->moveY = 0;
             s->dragging = s->tapped && now - s->released < TOUCH_DRAG_MS;
             s->tapped = false;
         }
@@ -54,13 +59,19 @@ static inline bool touch_step(struct touch_state *s, uint32_t now, const struct 
             s->travel += touch_abs(dx) + touch_abs(dy);
             if (s->travel > TOUCH_SLOP || now - s->began > TOUCH_TAP_MS) s->moving = true;
             if (s->moving && s->most == 1) {
-                r.dx = (int16_t)dx; r.dy = (int16_t)dy;
+                // Weight 16 (slow) to 32 (TOUCH_FAST and up), over 16 * the divisor; the remainder waits for the next frame.
+                const int32_t weight = 16 + 16 * touch_clamp(touch_abs(dx) + touch_abs(dy), TOUCH_FAST) / TOUCH_FAST;
+                s->moveX += dx * weight; s->moveY += dy * weight;
+                r.dx = (int16_t)(s->moveX / (16 * TOUCH_MOVE_DIVISOR)); r.dy = (int16_t)(s->moveY / (16 * TOUCH_MOVE_DIVISOR));
+                s->moveX -= r.dx * 16 * TOUCH_MOVE_DIVISOR; s->moveY -= r.dy * 16 * TOUCH_MOVE_DIVISOR;
             } else if (s->moving && down >= 2) {
                 s->scrollX += dx; s->scrollY += dy;
-                r.wheel = (int8_t)touch_clamp(s->scrollY / TOUCH_SCROLL_COUNTS, 127);
-                r.pan = (int8_t)touch_clamp(-s->scrollX / TOUCH_SCROLL_COUNTS, 127);
-                s->scrollY -= r.wheel * TOUCH_SCROLL_COUNTS;
-                s->scrollX += r.pan * TOUCH_SCROLL_COUNTS;
+                // The content follows the fingers. visionOS moves it up for a positive wheel (seen in Settings), so fingers moving up
+                // (y falls) send a positive one; for pan the sign follows from the same inversion and has not been seen yet.
+                r.wheel = (int8_t)touch_clamp(-s->scrollY / TOUCH_SCROLL_COUNTS, 127);
+                r.pan = (int8_t)touch_clamp(s->scrollX / TOUCH_SCROLL_COUNTS, 127);
+                s->scrollY += r.wheel * TOUCH_SCROLL_COUNTS;
+                s->scrollX -= r.pan * TOUCH_SCROLL_COUNTS;
             }
         }
         if (!down && s->down) {
