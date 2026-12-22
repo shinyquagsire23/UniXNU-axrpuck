@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // aud=1: the service visionOS's audio server plug-in (hal/AxrpuckAudio, loaded by audiomxd only while this class is published) opens.
-// It touches no audio hardware. It does two things for the plug-in: it corrects CoreAudio's host clock constant (setHostClock, from
-// UniXNU-sheng's package/ShengAudioService.cpp) and prints its lines on the kernel console, which the USB log carries.
+// It touches no audio hardware. It corrects CoreAudio's host clock constant (setHostClock, from UniXNU-sheng's
+// package/ShengAudioService.cpp), prints the plug-in's lines on the kernel console, which the USB log carries, and hands it the sound
+// ring of the DisplayPort audio driver (AxrpuckDpAudio.cpp) when that runs.
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -10,6 +12,7 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckAudioAbi.h"
+#include "AxrpuckDpAudio.h"
 
 extern "C" vm_offset_t phystokv(uint64_t pa);
 extern "C" uint64_t pmap_find_pa(void *pmap, uint64_t va);
@@ -86,6 +89,7 @@ public:
     bool initWithTask(task_t task, void *security, UInt32 type, OSDictionary *properties) APPLE_KEXT_OVERRIDE;
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
     IOReturn clientClose() APPLE_KEXT_OVERRIDE;
+    IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE;
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *arguments, IOExternalMethodDispatch *dispatch,
                             OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
 };
@@ -109,6 +113,16 @@ IOReturn AxrpuckAudioUserClient::clientClose()
 {
     printf("axrpuck audio: plug-in disconnected\n");
     terminate();
+    return kIOReturnSuccess;
+}
+
+IOReturn AxrpuckAudioUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
+{
+    IOBufferMemoryDescriptor *ring = type == AXRPUCK_AUDIO_MEMORY_RING ? axrpuck_dp_audio_ring() : nullptr;
+    if (!ring || !memory) return kIOReturnUnsupported;
+    ring->retain();
+    if (options) *options = 0;
+    *memory = ring;
     return kIOReturnSuccess;
 }
 

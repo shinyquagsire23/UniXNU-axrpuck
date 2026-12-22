@@ -15,4 +15,8 @@ enum {
 
 #define AXRPUCK_AUDIO_LOG_BYTES 240u
 
+/* Memory type: the sound ring of AxrpuckAudioRing.h, which goes out over DisplayPort. Not there without the boot argument dpaud: the
+ * plug-in is a null sink then. */
+#define AXRPUCK_AUDIO_MEMORY_RING 1u
+
 #endif

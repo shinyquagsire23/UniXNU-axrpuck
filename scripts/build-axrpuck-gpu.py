@@ -42,8 +42,9 @@ DEPS = Path(os.environ.get('AXRPUCK_GPU_DEPS', WORKSPACE / '.cache/community'))
 PINS = DEVICE / 'scripts/data/niobe-gpu-firmware.json'
 C_RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
 BSD_RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o.json'
-# The audio DSP bring-up (package/AxrpuckAdsp.cpp) and its C protocol cores (from UniXNU-sheng).
-ADSP_C_SOURCES = ('QcomGlink', 'QcomSmem', 'QcomSmp2p', 'QcomMdt', 'QcomQrtr', 'AxrpuckQrtr', 'AxrpuckAltmode')
+# The audio DSP bring-up (package/AxrpuckAdsp.cpp), its C protocol cores (from UniXNU-sheng) and those of the DisplayPort sound.
+ADSP_C_SOURCES = ('QcomGlink', 'QcomSmem', 'QcomSmp2p', 'QcomMdt', 'QcomQrtr', 'AxrpuckQrtr', 'AxrpuckAltmode',
+                  'AxrpuckGpr', 'AxrpuckAudioReach', 'AxrpuckDpAudioRegs')
 RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 OUT = ROOT / 'build/axrpuck-gpu'
 ARCHIVE = ROOT / 'build/adreno830/libAdreno830.a'
@@ -234,6 +235,9 @@ def main():
     dp = OUT / 'AxrpuckDp.o'
     compile_board(record, DEVICE / 'package/AxrpuckDp.cpp', dp)
     objects.append(dp)
+    # dpaud=<n>: sound over that output through the DSP (package/AxrpuckDpAudio.cpp).
+    compile_board(record, DEVICE / 'package/AxrpuckDpAudio.cpp', OUT / 'AxrpuckDpAudio.o')
+    objects.append(OUT / 'AxrpuckDpAudio.o')
     # The shared I2C bus (redriver, fan controller) and the temperatures and fan (package/AxrpuckI2c.cpp, AxrpuckThermal.cpp).
     # aks=1: the AppleKeyStore service of the AppleKeyStoreState component (package/AxrpuckKeyStore.cpp).
     compile_board(record, DEVICE / 'package/AxrpuckKeyStore.cpp', OUT / 'AxrpuckKeyStore.o')

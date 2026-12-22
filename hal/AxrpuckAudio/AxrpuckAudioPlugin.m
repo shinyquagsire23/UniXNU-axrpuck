@@ -1,7 +1,9 @@
-// AxrpuckAudioPlugin.m: the puck's CoreAudio device on visionOS, for now a clocked null sink.
+// AxrpuckAudioPlugin.m: the puck's CoreAudio device on visionOS. The sound goes to the kernel's DisplayPort audio
+// driver when that runs (boot argument dpaud); otherwise the device is a clocked null sink.
 //
 // Derived from vphone-cli's VPVirtIOSoundPlugin.m (MIT, Copyright (c) 2026 @Lakr233, see LICENSE.vphone-cli), which found out what
-// visionOS 27.2's audio server and VirtualAudio accept. The virtio transport is replaced by a sink that measures the mix and drops it.
+// visionOS 27.2's audio server and VirtualAudio accept. The virtio transport is replaced by a sink that measures the mix and
+// hands it to the kernel's ring.
 //
 // audiomxd loads this bundle from /System/Library/Audio/Plug-Ins/HAL when the kernel has published AxrpuckAudio (Info.plist's loading
 // condition, boot argument aud=1). VirtualAudio builds a speaker port only for a device UID it knows ("PuffinOutput") and runs Vision
@@ -22,6 +24,7 @@
 
 #include "AxrpuckAudioAbi.h"
 #include "AxrpuckAudioMix.h"
+#include "AxrpuckAudioRing.h"
 #include "VPVirtIOSoundClock.h"
 
 static NSString *const kDeviceUID = @"PuffinOutput";
@@ -43,6 +46,8 @@ static const UInt32 kDataSourceInternalSpeaker = 'ispk';
 // MARK: - Kernel service
 
 static io_connect_t gConnection = IO_OBJECT_NULL;
+/// The DisplayPort driver's sound ring, or NULL; set once, before the device exists, and mapped as long as audiomxd runs.
+static AxRing *gRing = NULL;
 
 static os_log_t AXLogHandle(void) {
     static os_log_t log;
@@ -80,6 +85,23 @@ static BOOL AXOpenService(void) {
         return NO;
     }
     return YES;
+}
+
+static void AXMapRing(void) {
+    mach_vm_address_t address = 0;
+    mach_vm_size_t size = 0;
+    kern_return_t result = IOConnectMapMemory64(gConnection, AXRPUCK_AUDIO_MEMORY_RING, mach_task_self(), &address, &size, kIOMapAnywhere);
+    if (result != KERN_SUCCESS) {
+        AXLog("no DisplayPort sound ring (%#x)", result);
+        return;
+    }
+    AxRing *ring = (AxRing *)address;
+    if (size < AX_RING_BYTES || ring->magic != AX_RING_MAGIC || ring->frames != AX_RING_FRAMES || ring->channels != AX_RING_CHANNELS
+        || ring->rate != (uint32_t)kRate) {
+        AXLog("the DisplayPort sound ring is of another version");
+        return;
+    }
+    gRing = ring;
 }
 
 /// CoreAudio takes the host clock for 24 MHz and this board's runs at 19.2 MHz (AxrpuckAudio.cpp, setHostClock). The constant is found
@@ -306,11 +328,15 @@ static ASDStreamFormat *AXFormat(void) {
 /// touch Objective-C, and the stream lives as long as audiomxd.
 - (void)installMixBlock {
     AXAudioMix *mix = &_mix;
+    AxRing *ring = gRing;
     self.writeMixBlock = ^int(UInt32 frames, const AudioServerPlugInIOCycleInfo *cycle, void *main, void *secondary, UInt32 client) {
         (void)cycle;
         (void)secondary;
         (void)client;
         AXAudioMixBlock(mix, main, frames, mach_absolute_time());
+        if (ring) {
+            axRingWrite(ring, main, frames);
+        }
         return kAudioHardwareNoError;
     };
 }
@@ -627,6 +653,7 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
         return;
     }
     AXLog("plug-in loaded in %s", getprogname());
+    AXMapRing();
     AXSetVirtualAudioProduct();
     AXCorrectHostClock();
     AXAudioDevice *device = [[AXAudioDevice alloc] initWithPlugin:self];
@@ -636,7 +663,8 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
     }
     [device addControls];
     [self addAudioDevice:device];
-    AXLog("device %s added: %.0f Hz, %u channels, null sink", kDeviceUID.UTF8String, kRate, kChannels);
+    AXLog("device %s added: %.0f Hz, %u channels, %s", kDeviceUID.UTF8String, kRate, kChannels,
+        gRing ? "to DisplayPort" : "null sink");
 }
 
 @end

@@ -724,6 +724,7 @@ extern "C" void axrpuck_adsp_start(void) {
         axrpuck_qrtr_start();  // the router link registers before the DSP can open it
         axrpuck_altmode_start();
         axrpuck_dp_start();
+        axrpuck_dp_audio_start();
         axrpuck_usb_host_start();
     }
     thread_t thread = nullptr;

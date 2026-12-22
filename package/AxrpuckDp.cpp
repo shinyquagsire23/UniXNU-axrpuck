@@ -19,6 +19,7 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckAdsp.h"
+#include "AxrpuckDpAudioRegs.h"
 #include "AxrpuckSmmu.h"
 
 
@@ -332,6 +333,7 @@ int i2cWrite(uint8_t reg, uint8_t value) {return axrpuck_i2c_write(kRedriver, re
 uint8_t gDpcd[16];
 unsigned gLanes, gRate;  // gRate: DPCD link-rate code, 0x0a HBR or 0x14 HBR2
 bool gEnhanced;
+uint32_t gStreamUp;  // 1 once the sink gets a steady picture: the audio registers may be used (axrpuck_dp_audio_*)
 
 int dpcdWrite(uint32_t address, const uint8_t *bytes, unsigned count) {
     uint8_t copy[16];
@@ -1033,6 +1035,7 @@ void dpuScanout() {
     dma0Dump("scanout");
     cpuCopyRate("scanout");
     printf("axrpuck dp: scanning out the GOP framebuffer (%#x, 1920x1080 XRGB8888)\n", kGopPa);
+    __atomic_store_n(&gStreamUp, 1u, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < 12; ++i) {
         IOSleep(10000);
         dpuStatus("scanout");
@@ -1061,7 +1064,7 @@ void stage3() {
     if (!train()) return;
     clockReport();
     if (gMode >= 4) {dpuScanout(); return;}
-    if (video()) return;
+    if (video()) {__atomic_store_n(&gStreamUp, 1u, __ATOMIC_RELEASE); return;}
     frameWatch();
     blockDump("p0", kP0, 40);
     blockDump("link", kLink, 32);
@@ -1145,7 +1148,24 @@ void dpThread(void *, wait_result_t) {
     if (gMode >= 2) stage2();
 }
 
+// The audio registers of the LINK block (AxrpuckDpAudioRegs.c) for the DisplayPort audio driver.
+uint32_t linkRead(void *, uint32_t offset) {return rd(gCtrl, kLink + offset);}
+void linkWrite(void *, uint32_t offset, uint32_t value) {wr(gCtrl, kLink + offset, value);}
+constexpr DpaIo kAudioIo = {linkRead, linkWrite, nullptr};
 }  // namespace
+
+extern "C" int axrpuck_dp_stream_up(void) {return __atomic_load_n(&gStreamUp, __ATOMIC_ACQUIRE) != 0;}
+extern "C" int axrpuck_dp_audio_on(unsigned channels) {
+    if (!axrpuck_dp_stream_up() || dpa_setup(&kAudioIo, channels, gRate)) return -1;
+    dpa_enable(&kAudioIo, 1);
+    return 0;
+}
+extern "C" void axrpuck_dp_audio_report(const char *when) {
+    if (!axrpuck_dp_stream_up()) return;
+    printf("axrpuck dpaud regs %s: cfg %#x status %#x acr %#x sdp %#x %#x stream %#x %#x link %#x\n", when, rd(gCtrl, kLink + DPA_AUDIO_CFG),
+           rd(gCtrl, kLink + DPA_AUDIO_STATUS), rd(gCtrl, kLink + DPA_ACR_CTRL), rd(gCtrl, kLink + DPA_SDP_CFG),
+           rd(gCtrl, kLink + DPA_SDP_CFG2), rd(gCtrl, kLink + 0x240), rd(gCtrl, kLink + 0x244), rd(gCtrl, kLink + 0x40));
+}
 
 extern "C" void axrpuck_dp_start(void) {
     if (!PE_parse_boot_argn("dp", &gMode, sizeof gMode) || !gMode) return;
