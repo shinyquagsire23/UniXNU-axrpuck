@@ -1,0 +1,75 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -4416,6 +4416,25 @@
+ native_sandbox_grant_open(IOService * service)
+ {
+ 	return native_sandbox_grant(service) || service->getProperty("NativeSandboxGrantAll") == kOSBooleanTrue;
++}
++
++/*
++ * The same grant for the memory of such a connection (ipc_kobject.c). The open path marks the connection itself, so that nothing here
++ * looks at a provider that may be going away. Borrows the port.
++ */
++#define kNativeSandboxGrantedKey "NativeSandboxGranted"
++
++extern "C" io_object_t iokit_lookup_connect_port(ipc_port_t port);
++
++extern "C" bool
++native_sandbox_grant_connection(ipc_port_t port)
++{
++	io_object_t object = iokit_lookup_connect_port(port);
++	IOUserClient * client = OSDynamicCast(IOUserClient, object);
++	bool granted = client && client->getProperty(kNativeSandboxGrantedKey) == kOSBooleanTrue;
++
++	iokit_remove_connect_reference(object);
++	return granted;
+ }
+ 
+ kern_return_t
+@@ -4633,6 +4652,9 @@
+ 				}
+ 			}
+ 
++			if (kIOReturnSuccess == res && service->getProperty("NativeSandboxGrantAll") == kOSBooleanTrue) {
++				client->setProperty(kNativeSandboxGrantedKey, kOSBooleanTrue);
++			}
+ 			if (kIOReturnSuccess == res) {
+ 				res = client->registerOwner(owningTask);
+ 			}
+diff --git a/osfmk/kern/ipc_kobject.c b/osfmk/kern/ipc_kobject.c
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -443,7 +443,22 @@
+ 	    IPC_KMSG_ALLOC_NOFAIL;
+ 
+ 	return ipc_kmsg_alloc(sizeof(mig_reply_error_t), 0, 0, flags);
++}
++
++#if CONFIG_MACF
++/*
++ * Protobox lists the kernel routines a hardened process may call. io_connect_map_memory_into_task (2863) and
++ * io_connect_unmap_memory_from_task (2864) are missing for processes whose GPU driver does not map through them; this board's does.
++ * Both are let through on a connection that IOUserClient.cpp marked: one to a service with NativeSandboxGrantAll.
++ */
++extern bool native_sandbox_grant_connection(ipc_port_t port);
++
++static bool
++native_sandbox_grant_kobj_msg(mach_msg_id_t msgh_id, ipc_port_t port)
++{
++	return (msgh_id == 2863 || msgh_id == 2864) && native_sandbox_grant_connection(port);
+ }
++#endif /* CONFIG_MACF */
+ 
+ /*
+  *	Routine:	ipc_kobject_server_internal
+@@ -565,7 +580,8 @@
+ 	/* Check kobject mig filter mask, if exists. */
+ 	if (filter_mask != NULL &&
+ 	    (idx == KOBJ_IDX_NOT_SET || !bitstr_test(filter_mask, idx)) &&
+-	    mac_task_kobj_msg_evaluate != NULL) {
++	    mac_task_kobj_msg_evaluate != NULL &&
++	    !native_sandbox_grant_kobj_msg(request_msgh_id, req_hdr->msgh_remote_port)) {
+ 		/* No index registered by Sandbox, or not in filter mask: evaluate policy. */
+ 		kern_return_t kr = mac_task_kobj_msg_evaluate(curproc,
+ 		    request_msgh_id, idx);

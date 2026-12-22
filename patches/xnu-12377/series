@@ -52,3 +52,5 @@ niobe-panic-mapping-owner.patch
 niobe-audio-addon.patch
 # niobe-memlimit-extra=<MB>: room for the in-process GPU driver under the OS's per-process memory limits.
 niobe-memlimit-extra.patch
+# NativeSandboxGrantAll also covers mapping that connection's memory, which Protobox refuses datamigrator, druid and iconservicesagent.
+niobe-sandbox-grant-map.patch
