@@ -1,0 +1,114 @@
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 47e1939..2a6b500 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -9,6 +9,12 @@
+ #include "tu_rmv.h"
+ #include "tu_suballoc.h"
+ 
++#ifdef __APPLE__
++#include <os/log.h>
++#include <unistd.h>
++extern "C" char tu_darwin_oom_note[192];
++#endif
++
+ /* There is a limit to IB size supported by HW,
+  * which appears to be 0x0fffff.
+  */
+@@ -163,21 +169,43 @@ tu_cs_add_bo(struct tu_cs *cs, uint32_t size)
+    }
+ 
+    struct tu_bo *new_bo;
++   VkResult result;
+ 
+-   VkResult result =
+-      tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
+-                     (enum tu_bo_alloc_flags)(COND(!cs->writeable,
+-                                                   TU_BO_ALLOC_GPU_READ_ONLY) |
+-                                              TU_BO_ALLOC_ALLOW_DUMP),
+-                     cs->name);
+-   if (result != VK_SUCCESS) {
+-      return result;
+-   }
+-
+-   result = tu_bo_map(cs->device, new_bo, NULL);
+-   if (result != VK_SUCCESS) {
+-      tu_bo_finish(cs->device, new_bo);
+-      return result;
++   /* axrpuck: the callers of tu_cs_reserve_space() ignore its result and write through cs->cur, so a refused chunk ends the process
++    * (wakeboardd, v171). Say which request was refused and why, and give memory held by work in flight a moment to come back. A lost
++    * device refuses every allocation from then on: there is nothing to wait for.
++    */
++   for (uint32_t attempt = 0;; attempt++) {
++      bool mapping = false;
++      result = tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
++                              (enum tu_bo_alloc_flags)(COND(!cs->writeable,
++                                                            TU_BO_ALLOC_GPU_READ_ONLY) |
++                                                       TU_BO_ALLOC_ALLOW_DUMP),
++                              cs->name);
++      if (result == VK_SUCCESS) {
++         mapping = true;
++         result = tu_bo_map(cs->device, new_bo, NULL);
++         if (result != VK_SUCCESS)
++            tu_bo_finish(cs->device, new_bo);
++      }
++#ifdef __APPLE__
++      const bool last = result == VK_ERROR_DEVICE_LOST || attempt == 6;
++      if (result != VK_SUCCESS || attempt) {
++         if (result != VK_SUCCESS && last)
++            usleep(1100000);   /* the puck's console drops lines above its budget per second; the write that follows ends the process */
++         os_log_error(OS_LOG_DEFAULT,
++                      "NativeAdrenoMetal command stream %{public}s: %u words, chunk %u, %{public}s result %d, attempt %u%{public}s: %{public}s",
++                      cs->name ? cs->name : "?", size, bos->bo_count, mapping ? "map" : "allocate", (int)result, attempt,
++                      result == VK_SUCCESS ? " (recovered)" : last ? " (gave up)" : "", tu_darwin_oom_note);
++      }
++      if (result != VK_SUCCESS && !last) {
++         usleep(2000u << attempt);
++         continue;
++      }
++#endif
++      if (result != VK_SUCCESS)
++         return result;
++      break;
+    }
+ 
+    TU_RMV(cmd_buffer_bo_create, cs->device, new_bo);
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+index 50efeed..a43a7fe 100644
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -1133,8 +1133,11 @@ darwin_bo_init(struct tu_device *dev, struct vk_object_base *base,
+          }
+       }
+       pthread_mutex_unlock(&retire->lock);
+-      if (swept != VK_SUCCESS)
++      if (swept != VK_SUCCESS) {
++         snprintf(tu_darwin_oom_note, sizeof(tu_darwin_oom_note), "the device's retired memory failed earlier (%d); nothing is allocated since",
++                  (int)swept);
+          return swept;
++      }
+       if (reused) {
+          handle = hit.handle;
+          alloc_size = hit.size;
+@@ -1323,8 +1326,11 @@ darwin_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
+    NativeAdrenoAbiBoCpuMap req = {.handle = bo->darwin_handle};
+    NativeAdrenoAbiBoCpuMapReply reply = {};
+    kern_return_t kr = dw_call(NativeAdrenoMethodBoCpuMap, &req, sizeof(req), &reply, sizeof(reply));
+-   if (kr != KERN_SUCCESS)
++   if (kr != KERN_SUCCESS) {
++      snprintf(tu_darwin_oom_note, sizeof(tu_darwin_oom_note), "kernel BoCpuMap of %llu bytes failed: 0x%x",
++               (unsigned long long)bo->size, kr);
+       return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED, "BoCpuMap failed: 0x%x", kr);
++   }
+ 
+    mach_vm_address_t address = (mach_vm_address_t)(uintptr_t)placed_addr;
+    mach_vm_size_t length = 0;
+@@ -1339,6 +1345,8 @@ darwin_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
+    if (kr != KERN_SUCCESS || !address || length < bo->size) {
+       NativeAdrenoAbiBoCpuUnmap undo = {.handle = bo->darwin_handle, .token = reply.token};
+       dw_call(NativeAdrenoMethodBoCpuUnmap, &undo, sizeof(undo), NULL, 0);
++      snprintf(tu_darwin_oom_note, sizeof(tu_darwin_oom_note), "mapping %llu bytes failed: 0x%x (address %llx, %llu bytes)",
++               (unsigned long long)bo->size, kr, (unsigned long long)address, (unsigned long long)length);
+       return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED, "IOConnectMapMemory64 failed: 0x%x", kr);
+    }
+ 
