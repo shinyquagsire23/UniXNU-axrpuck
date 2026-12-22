@@ -81,7 +81,7 @@ paths = ["drivers/QcomXnuUsbDebug/**", "package/AxrpuckKeyStore.cpp", "scripts/a
 inputs = ["UFS holds Android, which must stay the default boot; there is no EDL recovery."]
 configuration = ["No UFS node in the DTS. qcom-usb-block=1 attaches a block device served by a host over USB: the unmodified visionOS System image read-only, and a writable Data container."]
 procedure = ["Start the block server on the host, then boot; root matches the partition UUID in [payload.adt]."]
-findings = ["Any flash write path is a brick risk without EDL, so UniXNU never touches UFS.", "APFS mounts the sealed 24N124 System volume unmodified."]
+findings = ["Any flash write path is a brick risk without EDL, so UniXNU never touches UFS.", "APFS mounts the sealed 24N124 System volume unmodified.", "Display pictures share the bridge's USB link; at 3840x1200 they come from a buffer allocated when the display mode changes, not from the bridge's memory."]
 completion = ["XNU mounts the visionOS root and Data without touching UFS."]
 limits = ["Needs a tethered host; loading the shared cache dominates boot time.", "No on-device storage."]
 next_action = ["Speed up the block bridge."]
