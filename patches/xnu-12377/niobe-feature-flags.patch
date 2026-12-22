@@ -1,0 +1,58 @@
+niobe-feature-flags.patch: on a bridge boot, the feature flag that lets visionOS offer environments on a device it takes for a virtual one
+is written into Data before launchd starts (niobe-feature-flags=0 leaves it out).
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9551,7 +9551,44 @@
+ 		    strlen(mounts[i].point) + 1, mounts[i].visible, mounts[i].own, &stage, &status);
+ 		printf("niobe bridge: audio mount %s stage %d status %d\n", mounts[i].point, stage, status);
+ 		error = status;
++	}
++}
++
++/*
++ * niobe-feature-flags=0 leaves this out. visionOS takes this board for a virtual device (vmm-present, product-id), and the Home View then
++ * offers environments only with the feature flag RealityEnvironment/ShowEnvironmentsOnSimulator (vphone-cli,
++ * Research/Firmware/visionos_environments.md). libfeatureflags reads /Library/Preferences/FeatureFlags (Data's /private/var/preferences)
++ * over the system's own files. A Settings.plist that is not this one is left alone.
++ */
++#define NIOBE_FEATURE_FLAGS "/private/var/preferences/FeatureFlags/Settings.plist"
++
++static void
++niobe_bridge_feature_flags(proc_t p, user_addr_t scratch)
++{
++	static const char text[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++	    "<plist version=\"1.0\">\n<dict>\n\t<key>RealityEnvironment</key>\n\t<dict>\n\t\t<key>ShowEnvironmentsOnSimulator</key>\n"
++	    "\t\t<dict>\n\t\t\t<key>Enabled</key>\n\t\t\t<true/>\n\t\t</dict>\n\t</dict>\n</dict>\n</plist>\n";
++	uint32_t enabled = 1;
++	if (PE_parse_boot_argn("niobe-feature-flags", &enabled, sizeof(enabled)) && !enabled) {
++		return;
++	}
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int error = vnode_open(NIOBE_FEATURE_FLAGS, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (error != ENOENT) {
++		int same = !error && native_gpu_addon_equal(vp, (const uint8_t *)text, sizeof(text) - 1, 0644, ctx);
++		if (!error) {
++			vnode_close(vp, FREAD, ctx);
++		}
++		printf("niobe bridge: feature flags %s (%d)\n", same ? "unchanged" : "left alone: another file is there", error);
++		return;
++	}
++	error = native_gpu_addon_parents(p, scratch, NIOBE_FEATURE_FLAGS);
++	if (!error) {
++		error = native_gpu_addon_write(NIOBE_FEATURE_FLAGS, (const uint8_t *)text, sizeof(text) - 1, 0644, ctx);
+ 	}
++	printf("niobe bridge: feature flags %s (%d)\n", error ? "failed" : "written", error);
+ }
+ 
+ static int
+@@ -9571,6 +9608,7 @@
+ 		niobe_bridge_gpu_addon(p, scratch);
+ 		niobe_bridge_audio(p, scratch);
+ 		niobe_bridge_launchd_disable(p, scratch);
++		niobe_bridge_feature_flags(p, scratch);
+ 	}
+ 	return error;
+ }

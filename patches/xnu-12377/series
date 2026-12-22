@@ -58,3 +58,5 @@ niobe-sandbox-grant-map.patch
 iokit-power-parent.patch
 # A preemption-disabled stretch over the limit is reported with its backtraces instead of panicking.
 niobe-preemption-report.patch
+# RealityEnvironment/ShowEnvironmentsOnSimulator in Data's feature-flag settings: environments on a device taken for a virtual one.
+niobe-feature-flags.patch
