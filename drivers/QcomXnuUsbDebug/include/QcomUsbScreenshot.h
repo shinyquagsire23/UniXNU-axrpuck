@@ -43,6 +43,8 @@ int qcom_usb_debug_set_screenshot_buffer(uint8_t *buffer, size_t bytes);
  * Concurrent display writes can produce tearing; custom provider may freeze.
  */
 int qcom_usb_debug_register_framebuffer(const struct qcom_usb_framebuffer *framebuffer);
+/* The registered fixed scanout, for the block bridge's frames. Returns 0 when there is none (or a custom provider). */
+int qcom_usb_debug_framebuffer(struct qcom_usb_framebuffer *framebuffer);
 #ifdef __cplusplus
 }
 #endif

@@ -71,6 +71,7 @@ static int capture_rgb(void *cookie, uint8_t *rgb, size_t capacity,
 | PING / STATUS | 状态及计数 | 会话/序号/CRC 不合法时拒绝 |
 | REBOOT | `state=queued` | `nohook` 或已有重启请求 |
 | POINTER`<16 hex>` | `state=queued`；位 63..48 dx、47..32 dy、31..24 buttons（1、2 为指针按键，16 为 Home，32、64 为音量加减）、23..16 wheel、15..8 pan、7..0 count（每 8 ms 一份报告） | `unavailable`（没有注册指针处理函数）、`busy` |
+| FRAME`<16 hex>` | `state=queued`；位 63..32 首帧编号、15..8 帧数、7..0 缩减（1..8，每 N 个像素取一个）。图像经 UXBK 块链路发送（`include/UxbkProtocol.h` FRAME） | `unavailable`（没有固定帧缓冲，或主机未用 `--frames`）、`busy` |
 | SCREENSHOT | `state=ready`，宽高、原始/编码长度、CRC、frame、encoding | `unavailable`、`capture-failed`、`busy` |
 | SHOTNEXT | `state=data`，frame/offset/data | `noimage` 或 `done` |
 

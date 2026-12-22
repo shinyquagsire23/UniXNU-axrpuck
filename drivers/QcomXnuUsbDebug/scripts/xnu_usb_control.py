@@ -13,7 +13,8 @@ FRAME_BYTES = 128
 # kernel/QcomUsbControl.h SXNU_CONTROL_REPLY_BYTES: a SHOTNEXT reply carries QUD_SCREENSHOT_CHUNK (768) bytes as hex.
 REPLY_BYTES = 2048
 WORK_BYTES = 256
-VERBS = ('HELLO', 'PING', 'STATUS', 'REBOOT', 'SCREENSHOT', 'SHOTNEXT', 'POINTER')
+VERBS = ('HELLO', 'PING', 'STATUS', 'REBOOT', 'SCREENSHOT', 'SHOTNEXT', 'POINTER', 'FRAME')
+WITH_ARGUMENT = ('POINTER', 'FRAME')  # a fixed 16-digit argument in the verb's token
 FIELD_KEYS = frozenset((
     'session', 'last_seq', 'control', 'rx', 'rxo', 'tx', 'poll', 'usb',
     'er', 'bp', 'bo', 'ev', 'gen', 'rej', 'state', 'result',
@@ -92,12 +93,20 @@ def pointer_argument(dx=0, dy=0, buttons=0, wheel=0, pan=0, count=1):
     return ((dx & 0xffff) << 48 | (dy & 0xffff) << 32 | buttons << 24 | (wheel & 0xff) << 16 | (pan & 0xff) << 8 | count)
 
 
+def frame_argument(first_id, count=1, reduction=1):
+    """include/QcomXnuUsbDebug.h qcom_usb_frame_handler: COUNT frames, ids from FIRST_ID, every REDUCTION-th pixel."""
+    for value, low, high, name in ((first_id, 0, 0xffffffff, 'first id'), (count, 1, 255, 'count'), (reduction, 1, 8, 'reduction')):
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ControlError(f'{name} is outside {low}..{high}')
+    return first_id << 32 | count << 8 | reduction
+
+
 def encode_request(verb, session=0, seq=0, argument=0):
     if verb not in VERBS:
         raise ControlError('unknown control verb')
     argument = _integer(argument, (1 << 64) - 1, 'argument')
-    if argument and verb != 'POINTER':
-        raise ControlError('only POINTER takes an argument')
+    if argument and verb not in WITH_ARGUMENT:
+        raise ControlError('only POINTER and FRAME take an argument')
     session = _integer(session, (1 << 64) - 1, 'session')
     seq = _integer(seq, (1 << 32) - 1, 'sequence')
     if verb == 'HELLO':
@@ -105,7 +114,7 @@ def encode_request(verb, session=0, seq=0, argument=0):
             raise ControlError('HELLO requires session zero and sequence zero')
     elif not session or not seq:
         raise ControlError('non-HELLO commands require nonzero session and sequence')
-    token = f'{verb}{argument:016x}' if verb == 'POINTER' else verb
+    token = f'{verb}{argument:016x}' if verb in WITH_ARGUMENT else verb
     prefix = f'SXNU1 {session:016x} {seq:08x} {token}'.encode('ascii')
     frame = prefix + f' {crc32(prefix):08x}\n'.encode('ascii')
     if len(frame) > FRAME_BYTES:
@@ -126,10 +135,12 @@ def parse_request(frame):
     except UnicodeDecodeError as exc:
         raise ControlError('request verb is not ASCII') from exc
     argument = 0
-    if verb.startswith('POINTER'):
-        if not HEX16.fullmatch(parts[3][7:]):
-            raise ControlError('POINTER requires a sixteen-digit argument')
-        verb, argument = 'POINTER', int(parts[3][7:], 16)
+    for name in WITH_ARGUMENT:
+        if verb.startswith(name):
+            if not HEX16.fullmatch(parts[3][len(name):]):
+                raise ControlError(f'{name} requires a sixteen-digit argument')
+            verb, argument = name, int(parts[3][len(name):], 16)
+            break
     if verb not in VERBS:
         raise ControlError('unknown control verb')
     session, seq = int(parts[1], 16), int(parts[2], 16)
@@ -181,7 +192,7 @@ def validate_reply(reply):
     if reply.verb == 'HELLO':
         if reply.status != 'OK' or reply.session == 0:
             raise ControlError('HELLO reply is not a successful kernel session announcement')
-    elif reply.verb in ('REBOOT', 'SCREENSHOT', 'SHOTNEXT', 'POINTER'):
+    elif reply.verb in ('REBOOT', 'SCREENSHOT', 'SHOTNEXT', 'POINTER', 'FRAME'):
         if 'state' not in reply.fields:
             raise ControlError('command reply lacks its state')
     elif reply.status != 'OK' or not required[reply.verb] <= set(reply.fields):
@@ -314,12 +325,15 @@ def main(argv=None):
     parser.add_argument('verb', choices=tuple(v.lower() for v in VERBS))
     for name in ('dx', 'dy', 'buttons', 'wheel', 'pan'):
         parser.add_argument('--' + name, type=int, default=0, help='pointer only')
-    parser.add_argument('--count', type=int, default=1, help='pointer only: how many reports, 8 ms apart')
+    parser.add_argument('--count', type=int, default=1, help='pointer: how many reports, 8 ms apart; frame: how many frames')
+    parser.add_argument('--first-id', type=int, default=1, help='frame only: id of the first frame')
+    parser.add_argument('--reduction', type=int, default=1, help='frame only: every Nth pixel (1..8)')
     args = parser.parse_args(argv)
     if not args.timeout > 0:
         parser.error('--timeout must be positive')
     try:
-        argument = pointer_argument(args.dx, args.dy, args.buttons, args.wheel, args.pan, args.count) if args.verb == 'pointer' else 0
+        argument = pointer_argument(args.dx, args.dy, args.buttons, args.wheel, args.pan, args.count) if args.verb == 'pointer' else \
+            frame_argument(args.first_id, args.count, args.reduction) if args.verb == 'frame' else 0
         reply = execute_cli_request(args.socket, args.verb.upper(), args.timeout, argument)
     except (ControlError, OSError) as exc:
         print(json.dumps({'ok': False, 'verb': args.verb.upper(), 'error': str(exc)}), file=sys.stderr)

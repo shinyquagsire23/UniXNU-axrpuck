@@ -122,6 +122,10 @@ void qcom_usb_debug_poll(void);
  * Returns 1 when queued, 0 when still busy with the last one, -1 without a pointer. One handler, registered once. */
 typedef int (*qcom_usb_pointer_handler)(uint64_t argument);
 int qcom_usb_debug_register_pointer(qcom_usb_pointer_handler handler);
+/* The FRAME command: pictures of the display over the block bridge. Bits 63..32 the first frame's id, 15..8 how many frames (one after the
+ * other), 7..0 the reduction (1: every pixel, 2: every second one, ... 8). Same rules and results as the pointer handler. */
+typedef int (*qcom_usb_frame_handler)(uint64_t argument);
+int qcom_usb_debug_register_frame(qcom_usb_frame_handler handler);
 int qcom_usb_debug_control_start(void);
 /* One-shot handoff from the USB worker to a dedicated normal reboot thread. */
 int qcom_usb_debug_control_take_reboot(void);

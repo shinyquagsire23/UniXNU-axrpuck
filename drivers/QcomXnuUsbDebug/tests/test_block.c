@@ -171,6 +171,9 @@ static void protocol_tests(void)
     assert(uxbk_request_encode(buf, UXBK_OP_READ, 7, 0, 100, UXBK_MAX_SECTORS + 1) == 0);
     assert(uxbk_request_encode(buf, UXBK_OP_FLUSH, 7, 0, 1, 0) == 0);
     assert(uxbk_request_encode(buf, 9, 7, 0, 0, 0) == 0);
+    assert(uxbk_request_encode(buf, UXBK_OP_FRAME, 7, 1, uxbk_frame_lba(1920, 1080, 0), 0) == 0);
+    assert(uxbk_request_encode(buf, UXBK_OP_FRAME, 7, 0xfedcba98, uxbk_frame_lba(1920, 1080, 12000), 150) == 32 + 150 * 512);
+    assert(uxbk_get32(buf + 12) == 0xfedcba98 && uxbk_get32(buf + 16) == 12000 && uxbk_get16(buf + 20) == 1920 && uxbk_get16(buf + 22) == 1080);
     assert(uxbk_request_encode(buf, UXBK_OP_WRITE, 7, UXBK_FLAG_FUA, 100, 256) == 32 + 131072);
     assert(uxbk_request_encode(buf, UXBK_OP_READ, 0x11223344, 0, UINT64_C(0x123456789a), 8) == 32);
     assert(!memcmp(buf, "UXBK\1\0\2\0\x44\x33\x22\x11\0\0\0\0\x9a\x78\x56\x34\x12\0\0\0\x08\0\0\0\0\0\0\0", 32));

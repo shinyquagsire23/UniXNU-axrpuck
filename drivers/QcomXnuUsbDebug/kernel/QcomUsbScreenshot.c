@@ -69,6 +69,12 @@ int qcom_usb_debug_register_framebuffer(const struct qcom_usb_framebuffer *fb)
     __atomic_store_n(&provider_state, 2u, __ATOMIC_RELEASE);
     return 1;
 }
+int qcom_usb_debug_framebuffer(struct qcom_usb_framebuffer *fb)
+{
+    if (!fb || __atomic_load_n(&provider_state, __ATOMIC_ACQUIRE) != 2u || provider != copy_fixed) return 0;
+    *fb = fixed;
+    return 1;
+}
 static uint32_t run_length(uint32_t at)
 {
     uint32_t n = 1, total = image.bytes / 3;

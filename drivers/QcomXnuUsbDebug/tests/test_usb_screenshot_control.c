@@ -71,5 +71,9 @@ int main(void)
     assert(!qcom_usb_debug_register_pointer(0) && qcom_usb_debug_register_pointer(pointer) && !qcom_usb_debug_register_pointer(pointer));
     send_request(SXNU_CONTROL_VERB_POINTER, 8); assert(pointed == 0x0010fff000000003ull && usb_control_context.state.last_seq == 8);
     pointer_result = 0; send_request(SXNU_CONTROL_VERB_POINTER, 9); assert(usb_control_context.state.last_seq == 9);
+    pointed = 0; pointer_result = 1; /* FRAME answers the same way, through its own handler */
+    send_request(SXNU_CONTROL_VERB_FRAME, 10); assert(!pointed && usb_control_context.state.last_seq == 10);
+    assert(!qcom_usb_debug_register_frame(0) && qcom_usb_debug_register_frame(pointer) && !qcom_usb_debug_register_frame(pointer));
+    send_request(SXNU_CONTROL_VERB_FRAME, 11); assert(pointed == 0x0010fff000000003ull && usb_control_context.state.last_seq == 11);
     return 0;
 }

@@ -14,6 +14,10 @@
  * response whose tag is not the one in flight is stale (a late answer to an abandoned attempt) and is dropped.
  * READ/WRITE/FLUSH/INFO are idempotent, so a duplicate request costs time, never data.
  *
+ * FRAME carries a picture of the display to the host, in pieces, next to the disk traffic. flags = the frame's id (chosen by whoever asked
+ * for it), lba = sector offset in the frame | width << 32 | height << 48, count = sectors of this piece. The frame is packed RGB888,
+ * width * height * 3 bytes, padded with zeros to a whole sector. The device sends it only to a host whose INFO has UXBK_INFO_FRAMES.
+ *
  * Shared by the kernel adapter (C++), the host-side unit tests (C) and mirrored in tools/puck_usbdisk/uxbk.py.
  * Freestanding: no libc, no OS headers.
  */
@@ -32,7 +36,7 @@
 #define UXBK_MESSAGE_BYTES (UXBK_HEADER_BYTES + UXBK_MAX_TRANSFER)
 #define UXBK_OUT_ARM_BYTES ((UXBK_MESSAGE_BYTES + 511u) & ~511u)
 
-enum uxbk_op { UXBK_OP_INFO = 1, UXBK_OP_READ = 2, UXBK_OP_WRITE = 3, UXBK_OP_FLUSH = 4 };
+enum uxbk_op { UXBK_OP_INFO = 1, UXBK_OP_READ = 2, UXBK_OP_WRITE = 3, UXBK_OP_FLUSH = 4, UXBK_OP_FRAME = 5 };
 /* Request flags. FUA: the host makes the WRITE durable (fsync of the backing/overlay file) before answering. */
 #define UXBK_FLAG_FUA 1u
 /* Response status: 0 or a positive POSIX errno value. */
@@ -40,6 +44,7 @@ enum uxbk_status { UXBK_OK = 0, UXBK_EIO = 5, UXBK_EINVAL = 22, UXBK_ENOSPC = 28
 /* INFO flags. */
 #define UXBK_INFO_READ_ONLY 1u
 #define UXBK_INFO_OVERLAY 2u
+#define UXBK_INFO_FRAMES 4u /* the host takes FRAME requests */
 
 /* Wire layouts (documentation; the codec below never casts, so host endianness/alignment do not matter).
  * request : u32 magic, u16 version, u16 op, u32 tag, u32 flags, u64 lba, u32 count, u32 reserved(0)
@@ -76,23 +81,28 @@ static inline uint32_t uxbk_get32(const uint8_t *p)
 }
 static inline uint64_t uxbk_get64(const uint8_t *p) { return (uint64_t)uxbk_get32(p) | ((uint64_t)uxbk_get32(p + 4) << 32); }
 
-/* Bytes of data that follow the request header on the wire (WRITE only). */
+/* Bytes of data that follow the request header on the wire (WRITE and FRAME). */
 static inline uint32_t uxbk_request_payload(uint32_t op, uint32_t count)
 {
-    return op == UXBK_OP_WRITE ? count * UXBK_SECTOR_BYTES : 0u;
+    return op == UXBK_OP_WRITE || op == UXBK_OP_FRAME ? count * UXBK_SECTOR_BYTES : 0u;
 }
 /* Bytes of data the response to a successful request carries. */
 static inline uint32_t uxbk_response_payload(uint32_t op, uint32_t count)
 {
     return op == UXBK_OP_READ ? count * UXBK_SECTOR_BYTES : op == UXBK_OP_INFO ? UXBK_INFO_BYTES : 0u;
 }
+/* The lba field of a FRAME request. */
+static inline uint64_t uxbk_frame_lba(uint32_t width, uint32_t height, uint32_t sector)
+{
+    return (uint64_t)sector | ((uint64_t)(width & 0xffffu) << 32) | ((uint64_t)(height & 0xffffu) << 48);
+}
 /* Writes the 32-byte header; returns the full request length (header + WRITE data), or 0 for an invalid request. */
 static inline uint32_t uxbk_request_encode(uint8_t *out, uint32_t op, uint32_t tag, uint32_t flags,
                                            uint64_t lba, uint32_t count)
 {
     unsigned i;
-    if (op < UXBK_OP_INFO || op > UXBK_OP_FLUSH || count > UXBK_MAX_SECTORS ||
-        ((op == UXBK_OP_READ || op == UXBK_OP_WRITE) && !count) ||
+    if (op < UXBK_OP_INFO || op > UXBK_OP_FRAME || count > UXBK_MAX_SECTORS ||
+        ((op == UXBK_OP_READ || op == UXBK_OP_WRITE || op == UXBK_OP_FRAME) && !count) ||
         ((op == UXBK_OP_INFO || op == UXBK_OP_FLUSH) && (count || lba))) return 0;
     for (i = 0; i < UXBK_HEADER_BYTES; i++) out[i] = 0;
     uxbk_put32(out, UXBK_MAGIC); uxbk_put16(out + 4, UXBK_VERSION); uxbk_put16(out + 6, op);
@@ -135,6 +145,6 @@ static inline int uxbk_info_decode(const uint8_t *body, struct uxbk_info *info)
     for (; i < 25; i++) info->label[i] = 0;
     return info->sector_bytes == UXBK_SECTOR_BYTES && info->bytes && !(info->bytes % UXBK_SECTOR_BYTES) &&
            info->version == UXBK_VERSION && info->max_transfer >= 4096u && !(info->max_transfer % UXBK_SECTOR_BYTES) &&
-           !(info->flags & ~(UXBK_INFO_READ_ONLY | UXBK_INFO_OVERLAY));
+           !(info->flags & ~(UXBK_INFO_READ_ONLY | UXBK_INFO_OVERLAY | UXBK_INFO_FRAMES));
 }
 #endif

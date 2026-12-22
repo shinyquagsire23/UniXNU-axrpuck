@@ -34,6 +34,7 @@
 #include <sys/types.h>
 #include <sys/conf.h>
 #include "QcomXnuUsbDebug.h"
+#include "QcomUsbScreenshot.h"
 #include "UxbkProtocol.h"
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -354,6 +355,7 @@ bool reconnect(uint32_t timeoutMs)
     setState(kRefused);
     return false;
   }
+  bridge.info.flags = info.flags;  // the host may have been restarted with or without --frames
   setState(kOnline);
   printf("QCOM USB BLOCK: host back\n");
   return true;
@@ -525,6 +527,107 @@ bool publish()
   return true;
 }
 
+// ---- Frames: pictures of the display for the host (FRAME in UxbkProtocol.h) ----
+// The control worker only leaves the request; this file's thread copies the scanout once per frame, then sends one piece between any two
+// disk requests, so a picture never holds the disk up for longer than one exchange.
+struct {
+  uint64_t asked;               // written by the control worker: the FRAME argument; 0: nothing asked
+  qcom_usb_framebuffer source;
+  uint32_t *row;                // one line of the scanout, behind the pixels (the kernel's __DATA has no room for it)
+  uint8_t *pixels;              // packed RGB888, the whole scanout and up to one sector of padding; never freed
+  size_t capacity;
+  uint32_t id, left, reduction; // of the frames still to take
+  uint32_t width, height, sectors, sent;  // of the frame being sent; sent == sectors: none
+  uint32_t taken;
+  uint64_t began, copyNs;
+} frames;
+
+int askFrame(uint64_t argument)
+{
+  const uint32_t reduction = argument & 0xff, count = (argument >> 8) & 0xff;
+  qcom_usb_framebuffer source;
+  if (state() != kOnline || !(bridge.info.flags & UXBK_INFO_FRAMES) || !count || !reduction || reduction > 8 ||
+      !qcom_usb_debug_framebuffer(&source)) return -1;
+  uint64_t none = 0;
+  return __atomic_compare_exchange_n(&frames.asked, &none, argument, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+bool framePending() { return __atomic_load_n(&frames.asked, __ATOMIC_ACQUIRE) != 0; }
+
+void endFrames(const char *why)
+{
+  const uint64_t ns = nowNs() - frames.began;
+  printf("QCOM USB BLOCK: %u frames of %ux%u %s in %llu ms (copying %llu ms)\n", frames.taken, frames.width, frames.height, why,
+         ns / 1000000ull, frames.copyNs / 1000000ull);
+  frames.left = frames.sent = frames.sectors = 0;
+  __atomic_store_n(&frames.asked, 0ull, __ATOMIC_RELEASE);
+}
+
+bool takeFrame()
+{
+  const qcom_usb_framebuffer &from = frames.source;
+  const uint32_t step = frames.reduction, red = from.format == QCOM_USB_BGRA8888 ? 16 : 0;
+  frames.width = from.width / step;
+  frames.height = from.height / step;
+  const size_t bytes = size_t(frames.width) * frames.height * 3, padded = (bytes + UXBK_SECTOR_BYTES - 1) & ~size_t(UXBK_SECTOR_BYTES - 1);
+  if (!bytes || padded > frames.capacity) return false;
+  const uint64_t start = nowNs();
+  uint8_t *to = frames.pixels;
+  for (uint32_t y = 0; y < frames.height; y++) {
+    // The mapping is not cached: every read goes to memory, so whole rows come in 16 bytes at a time (4 at a time took 510 ms a frame).
+    const volatile unsigned __int128 *line = reinterpret_cast<const volatile unsigned __int128 *>(from.pixels + size_t(y) * step * from.stride);
+    unsigned __int128 *row = reinterpret_cast<unsigned __int128 *>(frames.row);
+    for (uint32_t i = 0; i < (from.width * 4 + 15) / 16; i++) row[i] = line[i];
+    for (uint32_t x = 0; x < frames.width; x++, to += 3) {
+      const uint32_t pixel = frames.row[size_t(x) * step];
+      to[0] = uint8_t(pixel >> red);
+      to[1] = uint8_t(pixel >> 8);
+      to[2] = uint8_t(pixel >> (16 - red));
+    }
+  }
+  bzero(to, padded - bytes);
+  frames.copyNs += nowNs() - start;
+  frames.sectors = uint32_t(padded / UXBK_SECTOR_BYTES);
+  frames.sent = 0;
+  return true;
+}
+
+// One piece of the frame in progress (the next frame is copied when there is none).
+void sendFramePiece()
+{
+  if (!frames.left) {
+    const uint64_t argument = __atomic_load_n(&frames.asked, __ATOMIC_ACQUIRE);
+    frames.id = uint32_t(argument >> 32);
+    frames.left = (argument >> 8) & 0xff;
+    frames.reduction = argument & 0xff;
+    frames.taken = frames.width = frames.height = 0;
+    frames.copyNs = 0;
+    frames.began = nowNs();
+    if (!qcom_usb_debug_framebuffer(&frames.source) || (uintptr_t(frames.source.pixels) | frames.source.stride) & 15 ||
+        frames.source.stride < ((frames.source.width * 4 + 15) & ~15u))
+      return endFrames("not available");
+    if (!frames.pixels) {
+      frames.capacity = (size_t(frames.source.width) * frames.source.height * 3 + UXBK_SECTOR_BYTES - 1) & ~size_t(UXBK_SECTOR_BYTES - 1);
+      frames.pixels = static_cast<uint8_t *>(IOMallocData(frames.capacity + frames.source.stride));
+      if (!frames.pixels) return endFrames("without memory");
+      frames.row = reinterpret_cast<uint32_t *>(frames.pixels + frames.capacity);  // whole sectors, so aligned
+    }
+  }
+  if (frames.sent == frames.sectors && !takeFrame()) return endFrames("too large");
+  uint32_t chunk = bridge.info.max_transfer / UXBK_SECTOR_BYTES, status = 0;
+  if (chunk > UXBK_MAX_SECTORS) chunk = UXBK_MAX_SECTORS;
+  if (chunk > frames.sectors - frames.sent) chunk = frames.sectors - frames.sent;
+  memcpy(requestBuffer() + UXBK_HEADER_BYTES, frames.pixels + size_t(frames.sent) * UXBK_SECTOR_BYTES, chunk * UXBK_SECTOR_BYTES);
+  if (exchange(UXBK_OP_FRAME, frames.id, uxbk_frame_lba(frames.width, frames.height, frames.sent), chunk, kFirstTriesMs, kAttempts,
+               &status) || status != UXBK_OK)
+    return endFrames("sent, then the host stopped taking them");
+  frames.sent += chunk;
+  if (frames.sent < frames.sectors) return;
+  frames.taken++;
+  frames.id++;
+  if (!--frames.left) endFrames("sent");
+}
+
 void bridgeThread(void *, wait_result_t)
 {
   thread_set_thread_name(current_thread(), "qcom-usb-block");
@@ -564,13 +667,28 @@ void bridgeThread(void *, wait_result_t)
     return;
   }
   printf("QCOM USB BLOCK: device registered\n");
+  const bool canSendFrames = qcom_usb_debug_register_frame(askFrame) != 0;
+  bool frameTurn = false;  // a disk request and a piece of a frame take turns
   for (;;) {
+    if (canSendFrames && frameTurn && framePending()) {
+      frameTurn = false;
+      if (state() == kOnline) sendFramePiece(); else endFrames("sent, then the host went away");
+    }
     IOLockLock(bridge.lock);
-    while (!bridge.head) IOLockSleep(bridge.lock, &bridge.head, THREAD_UNINT);
+    // The control worker must not take locks, so it cannot wake this thread: look for its request every 20 ms.
+    while (!bridge.head && !(canSendFrames && framePending())) {
+      AbsoluteTime deadline;
+      clock_interval_to_deadline(20, kMillisecondScale, &deadline);
+      IOLockSleepDeadline(bridge.lock, &bridge.head, deadline, THREAD_UNINT);
+    }
+    frameTurn = true;
     Pending *p = bridge.head;
-    bridge.head = p->next;
-    if (!bridge.head) bridge.tail = nullptr;
+    if (p) {
+      bridge.head = p->next;
+      if (!bridge.head) bridge.tail = nullptr;
+    }
     IOLockUnlock(bridge.lock);
+    if (!p) continue;
     IOReturn status = kIOReturnIOError;
     if (state() == kHostLost && !reconnect(kLostProbeTimeoutMs)) {
       status = kIOReturnIOError;  // fail fast while the host is away; each request probes once
