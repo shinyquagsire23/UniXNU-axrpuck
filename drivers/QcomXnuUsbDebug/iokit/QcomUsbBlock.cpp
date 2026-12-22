@@ -72,6 +72,8 @@ constexpr uint32_t kAttempts = 3;            // per request, same tag
 constexpr uint32_t kIoTimeoutMs = 5000;      // per attempt: host disk + 128 KiB at full speed fit easily
 constexpr uint32_t kProbeTimeoutMs = 1000;   // INFO while waiting for the host
 constexpr uint32_t kLostProbeTimeoutMs = 500;
+constexpr uint32_t kFirstTriesMs = 1500;     // the first two attempts of I/O: a request lost in a link drop is asked again soon. A
+                                             // retry has the same tag, so a late answer to the first one still counts
 constexpr uint32_t kRetryBudgetMs = 30000;   // per request: how long I/O retries attempts that fail
 constexpr uint32_t kDownBudgetMs = 60000;    // per request: how long I/O waits for a dropped link to come back
 
@@ -310,7 +312,8 @@ int exchange(uint32_t op, uint32_t flags, uint64_t lba, uint32_t count, uint32_t
     }
     uint32_t responseBytes = 0;
     if (n) __atomic_fetch_add(&qcom_usb_block_retries, 1, __ATOMIC_RELAXED);
-    const Outcome outcome = attempt(op, tag, count, requestBytes, timeoutMs, status, &responseBytes);
+    const Outcome outcome = attempt(op, tag, count, requestBytes, n < 2 && timeoutMs > kFirstTriesMs ? kFirstTriesMs : timeoutMs, status,
+                                    &responseBytes);
     if (outcome == kAnswered) {
       if (reported) printf("QCOM USB BLOCK: tag %u answered after %llu ms\n", tag, (nowNs() - began) / 1000000ull);
       return 0;
