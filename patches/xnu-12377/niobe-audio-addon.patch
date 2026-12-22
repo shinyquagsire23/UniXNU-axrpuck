@@ -1,9 +1,11 @@
 niobe-audio-addon.patch: aud=1 on a bridge boot makes the patched VirtualAudio executable from the system volume and the GPU
-add-on's delta, then unions the add-on's audio directories over the HAL plug-in, VirtualAudio and AID10001 tuning directories.
+add-on's delta, then unions the add-on's audio directories over the HAL plug-in, VirtualAudio and AID10001 tuning directories. VirtualAudio's mount
+is on the bundle itself: getattrlistbulk lists both layers of a union, so one on the parent shows the bundle twice and audiomxd
+initializes it twice (the second time fails, and with it every session).
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9404,6 +9404,153 @@
+@@ -9404,6 +9404,154 @@
  		    error == -1 ? "unchanged" : error ? "failed" : "written", error);
  	}
  	kfree_data(text, cap);
@@ -15,6 +17,7 @@ add-on's delta, then unions the add-on's audio directories over the HAL plug-in,
 + * Without it nothing is mounted, since Apple's VirtualAudio throws when it sets up a route to this board's device.
 + */
 +#define NIOBE_AUDIO "/private/var/ngpu/audio"
++#define NIOBE_VIRTUAL_AUDIO "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin"
 +#define NIOBE_AUDIO_FILE_MAX (32u << 20)
 +
 +static int
@@ -83,7 +86,7 @@ add-on's delta, then unions the add-on's audio directories over the HAL plug-in,
 +		error = EINVAL;
 +	}
 +	if (!error) {
-+		error = niobe_audio_read("/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio", &source, &source_size, ctx);
++		error = niobe_audio_read(NIOBE_VIRTUAL_AUDIO "/VirtualAudio", &source, &source_size, ctx);
 +	}
 +	if (!error && (source_size != head.source || !niobe_audio_digest_is(source, source_size, head.source_sha))) {
 +		error = EFTYPE;
@@ -134,8 +137,8 @@ add-on's delta, then unions the add-on's audio directories over the HAL plug-in,
 +niobe_bridge_audio(proc_t p, user_addr_t scratch)
 +{
 +	static const struct {const char *source, *point, *visible, *own;} mounts[] = {
-+		{NIOBE_AUDIO "/plugins", "/Library/Audio/Plug-Ins/HAL", "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/Info.plist",
-+		 "/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio"},
++		{NIOBE_AUDIO "/plugins/VirtualAudio.plugin", NIOBE_VIRTUAL_AUDIO, NIOBE_VIRTUAL_AUDIO "/Info.plist",
++		 NIOBE_VIRTUAL_AUDIO "/VirtualAudio"},
 +		{NIOBE_AUDIO "/vad", "/Library/Audio/Tunings/AID10001/VAD", "/Library/Audio/Tunings/AID10001/VAD/speaker_general.dspg",
 +		 "/Library/Audio/Tunings/AID10001/VAD/speaker_general.austrip"},
 +		{NIOBE_AUDIO "/hal", "/System/Library/Audio/Plug-Ins/HAL", "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver",
@@ -157,7 +160,7 @@ add-on's delta, then unions the add-on's audio directories over the HAL plug-in,
  }
  
  static int
-@@ -9421,6 +9568,7 @@
+@@ -9421,6 +9569,7 @@
  	if (!error) {
  		niobe_bridge_overlays(p, scratch);
  		niobe_bridge_gpu_addon(p, scratch);

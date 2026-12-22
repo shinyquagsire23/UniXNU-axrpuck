@@ -6,7 +6,7 @@
 OS_ROOT is the mounted visionOS 24N124 system volume. Writes OUTDIR/audio, the tree the kernel mounts from /private/var/ngpu/audio
 (patches/xnu-12377/niobe-audio-addon.patch):
   hal/AxrpuckAudio.driver         over /System/Library/Audio/Plug-Ins/HAL
-  plugins/VirtualAudio.plugin     over /Library/Audio/Plug-Ins/HAL, without its executable
+  plugins/VirtualAudio.plugin     over the bundle of that name in /Library/Audio/Plug-Ins/HAL, without its executable
   VirtualAudio.delta              the kernel makes that executable from the OS volume's own and this
   vad                             over /Library/Audio/Tunings/AID10001/VAD
 and OUTDIR/trust.json with the two CDHashes for make-ram-trust.py --cdhash. Runs the host tests of the plug-in's C parts first.
