@@ -48,3 +48,5 @@ niobe-panic-text-usb.patch
 niobe-smp-marks.patch
 # pmap_assert_free: the process, address and PTE of the mapping that was left.
 niobe-panic-mapping-owner.patch
+# aud=1: the audio server plug-in's files of the GPU add-on, and the VirtualAudio executable made from the system volume's own.
+niobe-audio-addon.patch

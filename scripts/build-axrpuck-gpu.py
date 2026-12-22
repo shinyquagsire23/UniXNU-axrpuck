@@ -233,6 +233,9 @@ def main():
     # aks=1: the AppleKeyStore service of the AppleKeyStoreState component (package/AxrpuckKeyStore.cpp).
     compile_board(record, DEVICE / 'package/AxrpuckKeyStore.cpp', OUT / 'AxrpuckKeyStore.o')
     objects.append(OUT / 'AxrpuckKeyStore.o')
+    # aud=1: the service of the audio server plug-in hal/AxrpuckAudio (package/AxrpuckAudio.cpp).
+    compile_board(record, DEVICE / 'package/AxrpuckAudio.cpp', OUT / 'AxrpuckAudio.o')
+    objects.append(OUT / 'AxrpuckAudio.o')
     # The component's object (board.toml builds it first), its classes registered by axrpuck_keystore_start rather than at boot:
     # its module initializer goes and the initializer function is made global, as UniXNU-sheng's display builder does.
     keyevents = ROOT / 'build/apple-key-store-state/NativeKeyStoreEvents.o'
@@ -284,6 +287,8 @@ def main():
             problems.append(f'{name} is {defined.get(name, "undefined")}, expected the board\'s strong console sink')
     if defined.get('_axrpuck_cpufreq_start') != 'strong':
         problems.append('_axrpuck_cpufreq_start must be a strong definition')
+    if defined.get('_axrpuck_audio_start') != 'strong':
+        problems.append('_axrpuck_audio_start must be a strong definition')
     if defined.get('_axrpuck_adsp_start') != 'strong':
         problems.append('_axrpuck_adsp_start must be a strong definition')
     for entry in pins['firmware']['files'].values():

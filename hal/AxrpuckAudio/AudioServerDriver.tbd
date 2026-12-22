@@ -1,0 +1,13 @@
+--- !tapi-tbd
+# The AudioServerDriver classes AxrpuckAudio subclasses or instantiates.
+# The framework is private and the visionOS SDK ships no stub for it; this one
+# lets the linker bind these symbols two-level to the guest's copy, which
+# lives in the dyld shared cache.
+tbd-version:     4
+targets:         [ arm64e-xros ]
+install-name:    '/System/Library/PrivateFrameworks/AudioServerDriver.framework/AudioServerDriver'
+current-version: 1
+exports:
+  - targets:         [ arm64e-xros ]
+    objc-classes:    [ ASDAudioDevice, ASDBooleanControl, ASDLevelControl, ASDObject, ASDPlugin, ASDSelectorControl, ASDSelectorValue, ASDStream, ASDStreamFormat ]
+...
