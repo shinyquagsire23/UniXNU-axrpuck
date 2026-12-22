@@ -250,11 +250,11 @@ def main():
                    check=True)
     objects.append(OUT / 'NativeKeyStoreEvents.late.o')
     # cf=<n>: the CPU frequency domains (package/AxrpuckCpuFreq.cpp).
-    # touch=<n>: the trackpad (package/AxrpuckTouch.cpp).
-    for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq', 'AxrpuckTouch'):
+    # touch=<n>: the trackpad (package/AxrpuckTouch.cpp). buttons=<n>: the Digital Crown's stand-in (package/AxrpuckButtons.cpp).
+    for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq', 'AxrpuckTouch', 'AxrpuckButtons'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
-    # The trackpad's HID device (package/AxrpuckTouchHid.cpp), bound to the collection's IOHIDDevice.
+    # The HID devices of the trackpad and the buttons (package/AxrpuckTouchHid.cpp), bound to the collection's IOHIDDevice.
     objects += axrpuck_hid.build(compile_board, record, ROOT, [DEVICE / 'package/AxrpuckTouchHid.cpp'], OUT / 'hid', target)
     for stem in ADSP_C_SOURCES:
         compile_c(DEVICE / 'package' / (stem + '.c'), OUT / (stem + '.o'))

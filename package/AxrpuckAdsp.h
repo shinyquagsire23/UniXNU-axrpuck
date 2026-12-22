@@ -54,10 +54,20 @@ int axrpuck_touch_i2c_read(uint8_t device, uint16_t reg, uint8_t *out, unsigned 
 int axrpuck_touch_i2c_write(uint8_t device, uint16_t reg, const uint8_t *data, unsigned count);
 /* AxrpuckTouch.cpp: the trackpad (boot-arg touch); its own thread. */
 void axrpuck_touch_start(void);
+/* AxrpuckButtons.cpp: home and the volume pair as the Digital Crown (boot-arg buttons); its own thread. inject: the buttons held from
+ * the Mac (bits of AxrpuckButtonSteps.h). */
+void axrpuck_buttons_start(void);
+void axrpuck_buttons_inject(unsigned held);
 /* AxrpuckThermal.cpp: TSENS readout and the fan (boot-arg thermal); its own thread. */
 void axrpuck_thermal_start(void);
 
 #ifdef __cplusplus
+/* The puck's HID devices (AxrpuckTouchHid.cpp; published by AxrpuckTouch.cpp). Thread context. publish returns a started device or
+ * null; submit takes one report (the report number first, 8 bytes readable). */
+enum {AXRPUCK_HID_POINTER, AXRPUCK_HID_KEYS, AXRPUCK_HID_DIAL};
+class IOService;
+IOService *axrpuck_hid_publish(int kind);
+int axrpuck_hid_submit(IOService *device, uint8_t *report);
 }
 #endif
 #endif

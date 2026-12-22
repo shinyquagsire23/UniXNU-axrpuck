@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The trackpad's HID device for visionOS (boot-arg touch=3): a relative pointer with two buttons, wheel and pan. visionOS has no
-// service filter for touchpad finger collections of unknown vendors, so AxrpuckTouchGesture.h turns the touches into pointer reports.
+// The puck's HID devices for visionOS, one class with three descriptors (AxrpuckAdsp.h AXRPUCK_HID_*):
+//   pointer  the trackpad (boot-arg touch=3): a relative pointer with two buttons, wheel and pan. visionOS has no service filter for
+//            touchpad finger collections of unknown vendors, so AxrpuckTouchGesture.h turns the touches into pointer reports.
+//   keys     home as consumer Menu, and the volume pair (AxrpuckButtons.cpp)
+//   dial     the Digital Crown's turn: a wheel in a built-in device of usage page 0xff0b, usage 1, which SurfBoard matches
 // Built by scripts/axrpuck_hid.py against the public IOHIDFamily headers and bound to the collection's own IOHIDDevice; the pattern is
 // UniXNU-sheng's KeyboardCover.cpp.
 #include <IOKit/IOLib.h>
@@ -12,7 +15,7 @@
 #include <libkern/c++/OSString.h>
 
 namespace {
-const uint8_t kDescriptor[] = {
+const uint8_t kPointer[] = {
     0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00,                          // mouse, report 1, pointer
     0x05, 0x09, 0x19, 0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,  // two buttons
     0x95, 0x06, 0x81, 0x03,
@@ -21,35 +24,55 @@ const uint8_t kDescriptor[] = {
     0x05, 0x0c, 0x0a, 0x38, 0x02, 0x81, 0x06,                                                       // AC pan
     0xc0, 0xc0,
 };
-constexpr uint32_t kReportBytes = 8;
+const uint8_t kKeys[] = {
+    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01,                                                  // consumer control, report 1
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x09, 0x40, 0x09, 0xe9, 0x09, 0xea, 0x81, 0x02,  // Menu, volume up, volume down
+    0x95, 0x05, 0x81, 0x03, 0xc0,
+};
+const uint8_t kDial[] = {
+    0x06, 0x0b, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01,                                            // 0xff0b/1, report 1
+    // No IOHIDEventDriver personality takes page 0xff0b. The usage pairs of a device also list its physical collections, and the
+    // general personality takes any usage of page 0x10 (Unicode), which nothing in visionOS looks for: the wheel sits in one.
+    0x05, 0x10, 0x09, 0x01, 0xa1, 0x00,
+    0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,  // wheel
+};
+struct Kind {const uint8_t *descriptor; uint32_t descriptorBytes, reportBytes; const char *transport, *product; uint32_t productId; bool builtIn;};
+const Kind kKinds[] = {
+    {kPointer, sizeof kPointer, 8, "I2C", "Puck Trackpad", 0x9150, false},
+    {kKeys, sizeof kKeys, 2, "SPMI", "Puck Buttons", 0x9151, true},
+    {kDial, sizeof kDial, 2, "SPMI", "Puck Dial", 0x9152, true},
+};
 }  // namespace
 
-class AxrpuckTouchpad : public IOHIDDevice {
-    OSDeclareDefaultStructors(AxrpuckTouchpad)
+class AxrpuckHidDevice : public IOHIDDevice {
+    OSDeclareDefaultStructors(AxrpuckHidDevice)
     IOWorkLoop *inputLoop = nullptr;
     IOCommandGate *gate = nullptr;
     IOBufferMemoryDescriptor *inputReport = nullptr;
     bool gateAdded = false, stopping = false;
+    const Kind *kind = kKinds;
 
     static IOReturn submitAction(OSObject *owner, void *bytes, void *, void *, void *) {
-        AxrpuckTouchpad *self = OSDynamicCast(AxrpuckTouchpad, owner);
+        AxrpuckHidDevice *self = OSDynamicCast(AxrpuckHidDevice, owner);
         if (!self || self->stopping || !self->inputReport) return kIOReturnNotReady;
-        self->inputReport->setLength(kReportBytes);
-        return self->inputReport->writeBytes(0, bytes, kReportBytes) == kReportBytes
+        const uint32_t count = self->kind->reportBytes;
+        self->inputReport->setLength(count);
+        return self->inputReport->writeBytes(0, bytes, count) == count
             ? self->handleReport(self->inputReport, kIOHIDReportTypeInput, 0) : kIOReturnNoSpace;
     }
 
 public:
-    IOReturn submit(uint8_t *bytes) {return gate ? gate->runAction(&AxrpuckTouchpad::submitAction, bytes) : kIOReturnNotReady;}
+    void setKind(int which) {kind = &kKinds[which];}   // before init
+    IOReturn submit(uint8_t *bytes) {return gate ? gate->runAction(&AxrpuckHidDevice::submitAction, bytes) : kIOReturnNotReady;}
 
     IOWorkLoop *getWorkLoop() const override {return inputLoop;}
-    OSString *newTransportString() const override {return OSString::withCString("I2C");}
-    OSString *newProductString() const override {return OSString::withCString("Puck Trackpad");}
+    OSString *newTransportString() const override {return OSString::withCString(kind->transport);}
+    OSString *newProductString() const override {return OSString::withCString(kind->product);}
     OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0x1209, 32);}    // pid.codes, as the USB gadget's
-    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(0x9150, 32);}
+    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(kind->productId, 32);}
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
         if (!out) return kIOReturnBadArgument;
-        *out = IOBufferMemoryDescriptor::withBytes(kDescriptor, sizeof kDescriptor, kIODirectionNone);
+        *out = IOBufferMemoryDescriptor::withBytes(kind->descriptor, kind->descriptorBytes, kIODirectionNone);
         return *out ? kIOReturnSuccess : kIOReturnNoMemory;
     }
     bool start(IOService *provider) override {
@@ -58,15 +81,17 @@ public:
         gate = IOCommandGate::commandGate(this);
         if (!gate || inputLoop->addEventSource(gate) != kIOReturnSuccess) return false;
         gateAdded = true;
-        inputReport = IOBufferMemoryDescriptor::withCapacity(kReportBytes, kIODirectionNone);
+        inputReport = IOBufferMemoryDescriptor::withCapacity(kind->reportBytes, kIODirectionNone);
         if (!inputReport) return false;
         // The generic HID event personality; 25 counts/mm = 635 per inch, 16.16 fixed point.
-        if (!setProperty("HIDDefaultBehavior", true) || !setProperty("HIDPointerResolution", 635ull << 16, 32)) return false;
+        if (!setProperty("HIDDefaultBehavior", true)) return false;
+        if (kind == kKinds && !setProperty("HIDPointerResolution", 635ull << 16, 32)) return false;
+        if (kind->builtIn && !setProperty("Built-In", true)) return false;
         return IOHIDDevice::start(provider);
     }
     void stop(IOService *provider) override {
         if (gateAdded) gate->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
-            static_cast<AxrpuckTouchpad *>(owner)->stopping = true;
+            static_cast<AxrpuckHidDevice *>(owner)->stopping = true;
             return kIOReturnSuccess;
         });
         IOHIDDevice::stop(provider);
@@ -79,10 +104,14 @@ public:
         IOHIDDevice::free();
     }
 };
-OSDefineMetaClassAndStructors(AxrpuckTouchpad, IOHIDDevice)
+OSDefineMetaClassAndStructors(AxrpuckHidDevice, IOHIDDevice)
 
-extern "C" IOService *axrpuck_touchpad_allocate(void) {return new AxrpuckTouchpad;}
-extern "C" int axrpuck_touchpad_submit(IOService *device, uint8_t *report) {
-    AxrpuckTouchpad *touchpad = OSDynamicCast(AxrpuckTouchpad, device);
-    return touchpad ? touchpad->submit(report) : kIOReturnBadArgument;
+extern "C" IOService *axrpuck_hid_allocate(int kind) {
+    AxrpuckHidDevice *device = kind >= 0 && kind < int(sizeof kKinds / sizeof *kKinds) ? new AxrpuckHidDevice : nullptr;
+    if (device) device->setKind(kind);
+    return device;
+}
+extern "C" int axrpuck_hid_submit(IOService *service, uint8_t *report) {
+    AxrpuckHidDevice *device = OSDynamicCast(AxrpuckHidDevice, service);
+    return device ? device->submit(report) : kIOReturnBadArgument;
 }

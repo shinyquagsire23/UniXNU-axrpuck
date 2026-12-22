@@ -6,7 +6,8 @@
 //   touch=1  power up and read the product number only
 //   touch=2  then load the start-up settings and print touch frames
 //   touch=3  (default) then publish the HID pointer (AxrpuckTouchHid.cpp) and feed it (AxrpuckTouchGesture.h); the USB console's
-//            POINTER command (xnu_usb_control.py ... pointer --dx N --dy N --buttons N --count N) feeds the same device from the Mac
+//            POINTER command (xnu_usb_control.py ... pointer --dx N --dy N --buttons N --count N) feeds the same device from the Mac,
+//            and with --buttons 16/32/64 holds home, volume up or volume down (AxrpuckButtons.cpp)
 //
 // Protocol (behaviour of the vendor driver iqs9150.ko; register names from the IQS9150 data sheet): 16-bit register addresses, low
 // byte first. The controller opens a communication window by pulling the ready line low; a write to 0xEEEE closes it. All settings are
@@ -24,9 +25,8 @@
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
-extern "C" void axrpuck_touchpad_static_init(void) __asm__("__GLOBAL__sub_I_AxrpuckTouchHid.cpp");
-extern "C" IOService *axrpuck_touchpad_allocate(void);
-extern "C" int axrpuck_touchpad_submit(IOService *, uint8_t *);
+extern "C" void axrpuck_hid_static_init(void) __asm__("__GLOBAL__sub_I_AxrpuckTouchHid.cpp");
+extern "C" IOService *axrpuck_hid_allocate(int kind);
 extern "C" int qcom_usb_debug_register_pointer(int (*handler)(uint64_t argument));
 
 namespace {
@@ -181,21 +181,30 @@ void restart() {
 IOService *gPad;
 touch_state gGesture;
 
-// The class registers once, after its superclass's family; the device hangs off IOHIDResource like any virtual HID device.
-IOService *publish() {
-    static bool registered;
-    if (!registered) {
-        if (OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily")) return nullptr;
-        void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-        if (!handle) return nullptr;
-        axrpuck_touchpad_static_init();
-        if (OSMetaClass::postModLoad(handle)) return nullptr;
-        registered = true;
+// The class registers once, after its superclass's family (the trackpad's and the buttons' threads both come here).
+bool registerClass() {
+    enum {kNew, kBusy, kDone, kFailed};
+    static int state = kNew;
+    int expected = kNew;
+    if (__atomic_compare_exchange_n(&state, &expected, kBusy, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        bool ok = !OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+        void *handle = ok ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
+        if (handle) axrpuck_hid_static_init();
+        ok = handle && !OSMetaClass::postModLoad(handle);
+        __atomic_store_n(&state, ok ? kDone : kFailed, __ATOMIC_RELEASE);
     }
+    while ((expected = __atomic_load_n(&state, __ATOMIC_ACQUIRE)) == kBusy) IOSleep(10);
+    return expected == kDone;
+}
+}  // namespace
+
+// The device hangs off IOHIDResource like any virtual HID device.
+extern "C" IOService *axrpuck_hid_publish(int kind) {
+    if (!registerClass()) {printf("axrpuck hid: class registration failed\n"); return nullptr;}
     OSDictionary *match = IOService::serviceMatching("IOHIDResource");
     IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
     OSSafeReleaseNULL(match);
-    IOService *device = resource ? axrpuck_touchpad_allocate() : nullptr;
+    IOService *device = resource ? axrpuck_hid_allocate(kind) : nullptr;
     bool attached = false, started = false;
     if (device && device->init()) {
         attached = device->attach(resource);
@@ -205,15 +214,18 @@ IOService *publish() {
         if (attached) device->detach(resource);
         OSSafeReleaseNULL(device);
     }
-    printf("axrpuck touch: HID pointer %s (resource %d attached %d)\n", started ? "published" : "failed", resource != nullptr, attached);
+    static const char *const names[] = {"pointer", "keys", "dial"};
+    printf("axrpuck hid: %s %s (resource %d attached %d)\n", names[kind], started ? "published" : "failed", resource != nullptr, attached);
     OSSafeReleaseNULL(resource);
     return device;
 }
+
+namespace {
 void send(const touch_report &r) {
     uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(r.wheel), uint8_t(r.pan)};
     static uint32_t sent, failed;
     static uint8_t buttons;
-    const int rc = axrpuck_touchpad_submit(gPad, bytes);
+    const int rc = axrpuck_hid_submit(gPad, bytes);
     ++(rc ? failed : sent);
     if (sent + failed == 1 || (rc && failed <= 5) || r.buttons != buttons)
         printf("axrpuck touch: HID report %u rc %#x buttons %u failed %u\n", sent + failed, rc, r.buttons, failed);
@@ -248,7 +260,8 @@ void sendInjected() {
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     if (ns - last < 8000000) return;
     last = ns;
-    const touch_report r = {uint8_t(argument >> 24), int16_t(argument >> 48), int16_t(argument >> 32), int8_t(argument >> 16), int8_t(argument >> 8)};
+    axrpuck_buttons_inject(uint32_t(argument >> 28) & 7);   // buttons 0x10 home, 0x20 volume up, 0x40 volume down
+    const touch_report r = {uint8_t(argument >> 24 & 3), int16_t(argument >> 48), int16_t(argument >> 32), int8_t(argument >> 16), int8_t(argument >> 8)};
     send(r);
     // The low byte counts the reports left; no left means the slot is free.
     __atomic_store_n(&gInjected, (argument & 0xff) > 1 ? argument - 1 : 0, __ATOMIC_RELEASE);
@@ -286,7 +299,7 @@ void touchThread(void *, wait_result_t) {
     unsigned failures = 0, resets = 0;
     bool configured = false;
     if (gMode >= 3) {
-        __atomic_store_n(&gPad, publish(), __ATOMIC_RELEASE);
+        __atomic_store_n(&gPad, axrpuck_hid_publish(AXRPUCK_HID_POINTER), __ATOMIC_RELEASE);
         if (gPad) printf("axrpuck touch: pointer from the USB console %s\n", qcom_usb_debug_register_pointer(inject) ? "ready" : "refused");
     }
     while (failures < 20 && resets < 20) {
