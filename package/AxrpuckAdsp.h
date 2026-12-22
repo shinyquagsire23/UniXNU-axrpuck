@@ -32,6 +32,12 @@ void axrpuck_altmode_start(void);
  * mux << 16, or -1 before any report; events counts the reports. Written by the DSP thread. */
 extern volatile int32_t axrpuck_dp_state;
 extern volatile uint32_t axrpuck_dp_events;
+extern volatile uint32_t axrpuck_glasses_synced;  /* AxrpuckGlassesUsb.cpp: the glasses follow our clock (mach_absolute_time in ns) */
+int axrpuck_glasses_head(double q[4], uint64_t *ns);   /* the head's orientation (x, y, z, w; Y up, -Z forward) at ns of our clock */
+void axrpuck_glasses_usb_start(void);         /* called once the USB host runs */
+void axrpuck_port0_reset(void);               /* AxrpuckAltmode.c: a hard reset of the display port's connector, like a replug (ucsi=1) */
+void axrpuck_dp_wake(void);                   /* AxrpuckDp.cpp: somebody uses the device; keeps the glasses' picture on */
+extern volatile int32_t axrpuck_usb3_phy;     /* AxrpuckDp.cpp: 1 port 0 has USB3 on two lanes, -1 it has none, 0 not decided */
 extern volatile uint32_t axrpuck_dp_drops;   /* reports without HPD: the sink left, even if it is back by now */
 /* One RPMh active vote by cmd-db name (AxrpuckAdsp.cpp): arc 0 = VRM {value mV, mode, enable}, arc 1 = ARC level >= value (vlvl). */
 int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);

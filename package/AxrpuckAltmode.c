@@ -43,6 +43,7 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 #define UC_WRITE_BUF_REQ 0x12u
 #define UC_NOTIFY_IND 0x13u
 #define UCSI_PPM_RESET 0x01u
+#define UCSI_CONNECTOR_RESET 0x03u
 #define UCSI_ACK_CC_CI 0x04u
 #define UCSI_SET_NOTIFICATION_ENABLE 0x05u
 #define UCSI_GET_CONNECTOR_STATUS 0x12u
@@ -57,7 +58,8 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 enum {UC_OFF, UC_COMMAND, UC_ACK, UC_IDLE};
 static int gUcsi, gUcState, gUcStep, gUcReads;
 static uint8_t gUcCommand, gUcArg;
-static uint32_t gUcPending, gUcNotifies;
+static uint32_t gUcPending, gUcNotifies, gUcChanged;                     /* connectors: status to read; change not acknowledged */
+static volatile uint32_t gUcResetPort0;                                 /* axrpuck_port0_reset asked for it */
 static uint64_t gUcReadAt;                                              /* a paced CCI read is due then (0: none) */
 static int gUcVersionShown;
 
@@ -128,6 +130,13 @@ static void ucsi_issue(uint8_t command, uint8_t arg)
 static void ucsi_next(void)
 {
     if (gUcState != UC_IDLE) return;
+    if (gUcStep >= 3 && __atomic_exchange_n(&gUcResetPort0, 0u, __ATOMIC_ACQ_REL)) {
+        /* Connector 1 is port 0, the display port. Never connector 2: that is the debug cable. Bit 23: a hard reset, as Linux's
+         * ucsi_reset_connector asks for one. */
+        printf("axrpuck ucsi: resetting the display port's connector\n");
+        ucsi_issue(UCSI_CONNECTOR_RESET, 0x80u | 1u);
+        return;
+    }
     switch (gUcStep++) {
     case 0: ucsi_issue(UCSI_SET_NOTIFICATION_ENABLE, 0); return;
     case 1: ucsi_issue(UCSI_GET_CAPABILITY, 0); return;
@@ -145,7 +154,7 @@ static void ucsi_next(void)
 static void ucsi_cci(uint32_t cci, const uint8_t *structure)
 {
     const uint32_t connector = (cci >> 1) & 0x7fu;
-    if (connector) gUcPending |= 1u << connector;
+    if (connector && connector < 32) {gUcPending |= 1u << connector; gUcChanged |= 1u << connector;}
     if (gUcState == UC_COMMAND && (cci & CCI_RESET_COMPLETE) && gUcCommand == UCSI_PPM_RESET) {
         printf("axrpuck ucsi: reset complete\n");
         gUcState = UC_IDLE;
@@ -159,15 +168,20 @@ static void ucsi_cci(uint32_t cci, const uint8_t *structure)
             }
             hex[32] = 0;
         }
-        printf("axrpuck ucsi: command %#x/%u cci %#x%s message_in %s\n", gUcCommand, gUcArg, cci, cci & CCI_ERROR ? " ERROR" : "", hex);
+        if (gUcNotifies < 64 || (cci & CCI_ERROR) || gUcCommand == UCSI_CONNECTOR_RESET)
+            printf("axrpuck ucsi: command %#x/%u cci %#x%s message_in %s\n", gUcCommand, gUcArg, cci, cci & CCI_ERROR ? " ERROR" : "", hex);
         gUcState = UC_ACK;
         gUcReads = 0;
-        ucsi_command(UCSI_ACK_CC_CI, connector ? 0x3 : 0x2, 0);  /* command complete (and connector change) acknowledge */
+        /* Command complete, and the connector's change once its status has been read. */
+        const uint32_t read = gUcCommand == UCSI_GET_CONNECTOR_STATUS ? gUcChanged & (1u << (gUcArg & 31u)) : 0;
+        gUcChanged &= ~read;
+        gUcPending &= ~read;
+        ucsi_command(UCSI_ACK_CC_CI, read ? 0x3 : 0x2, 0);
         return;
     } else if (gUcState == UC_ACK && (cci & CCI_ACK_COMPLETE)) {
         gUcState = UC_IDLE;
     } else if (!structure) {
-        printf("axrpuck ucsi: notify cci %#x state %d\n", cci, gUcState);
+        if (gUcNotifies < 64) printf("axrpuck ucsi: notify cci %#x state %d\n", cci, gUcState);
         if (gUcState == UC_COMMAND || gUcState == UC_ACK) ucsi_read();
         return;
     } else if (gUcState == UC_COMMAND || gUcState == UC_ACK) {
@@ -231,6 +245,8 @@ static void state(void *context, int up)
     } else gUcState = UC_OFF;
     gChanged = 1;
 }
+
+void axrpuck_port0_reset(void) {__atomic_store_n(&gUcResetPort0, 1u, __ATOMIC_RELEASE);}
 
 volatile int32_t axrpuck_dp_state = -1;
 volatile uint32_t axrpuck_dp_events;
@@ -312,6 +328,17 @@ void axrpuck_altmode_report(void)
     if (gUcReadAt && mach_absolute_time() >= gUcReadAt) {
         gUcReadAt = 0;
         ucsi_read();
+    }
+    /* A connector change reported while idle: its status is read and acknowledged here, at most once a second (the PPM reports nothing
+     * more about a change nobody acknowledged). A reset of the display port goes the same way. */
+    if (gUp && gUcsi && gUcState == UC_IDLE && gUcStep >= 2 && (gUcPending || __atomic_load_n(&gUcResetPort0, __ATOMIC_ACQUIRE))) {
+        static uint64_t last;
+        uint64_t since = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time() - last, &since);
+        if (since >= 1000000000ull) {
+            last = mach_absolute_time();
+            ucsi_next();
+        }
     }
     /* The charger domain may come up after the channel: ask again every 5 s until the DSP answers the enable (Linux waits for the
      * domain's service-registry "up" instead). */

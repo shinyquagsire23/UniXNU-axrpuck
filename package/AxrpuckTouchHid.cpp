@@ -13,6 +13,7 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
+#include "AxrpuckAdsp.h"
 
 namespace {
 const uint8_t kPointer[] = {
@@ -113,5 +114,6 @@ extern "C" IOService *axrpuck_hid_allocate(int kind) {
 }
 extern "C" int axrpuck_hid_submit(IOService *service, uint8_t *report) {
     AxrpuckHidDevice *device = OSDynamicCast(AxrpuckHidDevice, service);
+    axrpuck_dp_wake();
     return device ? device->submit(report) : kIOReturnBadArgument;
 }

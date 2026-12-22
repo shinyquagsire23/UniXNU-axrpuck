@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // USB host on port 0, the display port (boot-arg usbh=1; more bits at gMode): the DWC3 core usb0 at 0xa600000 as a high-speed host under Apple's own
-// xHCI driver. High speed only: DisplayPort owns the port's four SuperSpeed lanes, and Android does the same with them
-// (dwc3_msm_set_dp_mode with 4 lanes: maximum speed high, the pipe clock from UTMI). The QMP PHY and the redriver are not touched.
+// xHCI driver. SuperSpeed when DisplayPort takes two of the port's four lanes and AxrpuckDp.cpp has started the PHY's USB3 half
+// (axrpuck_usb3_phy; the glasses enumerate only there). High speed only when DisplayPort has all four, as Android does it
+// (dwc3_msm_set_dp_mode with 4 lanes: maximum speed high, the pipe clock from UTMI). The QMP PHY and the redriver are not touched here.
 // VBUS and the data role belong to the audio DSP's port manager (adsp=2 ucsi=1).
 //
 // The nub, the AppleUSBXHCI subclass and the SMMU table layout are from UniXNU's QcomDwc3 (QcomDwc3.cpp, BSD-2-Clause-Patent,
@@ -48,7 +49,7 @@ constexpr uint16_t kSid = 0x40;
 // GCC_USB30_PRIM, from 0x139000. Master 200 MHz (GPLL0 600 MHz / 3: source 1, half divider 5), the DT's core-clk-rate: Android starts
 // the host with it and goes down to core-clk-rate-hs only once a device is up.
 constexpr uint32_t kBcr = 0x00, kGdsc = 0x04, kMasterCbcr = 0x18, kSleepCbcr = 0x24, kUtmiCbcr = 0x28, kMasterRcg = 0x2c, kUtmiRcg = 0x44,
-                   kCfgNocCbcr = 0x8c, kAggreCbcr = 0x90, kMasterCfg = 1u << 8 | 5u, kMasterCfgHs = 1u << 8 | 17u;
+                   kPipeCbcr = 0x68, kPipeMux = 0x6c, kCfgNocCbcr = 0x8c, kAggreCbcr = 0x90, kMasterCfg = 1u << 8 | 5u, kMasterCfgHs = 1u << 8 | 17u;
 constexpr uint32_t kUsb2Clkref = 0x118;   // TCSR_USB2_CLKREF_EN: 0x1f40000 + 0xb1118
 // From 0xa60c000.
 constexpr uint32_t kGctl = 0x110, kGuctl1 = 0x11c, kGsnpsid = 0x120, kGuctl = 0x12c, kVersion = 0x1a0, kGusb2phycfg = 0x200,
@@ -57,7 +58,8 @@ constexpr uint32_t kGctl = 0x110, kGuctl1 = 0x11c, kGsnpsid = 0x120, kGuctl = 0x
 constexpr uint32_t kQsGeneralCfg = 0x808, kQsHsPhyCtrl = 0x810, kQsSsPhyCtrl = 0x830, kQsExtraInp = 0x9e4;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
-Window gGcc, gGccPhy, gTcsr, gPhy, gGlobals, gQs, gXhci, gGic;
+Window gGcc, gGccPhy, gTcsr, gPhy, gGlobals, gQs, gXhci, gGic, gLinkRegs;
+bool gSuper;        // the port has USB3 on two lanes
 unsigned gMode;     // usbh: 1 on; for comparison 2 the SuperSpeed side off, 4 the 66.67 MHz master clock, 8 a core soft reset; 16 the event trace
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
     IODeviceMemory *memory = IODeviceMemory::withRange(base, size);
@@ -114,6 +116,11 @@ bool clocks() {
     pulse(gGcc, kBcr);
     if (!rcg(kMasterRcg, gMode & 4 ? kMasterCfgHs : kMasterCfg) || !rcg(kUtmiRcg, 0)) {printf("axrpuck usb host: clock source update stuck\n"); return false;}
     if (!branch(kCfgNocCbcr) || !branch(kMasterCbcr) || !branch(kAggreCbcr) || !branch(kSleepCbcr) || !branch(kUtmiCbcr)) return false;
+    if (gSuper) {
+        update(gGcc, kPipeMux, 3u, 0);   // GCC_USB3_PRIM_PHY_PIPE_CLK_SRC: the PHY
+        update(gGcc, kPipeCbcr, 0, 1u);  // its status says nothing (BRANCH_HALT_DELAY)
+        IODelay(10);
+    }
     update(gTcsr, kUsb2Clkref, 0, 1u);
     IODelay(20);
     return true;
@@ -270,10 +277,11 @@ bool dmaDomain() {
 
 // ---- The core ----
 void coreHost() {
-    // The pipe clock from UTMI (dwc3_msm_switch_utmi): there is no SuperSpeed PHY for this core.
+    // The pipe clock (dwc3_msm_switch_utmi): from the SuperSpeed PHY, or from UTMI when this core has none.
     update(gQs, kQsGeneralCfg, 0, 1u << 8);
     IODelay(100);
-    update(gQs, kQsGeneralCfg, 0, 1u << 0 | 1u << 3);
+    if (gSuper) update(gQs, kQsGeneralCfg, 1u << 0 | 1u << 3, 0);
+    else update(gQs, kQsGeneralCfg, 0, 1u << 0 | 1u << 3);
     IODelay(100);
     update(gQs, kQsGeneralCfg, 1u << 8, 0);
     update(gQs, kQsHsPhyCtrl, 1u << 20, 0);   // no VBUS override in host mode
@@ -424,7 +432,7 @@ bool bringUp() {
     Window eud = {};
     if (!mapWindow(gGcc, kGccUsb, 0x1000) || !mapWindow(gGccPhy, kGccPhy, 0x1000) || !mapWindow(gTcsr, kTcsrPage, 0x1000) ||
         !mapWindow(gPhy, kPhy, 0x1000) || !mapWindow(gGlobals, kGlobals, 0x1000) || !mapWindow(gQs, kQscratchPage, 0x1000) ||
-        !mapWindow(gXhci, kCore, 0x8000) || !mapWindow(eud, kEud, 0x1000)) {
+        !mapWindow(gXhci, kCore, 0x8000) || !mapWindow(gLinkRegs, kCore + 0xd000, 0x1000) || !mapWindow(eud, kEud, 0x1000)) {
         printf("axrpuck usb host: map failed\n");
         return false;
     }
@@ -545,6 +553,7 @@ void reportNetwork() {
     ifnet_release(en);
 }
 // One line for the controller and one per device, printed when they changed.
+uint32_t gDevices;
 void report() {
     static uint32_t lastState = ~0u, lastDevices = ~0u;
     const uint32_t op = rd(gXhci, 0) & 0xffu, ports = rd(gXhci, 4) >> 24;
@@ -556,6 +565,13 @@ void report() {
         printf("axrpuck usb host: cmd %#x sts %#x portsc %#x %#x of %u, power %u, irqs %u/%u/%u, smmu fsr %#x far %#llx\n", cmd, status, port1, port2,
                ports, (unsigned)gHost->getPowerState(), gNub->counts[0], gNub->counts[1], gNub->counts[2], fault.fsr, fault.address);
         lastState = state;
+        if (gSuper && ports > 1) {
+            // DWC31_LINK_GDBGLTSSM, a few times in a row: where the SuperSpeed link's training gets to.
+            uint32_t seen[8];
+            for (uint32_t &s : seen) {s = rd(gLinkRegs, 0x50); IODelay(500);}
+            printf("axrpuck usb host: link %#x %#x %#x %#x %#x %#x %#x %#x pipectl %#x\n", seen[0], seen[1], seen[2], seen[3], seen[4], seen[5],
+                   seen[6], seen[7], rd(gGlobals, kGusb3pipectl));
+        }
     }
     OSDictionary *match = IOService::serviceMatching("IOUSBHostDevice");
     OSIterator *devices = match ? IOService::getMatchingServices(match) : nullptr;
@@ -567,6 +583,7 @@ void report() {
         found->setObject(entry);
         sum = sum * 31u + (number(entry, "idVendor") << 16 ^ number(entry, "idProduct") ^ number(entry, "locationID"));
     }
+    if (found) gDevices = found->getCount();
     if (found && sum != lastDevices) {
         printf("axrpuck usb host: %u devices\n", found->getCount());
         for (unsigned i = 0; i < found->getCount(); ++i) {
@@ -692,7 +709,10 @@ void worker(void *, wait_result_t) {
     unsigned waited = 0;
     for (; !__atomic_load_n(&axrpuck_dp_events, __ATOMIC_ACQUIRE) && waited < 40; ++waited) IOSleep(1000);
     IOSleep(3000);
-    printf("axrpuck usb host: starting after %u s, port state %#x\n", waited, axrpuck_dp_state);
+    // A display on the port: its driver decides about the lanes.
+    for (unsigned i = 0; axrpuck_dp_events && !__atomic_load_n(&axrpuck_usb3_phy, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(100);
+    gSuper = __atomic_load_n(&axrpuck_usb3_phy, __ATOMIC_ACQUIRE) > 0;
+    printf("axrpuck usb host: starting after %u s, port state %#x, %s\n", waited, axrpuck_dp_state, gSuper ? "SuperSpeed" : "high speed");
     if (gMode & 16) mapWindow(gGic, 0x17200000, 0x10000);
     bool ok = bringUp();
     if (ok) {
@@ -704,12 +724,19 @@ void worker(void *, wait_result_t) {
         ok = classes == kOSReturnSuccess && publish();
     }
     printf("axrpuck usb host: %s\n", ok ? "running" : "not started");
-    while (ok) {
+    if (ok) axrpuck_glasses_usb_start();
+    // A SuperSpeed device looks for its host for a moment after it is attached and then gives up; the glasses attach when the DSP starts,
+    // long before this host runs. Attach them again, twice at most, 10 s and 50 s from now: a connector reset, as if replugged.
+    if (!ok) thread_terminate(current_thread());
+    for (unsigned rounds = 0;; ++rounds) {
+        if (gSuper && !gDevices && (rounds == 5 || rounds == 25)) {
+            printf("axrpuck usb host: nothing on the SuperSpeed port, attaching it again\n");
+            axrpuck_port0_reset();
+        }
         report();
         reportNetwork();
         for (unsigned i = 0; i < 20; ++i) {if (gMode & 16) {traceEvents(0); traceEvents(1); reportLine();} IOSleep(100);}
     }
-    thread_terminate(current_thread());
 }
 }  // namespace
 

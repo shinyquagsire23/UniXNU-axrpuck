@@ -13,7 +13,8 @@
 //   dp=4  the DPU instead, scanning out the boot framebuffer (1920x1080)
 //
 // The sink's EDID picks the picture once, when it appears (AxrpuckDpMode.h): 1920x1080@60 for a monitor, 3840x1200@60 side by side
-// for the glasses, which get the framebuffer in both eyes and a pose header in the first row (dp-pose=0: without it). When the sink
+// for the glasses, which get the framebuffer in both eyes and a pose header in the first row (dp-pose=0: black instead; 1: once
+// their clock follows ours, AxrpuckGlassesUsb.cpp; 2: always). When the sink
 // leaves (the glasses restart themselves about 30 s after Android's service goes quiet), everything stops and starts over with the next
 // HPD, EDID included. The framebuffer's own size never changes.
 //
@@ -27,6 +28,7 @@
 #include "AxrpuckAdsp.h"
 #include "AxrpuckDpAudioRegs.h"
 #include "AxrpuckDpMode.h"
+#include "AxrpuckUsb3Phy.h"
 #include "AxrpuckSmmu.h"
 
 
@@ -217,6 +219,7 @@ bool power() {
 }
 
 // Offsets in the combo PHY window.
+unsigned gPortLanes;  // DisplayPort lanes of the pin assignment: 4 (C, E) or 2 (D), the other two are USB3's
 constexpr uint32_t kCom = 0x0, kSerdes = 0x2000, kTx0 = 0x2200, kTx1 = 0x2600, kDpPhy = 0x2a00;
 constexpr uint32_t kTxBlocks[2] = {kTx0, kTx1};
 constexpr uint32_t kTpgZero[6] = {0x30, 0x38, 0x3c, 0x44, 0x40, 0x48};  // VSYNC/DISPLAY F1 and ACTIVE_V: unused
@@ -230,19 +233,55 @@ uint32_t gPhyVersion;
 int gOrientation;  // 0 CC1, 1 CC2
 
 // Host init (dp_ctrl_host_init): controller reset, DP_COM for DP only, PHY reset, interrupt acks and masks, then the AUX PHY and AUX.
+// Two lanes of DisplayPort leave the other two to USB3 (msm_ssphy_qmp_init, phy-msm-ssusb-qmp.c): the PHY's common block in combined
+// mode and its USB3 half started. Once per boot: the host controller runs from this PHY's clock, so a later start of the display leaves
+// it alone. dp-usb3=0: DisplayPort only, as with four lanes.
+bool usb3Phy() {
+    static bool up;
+    static int orientation;
+    if (up) {
+        if (orientation != gOrientation) printf("axrpuck dp: the plug was turned, USB3 needs a restart\n");
+        return true;
+    }
+    wr(gPhy, kCom + 0x08, 0x01);    // POWER_DOWN_CTRL: common block up
+    wr(gPhy, 0x1c40, 0x01);         // USB3 PCS POWER_DOWN_CONTROL: up
+    wr(gPhy, kCom + 0x04, 0x01);
+    wr(gPhy, kCom + 0x04, 0x00);
+    wr(gPhy, kCom + 0x1c, 0x0f);    // both PHYs held in reset by software
+    wr(gPhy, kCom + 0x10, gOrientation ? 0x03 : 0x02);
+    wr(gPhy, kCom + 0x00, 0x03);    // USB3 and DP
+    (void)rd(gPhy, kCom + 0x00);
+    wr(gPhy, kCom + 0x1c, 0x00);
+    wr(gPhy, kCom + 0x08, 0x01);    // again: the reset above powered both down
+    wr(gPhy, 0x1c40, 0x01);
+    for (const auto &r : kAxrpuckUsb3PhyInit) wr(gPhy, r.offset, r.value);
+    wr(gPhy, 0x1c00, 0x00);         // PCS SW_RESET
+    wr(gPhy, 0x1c44, 0x03);         // PCS START
+    up = poll(gPhy, 0x1c14, 1u << 6, 0, 10000);
+    orientation = gOrientation;
+    printf("axrpuck dp: usb3 phy %s (status %#x power %#x start %#x mode %#x typec %#x)\n", up ? "up" : "NOT READY", rd(gPhy, 0x1c14),
+           rd(gPhy, 0x1c40), rd(gPhy, 0x1c44), rd(gPhy, kCom + 0x00), rd(gPhy, kCom + 0x10));
+    return up;
+}
 void hostInit() {
     wr(gCtrl, kAhb + 0x10, 1);  // SW_RESET
     IOSleep(1);
     wr(gCtrl, kAhb + 0x10, 0);
-    // dp_catalog_ctrl_usb_reset (DP-only)
-    wr(gPhy, kCom + 0x1c, 0x0a);
-    wr(gPhy, kCom + 0x00, 0x02);
-    wr(gPhy, kCom + 0x04, 0x01);
-    wr(gPhy, kCom + 0x10, gOrientation ? 0x03 : 0x02);
-    wr(gPhy, kCom + 0x0c, 0x00);
-    wr(gPhy, kCom + 0x04, 0x00);
-    wr(gPhy, kCom + 0x08, 0x01);
-    wr(gPhy, kCom + 0x1c, 0x00);
+    uint32_t usb3 = 1;
+    PE_parse_boot_argn("dp-usb3", &usb3, sizeof usb3);
+    const bool shared = usb3 && gPortLanes == 2 && usb3Phy();
+    if (!shared) {
+        // dp_catalog_ctrl_usb_reset (DP-only)
+        wr(gPhy, kCom + 0x1c, 0x0a);
+        wr(gPhy, kCom + 0x00, 0x02);
+        wr(gPhy, kCom + 0x04, 0x01);
+        wr(gPhy, kCom + 0x10, gOrientation ? 0x03 : 0x02);
+        wr(gPhy, kCom + 0x0c, 0x00);
+        wr(gPhy, kCom + 0x04, 0x00);
+        wr(gPhy, kCom + 0x08, 0x01);
+        wr(gPhy, kCom + 0x1c, 0x00);
+    }
+    __atomic_store_n(&axrpuck_usb3_phy, shared ? 1 : -1, __ATOMIC_RELEASE);
     // dp_catalog_ctrl_phy_reset
     wr(gCtrl, kAhb + 0x14, 0x05);
     IOSleep(1);
@@ -1050,13 +1089,23 @@ void pipeFetch(unsigned n, uint32_t address, uint32_t w, uint32_t h, uint32_t st
 // next frame. The glasses' clock is not known yet, so the time is this side's uptime.
 Window gPoseRows;
 uint32_t gPoseRun;  // 1 while the pose pipe is on screen
-bool gPoseThread;
+bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
 void poseWrite(unsigned buffer, bool valid) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
     AxrpuckPose pose;
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     axrpuck_pose_forward(&pose, ns, ns + 25000000);  // on the panel about a frame and a half from now
+    // The picture moves with the head so far: drawn for the pose the head has now. The glasses filter over the time stamps, which must
+    // never stand still.
+    double q[4];
+    uint64_t at;
+    static uint64_t last;
+    if (axrpuck_glasses_head(q, &at) && at <= ns && ns - at < 100000000) {
+        if (at <= last) at = last + 1000000;
+        axrpuck_pose_turn(&pose, q, at);
+    }
+    last = pose.timeNs;
     axrpuck_pose_seal(&pose);
     for (unsigned x = 0; x < AXRPUCK_POSE_PIXELS; ++x) row[x] = valid ? axrpuck_pose_pixel(&pose, x) : 0xff000000u;
     for (unsigned x = 0; x < AXRPUCK_POSE_PIXELS; ++x) row[AXRPUCK_POSE_PIXELS + x] = 0xff000000u;
@@ -1072,7 +1121,7 @@ void poseThread(void *, wait_result_t) {
         while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 50) {IOSleep(1); ++waited;}
         if (waited == 50) {++busy; IOSleep(100);}
         else {
-            poseWrite(next, true);
+            poseWrite(next, gPoseAlways || __atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE));
             wr(gMdp, kMdpDma0 + 2 * kMdpDmaStep + 0x14, kPosePa + next * kPoseStep);
             wr(gMdp, kMdpCtl0 + 0x18, kFlushDma[2]);
             ++written;
@@ -1080,6 +1129,28 @@ void poseThread(void *, wait_result_t) {
         if (written == 60 || (written && written % 36000 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes\n", written, busy);
         IOSleep(8);
     }
+}
+
+// The glasses' micro-OLED panels keep an image that stands still for long, and nothing here knows whether anybody wears them: the
+// picture goes black after dp-idle seconds (60) without a moving head, a touch or a button, and is back within a tenth of a second.
+// Never for a monitor.
+uint64_t gActiveNs;
+bool idleBlank(bool blank) {
+    static uint32_t limit = 60;
+    static bool read;
+    if (!read) {
+        PE_parse_boot_argn("dp-idle", &limit, sizeof limit);
+        read = true;
+    }
+    uint64_t now;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    const uint64_t active = __atomic_load_n(&gActiveNs, __ATOMIC_ACQUIRE);
+    const bool idle = now > active && now - active > limit * 1000000000ull;
+    if (idle == blank) return blank;
+    for (unsigned eye = 0; eye < 2; ++eye) wr(gMdp, kMdpLm0 + eye * kMdpLmStep + 0x40 + 0x8, idle ? 0 : 0x03ff0000);  // CONST_ALPHA
+    ctlFlush(0);
+    printf("axrpuck dp: the glasses are %s\n", idle ? "idle, black" : "in use");
+    return idle;
 }
 
 void dpuScanout() {
@@ -1142,7 +1213,8 @@ void dpuScanout() {
     PE_parse_boot_argn("dp-pose", &pose, sizeof pose);
     const bool poseRow = stereo && (gPoseRows.va || mapWindow(gPoseRows, kPosePa, 2 * kPoseStep));
     if (poseRow) {
-        poseWrite(0, pose != 0);
+        gPoseAlways = pose == 2;
+        poseWrite(0, gPoseAlways);
         pipeFetch(2, kPosePa, AXRPUCK_POSE_PIXELS, 2, kPoseStride, 0, 1, 0, 0);
         pipes |= 1u << 2;
     }
@@ -1162,8 +1234,11 @@ void dpuScanout() {
     cpuCopyRate("scanout");
     printf("axrpuck dp: scanning out the GOP framebuffer (%#x, %ux%u XRGB8888) on the %s\n", kGopPa, kGopWidth, kGopHeight, gPicture->name);
     __atomic_store_n(&gStreamUp, 1u, __ATOMIC_RELEASE);
+    axrpuck_dp_wake();
+    bool blank = false;
     for (unsigned tenths = 1; !sinkGone(); ++tenths) {
         IOSleep(100);
+        if (stereo) blank = idleBlank(blank);
         if (tenths > 1200 || tenths % 100) continue;
         dpuStatus("scanout");
         dispDomainFaults("scanout");
@@ -1241,6 +1316,7 @@ void stage3() {
 void stage2() {
     const int32_t state = axrpuck_dp_state;
     gOrientation = (state >> 8) & 1;
+    gPortLanes = (state & 0x3f) == 3 || (state & 0x3f) == 5 ? 4 : 2;
     printf("axrpuck dp: stage 2, pin %u hpd %u orientation CC%d mux %u\n", (unsigned)(state & 0x3f), (unsigned)((state >> 6) & 1),
            gOrientation + 1, (unsigned)((state >> 16) & 0xff));
     static bool powered;
@@ -1309,6 +1385,9 @@ void dpThread(void *, wait_result_t) {
             gDropsAtStart = __atomic_load_n(&axrpuck_dp_drops, __ATOMIC_ACQUIRE);
             const int32_t state = axrpuck_dp_state;
             if (state >= 0 && (state & 0x40) && !sinkGone()) break;
+            // A sink that was there and stays away: the glasses restart themselves when Android's service stops, and once they have done
+            // that under this kernel nobody negotiates DisplayPort with them again. Android sees them back after 19 s.
+            if (axrpuck_dp_drops && tenths && tenths % 250 == 0 && tenths <= 750) axrpuck_port0_reset();
             if (tenths % 300 == 0 && tenths <= 6000)
                 printf("axrpuck dp: waiting for HPD on port 0 (state %#x, events %u, drops %u)\n", (unsigned)state, axrpuck_dp_events,
                        axrpuck_dp_drops);
@@ -1331,6 +1410,13 @@ uint32_t linkRead(void *, uint32_t offset) {return rd(gCtrl, kLink + offset);}
 void linkWrite(void *, uint32_t offset, uint32_t value) {wr(gCtrl, kLink + offset, value);}
 constexpr DpaIo kAudioIo = {linkRead, linkWrite, nullptr};
 }  // namespace
+
+volatile int32_t axrpuck_usb3_phy;
+void axrpuck_dp_wake(void) {
+    uint64_t now;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    __atomic_store_n(&gActiveNs, now, __ATOMIC_RELEASE);
+}
 
 extern "C" int axrpuck_dp_stream_up(void) {return __atomic_load_n(&gStreamUp, __ATOMIC_ACQUIRE) != 0;}
 // The glasses' EDID lists no audio: they are a USB audio device.

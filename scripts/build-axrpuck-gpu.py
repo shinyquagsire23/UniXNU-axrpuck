@@ -35,7 +35,8 @@ DEVICE = Path(os.environ.get('UNIXNU_DEVICE', Path(__file__).resolve().parents[1
 sys.path.insert(0, str(DEVICE / 'scripts'))
 import axrpuck_aes  # noqa: E402
 import axrpuck_hid  # noqa: E402
-import axrpuck_xhci
+import axrpuck_glasses  # noqa: E402
+import axrpuck_xhci  # noqa: E402
 WORKSPACE = DEVICE.parents[1]
 DRIVER = Path(os.environ.get('AXRPUCK_ADRENO830', WORKSPACE / 'ports/UniXNU-niobe-common/drivers/Adreno830'))
 DEPS = Path(os.environ.get('AXRPUCK_GPU_DEPS', WORKSPACE / '.cache/community'))
@@ -267,6 +268,8 @@ def main():
     compile_board(record, DEVICE / 'package/AxrpuckSmmu.cpp', OUT / 'AxrpuckSmmu.o')
     objects.append(OUT / 'AxrpuckSmmu.o')
     objects += axrpuck_xhci.build(compile_board, record, DEVICE / 'package/AxrpuckUsbHost.cpp', OUT / 'usb-host', target)
+    # The glasses' time sync and IMU over that port.
+    objects += axrpuck_glasses.build(compile_board, record, DEVICE / 'package/AxrpuckGlassesUsb.cpp', OUT / 'glasses')
     # The software AES provider AppleImage4 needs (component SoftwareAES, started by package/AxrpuckAes.cpp), bound to the collection's
     # IOAESAccelerator.
     compile_board(record, DEVICE / 'package/AxrpuckAes.cpp', OUT / 'AxrpuckAes.o')

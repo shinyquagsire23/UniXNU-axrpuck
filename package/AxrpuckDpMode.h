@@ -115,6 +115,15 @@ static inline void axrpuck_pose_forward(struct AxrpuckPose *p, uint64_t timeNs, 
     p->illuminationUs = (uint32_t)(lightNs / 1000);
     for (unsigned i = 0; i < 4; ++i) p->rightFov[i] = p->leftFov[i] = fov[i];
 }
+// The same for a head turned by q (x, y, z, w), measured at timeNs.
+static inline void axrpuck_pose_turn(struct AxrpuckPose *p, const double q[4], uint64_t timeNs) {
+    for (unsigned i = 0; i < 4; ++i) {
+        const float single = (float)q[i];
+        __builtin_memcpy(&p->render[i], &single, 4);
+        __builtin_memcpy(&p->base[i], &q[i], 8);
+    }
+    p->timeNs = timeNs;
+}
 static inline void axrpuck_pose_seal(struct AxrpuckPose *p) {p->crc = axrpuck_pose_crc((const uint8_t *)p, AXRPUCK_POSE_BYTES - 4);}
 static inline uint32_t axrpuck_pose_pixel(const struct AxrpuckPose *p, unsigned x) {
     return ((const uint8_t *)p)[x / 8] >> (x % 8) & 1 ? 0xffffffffu : 0xff000000u;
