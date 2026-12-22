@@ -159,8 +159,8 @@ static void AXSetVirtualAudioProduct(void) {
 
 /// With the effects of speaker_general.austrip bypassed (the add-on's copy) both channels of a side carry the same signal and half their
 /// sum is unity. With Apple's file the headset's speaker equalizer runs, and 16 makes up for what it takes away. Bypassed, the gain of that
-/// speaker chain is missing: visionOS plays at -18 dB at half volume, and White Sands' wind reached the port at -60 dBFS. 12 dB more is a
-/// choice by ear, not Apple's number; the mixer's limiter keeps loud media from clipping.
+/// speaker chain is missing and visionOS's own volume is all there is: -18 dB at half. 18 dB more brings media out as it was made at half
+/// volume; above that the mixer's limiter keeps it from clipping.
 static float AXMakeupGain(void) {
     NSDictionary *strip = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Audio/Tunings/AID10001/VAD/speaker_general.austrip"];
     BOOL bypassed = NO;
@@ -170,7 +170,7 @@ static float AXMakeupGain(void) {
         }
     }
     AXLog("speaker tuning %s", !strip ? "not readable" : bypassed ? "bypassed" : "is Apple's");
-    return bypassed ? 0.5f * 4 : 16.0f;
+    return bypassed ? 0.5f * 8 : 16.0f;
 }
 
 // MARK: - 48 kHz for Null_Device
