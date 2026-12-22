@@ -1,23 +1,22 @@
---- a/bsd/kern/kern_memorystatus.c	2026-12-21 19:35:54
-+++ b/bsd/kern/kern_memorystatus.c	2026-12-21 19:35:54
-@@ -441,6 +441,11 @@
- #endif // CONFIG_SEPARATE_BINCOMPAT_ENTITLED_MEMLIMIT
- #if DEBUG || DEVELOPMENT
+--- a/bsd/kern/kern_memorystatus.c	2026-12-21
++++ b/bsd/kern/kern_memorystatus.c	2026-12-21
+@@ -443,6 +443,12 @@
  TUNABLE(bool, memstat_ignore_task_limit_increase, "memstat_no_task_limit_increase", false);
+ #endif /* DEBUG || DEVELOPMENT */
+ 
 +/*
 + * niobe-memlimit-extra=<MB>: added to every memory limit a process was given (not to the default one). The limits in the OS's
 + * jetsam properties assume Apple's GPU driver; the Adreno driver and its shader translator live in the client process.
 + */
 +static TUNABLE(int32_t, niobe_memlimit_extra_mb, "niobe-memlimit-extra", 0);
- #endif /* DEBUG || DEVELOPMENT */
- 
- #if __arm64__
-@@ -3299,6 +3304,15 @@
- 	}
- 	if (inactive_limit <= 0) {
- 		inactive_limit = default_inactive_limit;
-+	}
 +
+ #if __arm64__
+ #if DEVELOPMENT || DEBUG
+ SYSCTL_INT(_kern, OID_AUTO, ios13extended_footprint_limit_mb,
+@@ -3301,6 +3307,15 @@
+ 		inactive_limit = default_inactive_limit;
+ 	}
+ 
 +	if (niobe_memlimit_extra_mb > 0 && niobe_memlimit_extra_mb <= 1024) {
 +		if (active_limit > 0 && active_limit != default_active_limit) {
 +			active_limit += niobe_memlimit_extra_mb;
@@ -25,6 +24,8 @@
 +		if (inactive_limit > 0 && inactive_limit != default_inactive_limit) {
 +			inactive_limit += niobe_memlimit_extra_mb;
 +		}
- 	}
- 
++	}
++
  #if DEVELOPMENT || DEBUG
+ 	if (p->p_memlimit_increase) {
+ 		/* Apply memlimit increase (for testing with overlay roots) */
