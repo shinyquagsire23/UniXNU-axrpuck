@@ -8,14 +8,17 @@
 enum {BUTTON_HOME = 1, BUTTON_UP = 2, BUTTON_DOWN = 4, BUTTON_TOP = 8};
 /* visionOS's defaults for one Crown step: 0.375 % of the immersion range (RealityDialStep 0.00375), 0.5 % of the volume. With no
  * environment shown, SurfBoard ignores turns as accidental until one report has 12 steps or ten small ones came in a row, and forgets
- * them after 0.4 s without any (_shouldGuardAgainstAccidentalScroll:). So a press is one report, and holding continues within 0.4 s. */
+ * them after 0.4 s without any (_shouldGuardAgainstAccidentalScroll:). So a press starts with a report of 12 and glides on to a tenth of
+ * the range by single steps, also when the button is let go early, and holding continues within 0.4 s. */
 enum {
     BUTTON_POLL_MS = 8,
     BUTTON_STABLE = 2,          /* equal polls before a change counts: 16 ms, as Android's debounce-interval of 15 */
-    BUTTON_PRESS_STEPS = 16,    /* a press: 6 % immersion, 8 % volume; SurfBoard animates it */
+    BUTTON_PRESS_STEPS = 27,    /* a press: 10 % immersion, 13.5 % volume */
+    BUTTON_FIRST_STEPS = 12,    /* of them in its first report */
+    BUTTON_GLIDE_POLLS = 2,     /* polls for each of the others: 240 ms for the 15 */
     BUTTON_REPEAT_FIRST = 44,   /* polls held before the Crown keeps turning: 350 ms; then one step a poll, 47 % immersion a second */
 };
-typedef struct {uint32_t candidate, held; unsigned same, polls;} button_state;
+typedef struct {uint32_t candidate, held; unsigned same, polls; int glide; /* polls left to glide, negative downwards */} button_state;
 
 /* One poll: returns the debounced buttons; *step is the Crown's turn (up positive, 0 none, also with both held). */
 static inline uint32_t button_step(button_state *s, uint32_t raw, int *step) {
@@ -26,7 +29,15 @@ static inline uint32_t button_step(button_state *s, uint32_t raw, int *step) {
     const int sign = turn == BUTTON_UP ? 1 : turn == BUTTON_DOWN ? -1 : 0;
     if (!sign || turn != before) s->polls = 0;
     else if (s->polls < BUTTON_REPEAT_FIRST) ++s->polls;
-    *step = turn != before ? sign * BUTTON_PRESS_STEPS : s->polls == BUTTON_REPEAT_FIRST ? sign : 0;
+    if (turn != before && turn) {  /* a press, or both held, which ends a glide */
+        *step = sign * BUTTON_FIRST_STEPS;
+        if (s->glide * sign <= 0) s->glide = 0;  /* quick presses the same way add up */
+        s->glide += sign * (BUTTON_PRESS_STEPS - BUTTON_FIRST_STEPS) * BUTTON_GLIDE_POLLS;
+    } else if (s->glide) {
+        const int way = s->glide > 0 ? 1 : -1;
+        s->glide -= way;
+        *step = s->glide % BUTTON_GLIDE_POLLS ? 0 : way;
+    } else *step = s->polls == BUTTON_REPEAT_FIRST ? sign : 0;
     return s->held;
 }
 #endif

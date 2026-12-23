@@ -3,7 +3,7 @@
 //
 //   buttons=0  off
 //   buttons=1  read the buttons and print changes only
-//   buttons=2  (default) then publish them as two HID devices (AxrpuckTouchHid.cpp). Volume up and down turn the Crown: 16 steps a
+//   buttons=2  (default) then publish them as two HID devices (AxrpuckTouchHid.cpp). Volume up and down turn the Crown: a tenth a
 //              press, more while held (AxrpuckButtonSteps.h). SurfBoard's SFBRealityDialObserver takes scroll events (their Y value is the step) from any
 //              built-in service with usage page 0xff0b, usage 1. Home is consumer Menu (0x0c/0x40), the "menu" button of Apple's
 //              device tree; SurfBoard tells single, double, triple and long presses apart itself.
