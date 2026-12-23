@@ -1101,6 +1101,10 @@ uint32_t gPoseRun;  // 1 while the pose pipe is on screen
 volatile uint8_t *gPictures;  // buffers 1 to 4
 uint32_t gFlip = AXRPUCK_FLIP_START, gFlips, gFlipsDropped;
 extern "C" void qcom_usb_debug_move_framebuffer(const volatile uint8_t *pixels) __attribute__((weak_import));
+// The GPU driver's write-combining walk before each submission (NativeAdrenoSubmit.cpp, NativeAdrenoCpu.cpp).
+extern "C" volatile uint32_t native_adreno_wc_check[3] __attribute__((weak_import));
+extern "C" volatile uint32_t native_adreno_wc_reassert[3] __attribute__((weak_import));
+extern "C" volatile uint64_t native_adreno_reassert_ticks __attribute__((weak_import));
 // Compositor surfaces the display reads itself (axrpuck_dp_show_surface): pictures AXRPUCK_PICTURES and up. Each has 20 MiB of the
 // display domain's addresses below the framebuffer, with page tables of its own; it is mapped once and stays until reset, because a
 // surface comes back every few frames and an address that never changes needs no TLB maintenance.
@@ -1141,12 +1145,15 @@ void surfaceShown() {
     }
 }
 bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
+// The flush comes this long after the start of a refresh (dp-late, ms): late, so that a picture finished in this refresh is on screen
+// in the next one and the header has a fresh pose, but clearly before the next refresh starts (16.7 ms).
+uint32_t gPoseLateNs;
 void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
     AxrpuckPose pose;
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    axrpuck_pose_forward(&pose, ns, ns + 25000000);  // on the panel about a frame and a half from now
+    axrpuck_pose_forward(&pose, ns, ns + 25000000 - gPoseLateNs);  // on the panel half a refresh after the next one starts
     // The picture moves with the head so far: drawn for the pose the head has now. The glasses filter over the time stamps, which must
     // never stand still.
     double q[4];
@@ -1175,7 +1182,10 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
 }
 void poseThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dp-pose");
-    uint32_t written = 0, busy = 0;
+    uint32_t written = 0, busy = 0, late = 12, missed = 0;
+    PE_parse_boot_argn("dp-late", &late, sizeof late);
+    if (late > 14) late = 14;
+    __atomic_store_n(&gPoseLateNs, late * 1000000, __ATOMIC_RELEASE);
     for (unsigned next = 1;; next ^= 1) {
         // The previous flush must have been taken: until then the buffer about to be written may still be on screen.
         if (!__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) {surfaceShown(); IOSleep(20); continue;}
@@ -1183,9 +1193,18 @@ void poseThread(void *, wait_result_t) {
         while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 50) {IOSleep(1); ++waited;}
         if (waited == 50) {++busy; IOSleep(100);}
         else {
+            // Seen within a millisecond of the start of the refresh; at once only when this thread came late.
+            if (!waited) ++missed;
+            // The picture that flush brought is on screen, and the compositor gets the one before it back.
             uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), now;
-            do now = axrpuck_flip_step(at); while (!__atomic_compare_exchange_n(&gFlip, &at, now, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+            while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_taken(at), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
             if (axrpuck_flip_next(at) != AXRPUCK_NO_PICTURE && axrpuck_flip_next(at) == __atomic_load_n(&gShowingId, __ATOMIC_ACQUIRE)) surfaceShown();
+            uint64_t until;
+            clock_interval_to_deadline(late, kMillisecondScale, &until);
+            assert_wait_deadline(&gPoseLateNs, THREAD_UNINT, until);
+            thread_block(THREAD_CONTINUE_NULL);
+            at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE);
+            do now = axrpuck_flip_send(at); while (!__atomic_compare_exchange_n(&gFlip, &at, now, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
             const unsigned coming = axrpuck_flip_next(now);
             const bool flip = coming != AXRPUCK_NO_PICTURE;
             poseWrite(next, gPoseAlways || __atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE), flip ? coming : axrpuck_flip_shown(now));
@@ -1201,9 +1220,15 @@ void poseThread(void *, wait_result_t) {
             wr(gMdp, kMdpCtl0 + 0x18, bits);
             ++written;
         }
-        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u pictures (%u without a copy), %u never shown; display smmu fsr %#x\n", written, busy, gFlips,
+        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u late, %u pictures (%u without a copy), %u never shown; display smmu fsr %#x\n", written, busy, missed, gFlips,
             gShownCount, gFlipsDropped, gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0);
-        IOSleep(8);
+        if (written && written % 3600 == 0 && &native_adreno_wc_check && &native_adreno_wc_reassert && &native_adreno_reassert_ticks) {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(native_adreno_reassert_ticks, &ns);
+            printf("axrpuck gpu submit: %u, %u walked all, %u pages lost, %u pages reset, walk %llu ms\n", native_adreno_wc_check[0],
+                native_adreno_wc_check[1], native_adreno_wc_check[2], native_adreno_wc_reassert[1], ns / 1000000);
+        }
+        IOSleep(late < 14 ? 14 - late : 1);
     }
 }
 

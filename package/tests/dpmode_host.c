@@ -132,6 +132,7 @@ static void stamps(void) {
 /* Every order of drawing, finishing and refreshing: never drawn over while on screen or on its way there, and the newest one arrives. */
 static uint32_t gSeen[1u << 24 >> 5];
 static unsigned gStates;
+static uint32_t arrive(uint32_t at) {return axrpuck_flip_taken(axrpuck_flip_send(axrpuck_flip_taken(at)));}
 static void flipWalk(uint32_t at, unsigned drawing, unsigned last, unsigned depth) {
     const unsigned shown = axrpuck_flip_shown(at), next = axrpuck_flip_next(at), ready = axrpuck_flip_ready(at);
     assert(shown < AXRPUCK_PICTURES && shown != next && (next == AXRPUCK_NO_PICTURE || next != ready));
@@ -143,14 +144,18 @@ static void flipWalk(uint32_t at, unsigned drawing, unsigned last, unsigned dept
     assert(depth < 4000);
     if (drawing) {
         const uint32_t done = axrpuck_flip_drawn(at, drawing);
-        assert(axrpuck_flip_next(axrpuck_flip_step(done)) == drawing && axrpuck_flip_shown(axrpuck_flip_step(axrpuck_flip_step(done))) == drawing);
+        assert(axrpuck_flip_next(axrpuck_flip_send(axrpuck_flip_taken(done))) == drawing && axrpuck_flip_shown(arrive(done)) == drawing);
+        const uint32_t surface = axrpuck_flip_drawn(at, AXRPUCK_PICTURES + 7);  /* a compositor's own */
+        assert(axrpuck_flip_shown(arrive(surface)) == AXRPUCK_PICTURES + 7 && axrpuck_flip_ready(arrive(surface)) == AXRPUCK_NO_PICTURE);
         flipWalk(done, 0, drawing, depth + 1);
     } else {
         const unsigned n = axrpuck_flip_free(at, last);
         assert(n >= 1 && n < AXRPUCK_PICTURES);
         flipWalk(at, n, last, depth + 1);
     }
-    flipWalk(axrpuck_flip_step(at), drawing, last, depth + 1);
+    /* Taken and sent are two steps: drawing can finish in between. */
+    flipWalk(axrpuck_flip_taken(at), drawing, last, depth + 1);
+    if (next == AXRPUCK_NO_PICTURE) flipWalk(axrpuck_flip_send(at), drawing, last, depth + 1);
 }
 static void flips(void) {
     flipWalk(AXRPUCK_FLIP_START, 0, 0, 0);

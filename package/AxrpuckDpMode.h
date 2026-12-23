@@ -167,9 +167,13 @@ static inline unsigned axrpuck_flip_free(uint32_t at, unsigned last) {
 }
 /* Drawn. One that was still waiting is dropped: the newer picture replaces it. */
 static inline uint32_t axrpuck_flip_drawn(uint32_t at, unsigned n) {return (at & 0xffff) | n << 16;}
-/* The last flush was taken: what it brought is on screen, and what waits goes next. */
-static inline uint32_t axrpuck_flip_step(uint32_t at) {
-    const unsigned shown = axrpuck_flip_next(at) == AXRPUCK_NO_PICTURE ? axrpuck_flip_shown(at) : axrpuck_flip_next(at);
-    return shown | axrpuck_flip_ready(at) << 8 | (uint32_t)AXRPUCK_NO_PICTURE << 16;
+/* The last flush was taken: what it brought is on screen. */
+static inline uint32_t axrpuck_flip_taken(uint32_t at) {
+    if (axrpuck_flip_next(at) == AXRPUCK_NO_PICTURE) return at;
+    return axrpuck_flip_next(at) | (uint32_t)AXRPUCK_NO_PICTURE << 8 | (at & 0xff0000);
+}
+/* After that, for the next flush: what waits goes with it. */
+static inline uint32_t axrpuck_flip_send(uint32_t at) {
+    return axrpuck_flip_shown(at) | axrpuck_flip_ready(at) << 8 | (uint32_t)AXRPUCK_NO_PICTURE << 16;
 }
 #endif
