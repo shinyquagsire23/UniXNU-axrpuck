@@ -13,8 +13,8 @@
 //   dp=4  the DPU instead, scanning out the boot framebuffer (1920x1080)
 //
 // The sink's EDID picks the picture once, when it appears (AxrpuckDpMode.h): 1920x1080@60 for a monitor, 3840x1200@60 side by side
-// for the glasses, which get the framebuffer in both eyes and a pose header in the first row (dp-pose=0: black instead; 1: once
-// their clock follows ours, AxrpuckGlassesUsb.cpp; 2: always). When the sink
+// for the glasses (dp-hz=72 or 90: faster, in YCbCr 4:2:2), which get the framebuffer in both eyes and a pose header in the first row
+// (dp-pose=0: black instead; 1: once their clock follows ours, AxrpuckGlassesUsb.cpp; 2: always). When the sink
 // leaves (the glasses restart themselves about 30 s after Android's service goes quiet), everything stops and starts over with the next
 // HPD, EDID included. The framebuffer's own size never changes.
 //
@@ -558,6 +558,11 @@ void setLevels(unsigned v, unsigned p) {
     }
 }
 
+// CONFIGURATION_CTRL, for the training and for the picture; bits 11-12: 4:2:2.
+void linkConfig() {
+    wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13) |
+       (gPicture->yuv422 ? 2u << 11 : 0));
+}
 // dp_ctrl_configure_source_link_params.
 void sourceLink() {
     wr(gCtrl, kLink + 0x38, 0xe4);
@@ -566,7 +571,7 @@ void sourceLink() {
     wr(gCtrl, kLink + 0x00, main | 2u);
     wr(gCtrl, kLink + 0x00, main);
     wr(gCtrl, kLink + 0x00, main | 1u | 0x02000000u);  // ENABLE | FB_BOUNDARY_SEL
-    wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
+    linkConfig();
     wr(gCtrl, kLink + 0x44, 0x8);
 }
 
@@ -659,6 +664,21 @@ void streamFlush(const char *when) {
     printf("axrpuck dp: flush %s (%#x -> %#x, 1 ms later %#x)\n", when, before, soon, rd(gCtrl, kLink + 0x2f8));
 }
 
+// The VSC packet that tells the sink about 4:2:2 (dp_catalog_panel_config_sdp, _setup_vsc_sdp; the values are Android's live ones with
+// the glasses): header 00 07 05 13 with its parity bytes, then byte 16 = 4:2:2 and BT.709, 17 = CTA range and 8 bits, 18 = graphics.
+void colourPacket() {
+    const bool on = gPicture->yuv422;
+    const uint32_t cfg = rd(gCtrl, kLink + 0x228), cfg2 = rd(gCtrl, kLink + 0x22c);
+    wr(gCtrl, kLink + 0x228, on ? cfg | 1u << 17 : cfg & ~(1u << 17));    // GENERIC0 enable; the sound driver owns other bits
+    wr(gCtrl, kLink + 0x22c, on ? cfg2 | 1u << 16 : cfg2 & ~(1u << 16));  // its size is valid
+    if (on) {
+        static constexpr uint32_t kPacket[9] = {0x16070000, 0x8a13d805, 0, 0, 0, 0, 0x00018121, 0, 0};
+        for (unsigned i = 0; i < 9; ++i) wr(gCtrl, kLink + 0x300 + 4 * i, kPacket[i]);
+    }
+    wr(gCtrl, kLink + 0x24c, 1);  // take it over
+    wr(gCtrl, kLink + 0x24c, 0);
+}
+
 // The picture on the link: its timing (dp_catalog_panel_timing_cfg), then the test pattern (_tpg_cfg) or the DPU as the source.
 bool video(bool tpg = true) {
     AxrpuckDpStream s;
@@ -666,13 +686,14 @@ bool video(bool tpg = true) {
         printf("axrpuck dp: no stream values for %s at rate %#x x%u\n", gPicture->name, gRate, gLanes);
         return false;
     }
-    const AxrpuckDpTiming t = axrpuck_dp_timing(gPicture, 1, 0);
+    const AxrpuckDpTiming t = axrpuck_dp_timing(gPicture, gPicture->yuv422 ? 2 : 1, 0);
     wr(gCtrl, kLink + 0x1c, s.total);   // TOTAL_HOR_VER
     wr(gCtrl, kLink + 0x20, s.start);   // START_HOR_VER_FROM_SYNC
-    wr(gCtrl, kLink + 0x24, s.sync);    // HSYNC_VSYNC_WIDTH_POLARITY (both active high)
+    wr(gCtrl, kLink + 0x24, s.sync);    // HSYNC_VSYNC_WIDTH_POLARITY (bits 15 and 31: active low)
     wr(gCtrl, kLink + 0x28, s.active);  // ACTIVE_HOR_VER
-    wr(gCtrl, kP0 + 0x14, rd(gCtrl, kP0 + 0x14) & ~0x10u);  // no widebus
-    wr(gCtrl, kLink + 0x2c, 0x21);        // MISC0: 8 bpc RGB, sync clock
+    wr(gCtrl, kP0 + 0x14, (rd(gCtrl, kP0 + 0x14) & ~0x10u) | (gPicture->yuv422 ? 0x10u : 0));  // the wide bus
+    wr(gCtrl, kLink + 0x2c, s.misc);      // MISC0 and MISC1
+    colourPacket();
     wr(gCtrl, kLink + 0x18, 0x8000);      // NVID
     wr(gCtrl, kLink + 0x10, s.mvid);      // MVID = pixel clock * 0x8000 / link clock
     wr(gCtrl, kLink + 0x30, s.boundary);  // the transfer unit
@@ -703,7 +724,7 @@ bool video(bool tpg = true) {
     }
     // dp_catalog_panel_config_ctrl (stream 0): CONFIGURATION_CTRL, then P0+0x88 = MAINLINK_CTRL bit 8 and P0+0x10 bit 8 (the
     // stream's enable next to TIMING_ENGINE_EN; traced from the vendor binary).
-    wr(gCtrl, kLink + 0x08, 0x1u | 0x2u | 0x4u | ((gLanes - 1) << 4) | (gEnhanced ? 0x40u : 0) | (1u << 8) | (2u << 13));
+    linkConfig();
     wr(gCtrl, kP0 + 0x88, (rd(gCtrl, kLink + 0x00) >> 8) & 1);
     setBits(gCtrl, kP0 + 0x10, 0x100);
     streamFlush("tpg");
@@ -856,7 +877,8 @@ static_assert(kGopPa + AXRPUCK_PICTURES * (uint64_t)kPictureStep <= 0xc1500000 &
 static_assert(2 * kEyeWidth * 1200 * 4 <= kPosePa - kGopPa && 2 * kPoseStep <= 0x10000 && kPoseStep >= 2 * kPoseStride);
 
 // dispcc PLL1 (Lucid OLE, 600 MHz: clk_lucid_ole_pll_configure + alpha_pll_lucid_evo_enable with the niobe config) and the
-// MDP clock at PLL1/3 = 200 MHz (map_6 src 4; LOW_SVS on disp_cx and mx, inside the dcx SVS vote).
+// MDP clock at PLL1/3 = 200 MHz (map_6 src 4; LOW_SVS on disp_cx and mx, inside the dcx SVS vote). Two mixers put out two pixels a
+// clock, and at 90 Hz a line of 3840 lasts 8.95 us: that takes 215 MHz, so PLL1/2 = 300 MHz there (SVS allows 342 MHz).
 bool mdpClockPll() {
     constexpr uint32_t pll = 0x1000;
     const uint32_t mode = rd(gDisp, pll);
@@ -882,7 +904,7 @@ bool mdpClockPll() {
         wr(gDisp, pll + 0x18, rd(gDisp, pll + 0x18) | 0x7);  // PLL_OUT_MASK
         wr(gDisp, pll, rd(gDisp, pll) | 1u);                 // OUTCTRL
     }
-    bool ok = rcgSet(gDisp, 0x80d8, 0x405, "mdp pll1/3");
+    bool ok = rcgSet(gDisp, 0x80d8, gPicture->khz > 400000 ? 0x403 : 0x405, "mdp pll1");
     ok &= branchEnable(gDisp, 0x800c, "mdp");
     printf("axrpuck dp: disp pll1 mode %#x; mdp clock %s\n", rd(gDisp, pll), ok ? "on" : "FAILED");
     return ok;
@@ -890,7 +912,8 @@ bool mdpClockPll() {
 
 void intfTiming() {
     const uint32_t i = kMdpIntf0;
-    const AxrpuckDpTiming t = axrpuck_dp_timing(gPicture, 1, gPicture->foldPorches);
+    const bool wide = gPicture->yuv422;
+    const AxrpuckDpTiming t = axrpuck_dp_timing(gPicture, wide ? 2 : 1, gPicture->foldPorches);
     wr(gMdp, i + 0x08, t.hsyncCtl);
     wr(gMdp, i + 0x0c, t.vsyncPeriod);
     wr(gMdp, i + 0x14, t.vsyncWidth);
@@ -903,14 +926,39 @@ void intfTiming() {
     wr(gMdp, i + 0x44, 0);
     wr(gMdp, i + 0x48, 0xff);      // underflow colour
     wr(gMdp, i + 0x4c, 0);
-    wr(gMdp, i + 0x50, 0);
+    wr(gMdp, i + 0x50, gPicture->syncLow ? 3 : 0);  // the syncs' polarity
     wr(gMdp, i + 0xa8, 0x3);
-    wr(gMdp, i + 0x04, rd(gMdp, i + 0x04) | (3u << 29));
-    wr(gMdp, i + 0x90, 0x213f);
-    wr(gMdp, i + 0x60, 0x10);
+    wr(gMdp, i + 0x04, wide ? 0x00800000 : rd(gMdp, i + 0x04) | (3u << 29));  // wide: Android's live values, also below
+    wr(gMdp, i + 0x90, wide ? 0x2100 : 0x213f);  // the panel's format: YCbCr or 8-bit RGB
+    wr(gMdp, i + 0x60, wide ? 0x11 : 0x10);      // bit 0: two pixels per clock
     wr(gMdp, i + 0x64, t.hctl);
     wr(gMdp, i + 0x68, 0);
     wr(gMdp, i + 0x25c, (rd(gMdp, i + 0x25c) & ~0xfu) | 0x0);  // INTF_MUX: PINGPONG_0 (Android: 0x000f0004 for PP4)
+}
+
+// RGB to YCbCr 4:2:2 between the mixers and INTF_0 (sde_hw_cdm_setup_csc_10bit, _setup_cdwn, _bind_pingpong_blk and _enable; the values
+// are Android's live ones with the glasses): BT.709 over the full range, chroma halved across with the sample on the left pixel.
+constexpr uint32_t kMdpCdm = 0x7a200;
+void chromaDown() {
+    const bool on = gPicture->yuv422;
+    if (on) {
+        static constexpr uint32_t kMatrix[5] = {0x016e006d, 0x1fc50025, 0x01001f3b, 0x1f170100, 0x1fe9};
+        for (unsigned n = 0; n < 5; ++n) wr(gMdp, kMdpCdm + 0x04 + 4 * n, kMatrix[n]);
+        for (unsigned n = 0; n < 6; ++n) wr(gMdp, kMdpCdm + 0x18 + 4 * n, 0x3ff);   // clamps before and after: none
+        for (unsigned n = 0; n < 6; ++n) wr(gMdp, kMdpCdm + 0x30 + 4 * n, n < 4 ? 0 : 0x200);  // bias before and after: Cb and Cr
+        wr(gMdp, kMdpCdm + 0x110, 0x16);        // the filter across
+        wr(gMdp, kMdpCdm + 0x114, 0x1cc);
+        wr(gMdp, kMdpCdm + 0x118, 0x0100009e);
+        wr(gMdp, kMdpCdm + 0x130, gPicture->height << 16 | gPicture->width);
+        wr(gMdp, kMdpCdm + 0x100, 0x93);
+        wr(gMdp, kMdpCdm + 0x104, 0x03ff0000);
+        wr(gMdp, kMdpCdm + 0x224, 0);           // from PINGPONG_0
+        wr(gMdp, kMdpCdm + 0x00, 5);            // the matrix: on, to YCbCr
+        wr(gMdp, kMdpCdm + 0x200, 3);           // out to the interface as 4:2:2
+        printf("axrpuck dp: 4:2:2 on (csc %#x %#x cdwn %#x pack %#x %#x mux %#x)\n", rd(gMdp, kMdpCdm), rd(gMdp, kMdpCdm + 0x48),
+               rd(gMdp, kMdpCdm + 0x100), rd(gMdp, kMdpCdm + 0x200), rd(gMdp, kMdpCdm + 0x210), rd(gMdp, kMdpCdm + 0x224));
+    } else if (rd(gMdp, kMdpCtl0 + 0xf8)) wr(gMdp, kMdpCdm + 0x224, 0xf);  // left on by a faster picture before this one
+    wr(gMdp, kMdpCtl0 + 0xf8, on);              // CTL_CDM_ACTIVE
 }
 
 // CTL0 flush (upstream dpu_hw_ctl_trigger_flush_v1): INTF_0 and its DP peripheral, the picture's mixers and merge block, the CTL
@@ -923,6 +971,10 @@ void ctlFlush(uint32_t pipes) {
     if (gPicture->eyes == 2) {
         wr(gMdp, kMdpCtl0 + 0x100, 1);  // CTL_MERGE_3D_FLUSH: MERGE_3D_0
         bits |= (1u << 7) | (1u << 23);  // LM1, MERGE_3D
+    }
+    if (gPicture->yuv422) {
+        wr(gMdp, kMdpCtl0 + 0x114, 1);  // CTL_CDM_FLUSH: CDM_0
+        bits |= 1u << 26;
     }
     for (unsigned n = 0; n < 4; ++n) if (pipes >> n & 1) bits |= kFlushDma[n];
     wr(gMdp, kMdpCtl0 + 0x18, bits);
@@ -1146,14 +1198,14 @@ void surfaceShown() {
 }
 bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
 // The flush comes this long after the start of a refresh (dp-late, ms): late, so that a picture finished in this refresh is on screen
-// in the next one and the header has a fresh pose, but clearly before the next refresh starts (16.7 ms).
+// in the next one and the header has a fresh pose, but clearly before the next refresh starts: 4.7 ms unless told otherwise.
 uint32_t gPoseLateNs;
 void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
     AxrpuckPose pose;
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    axrpuck_pose_forward(&pose, ns, ns + 25000000 - gPoseLateNs);  // on the panel half a refresh after the next one starts
+    axrpuck_pose_forward(&pose, ns, ns + axrpuck_dp_period(gPicture) * 3ull / 2 - gPoseLateNs);  // on the panel half a refresh after the next one starts
     // The picture moves with the head so far: drawn for the pose the head has now. The glasses filter over the time stamps, which must
     // never stand still.
     double q[4];
@@ -1182,14 +1234,12 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
 }
 void poseThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dp-pose");
-    uint32_t written = 0, busy = 0, late = 12, missed = 0;
-    PE_parse_boot_argn("dp-late", &late, sizeof late);
-    if (late > 14) late = 14;
-    __atomic_store_n(&gPoseLateNs, late * 1000000, __ATOMIC_RELEASE);
+    uint32_t written = 0, busy = 0, asked = 0, missed = 0;
+    const bool told = PE_parse_boot_argn("dp-late", &asked, sizeof asked);
     for (unsigned next = 1;; next ^= 1) {
         // The previous flush must have been taken: until then the buffer about to be written may still be on screen.
         if (!__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) {surfaceShown(); IOSleep(20); continue;}
-        unsigned waited = 0;
+        unsigned waited = 0, rest = 0;
         while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 50) {IOSleep(1); ++waited;}
         if (waited == 50) {++busy; IOSleep(100);}
         else {
@@ -1199,8 +1249,12 @@ void poseThread(void *, wait_result_t) {
             uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), now;
             while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_taken(at), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
             if (axrpuck_flip_next(at) != AXRPUCK_NO_PICTURE && axrpuck_flip_next(at) == __atomic_load_n(&gShowingId, __ATOMIC_ACQUIRE)) surfaceShown();
+            const uint32_t latest = axrpuck_dp_period(gPicture) - 2666666;
+            const uint32_t late = !told ? latest - 2000000 : asked < latest / 1000000 ? asked * 1000000 : latest;
+            __atomic_store_n(&gPoseLateNs, late, __ATOMIC_RELEASE);
+            rest = (latest - late) / 1000000;
             uint64_t until;
-            clock_interval_to_deadline(late, kMillisecondScale, &until);
+            clock_interval_to_deadline(late, kNanosecondScale, &until);
             assert_wait_deadline(&gPoseLateNs, THREAD_UNINT, until);
             thread_block(THREAD_CONTINUE_NULL);
             at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE);
@@ -1228,7 +1282,7 @@ void poseThread(void *, wait_result_t) {
             printf("axrpuck gpu submit: %u, %u walked all, %u pages lost, %u pages reset, walk %llu ms\n", native_adreno_wc_check[0],
                 native_adreno_wc_check[1], native_adreno_wc_check[2], native_adreno_wc_reassert[1], ns / 1000000);
         }
-        IOSleep(late < 14 ? 14 - late : 1);
+        IOSleep(rest ? rest : 1);
     }
 }
 
@@ -1295,6 +1349,7 @@ void dpuScanout() {
     clockReport();
     printf("axrpuck dp: mdss hw %#x\n", rd(gMdp, 0));
     intfTiming();
+    chromaDown();
     // One mixer per eye, nothing staged, purple border on the monitor and black in the glasses (v12 border colour: c0 G, c1 B, c2 R,
     // c3 A; 10 bits each).
     const bool stereo = gPicture->eyes == 2;
@@ -1333,8 +1388,8 @@ void dpuScanout() {
     // 800 MB/s on DDR. Upstream sm8750.c: MM0 = qns_mem_noc_hf (32 B), SH0 = qns_llcc (16 B), MC0 = ebi (4 B); ACV and SH1
     // (qnm_mnoc_hf, chm_apps) are enable-mask BCMs. Without them the full frame underflows and any fetch throttles CPU memory
     // ~140x (lab log 56). User-approved per-boot votes, 2026-12-19. The glasses' two pipes read 3840 pixels a line: 1.15 GB/s while
-    // a line lasts, 1 GB/s on average.
-    const uint32_t ddr = stereo ? 2000000 : 800000, fabric = stereo ? 4000000 : 2500000;
+    // a line lasts, 1 GB/s on average, at 60 Hz, and more in step with the pixel clock.
+    const uint32_t ddr = stereo ? gPicture->khz / 1000 * 2000 / 310 * 1000 : 800000, fabric = stereo ? 2 * ddr : 2500000;
     int bw = axrpuck_rpmh_bcm_vote("SH1", 0, 0, 1);
     bw |= axrpuck_rpmh_bcm_vote("ACV", 0, 0, 1);
     bw |= axrpuck_rpmh_bcm_vote("MC0", ddr, 4, 0);
@@ -1445,7 +1500,9 @@ void stage3() {
     PE_parse_boot_argn("dp-rate", &force, sizeof force);
     uint8_t edid[128] = {};
     const bool edidRead = readEdid(edid);
-    gPicture = axrpuck_dp_pick(edid, edidRead ? sizeof edid : 0);
+    unsigned hz = 60;
+    PE_parse_boot_argn("dp-hz", &hz, sizeof hz);
+    gPicture = axrpuck_dp_pick(edid, edidRead ? sizeof edid : 0, hz);
     printf("axrpuck dp: %s (EDID %s, %02x%02x %02x%02x)\n", gPicture->name, edidRead ? "read" : "not read", edid[8], edid[9], edid[10],
            edid[11]);
     __atomic_store_n(&gPicked, 1u, __ATOMIC_RELEASE);

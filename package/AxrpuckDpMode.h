@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* The two pictures the DisplayPort output knows, and which one the sink gets (AxrpuckDp.cpp). No registers are touched here, so
+/* The pictures the DisplayPort output knows, and which one the sink gets (AxrpuckDp.cpp). No registers are touched here, so
  * package/tests/dpmode_host.c checks all of it on the Mac: against the values the monitor path has always used, Android's live
  * registers with the glasses attached, and the EDIDs of both sinks.
  *
  *   monitor  1920x1080@60 (CEA VIC 16): one layer mixer
- *   glasses  3840x1200@60, side by side, 1920x1200 per eye: one layer mixer per eye joined by the 3D merge. RGB fits two HBR2
- *            lanes at 60 Hz; 72 and 90 Hz need YCbCr 4:2:2.
+ *   glasses  3840x1200 side by side, 1920x1200 per eye: one layer mixer per eye joined by the 3D merge. RGB fits two HBR2 lanes at
+ *            60 Hz; 72 and 90 Hz are YCbCr 4:2:2, made by the DPU's chroma-down block (CDM), with two pixels per clock (the wide
+ *            bus) as Android runs them.
  */
 #ifndef AXRPUCK_DP_MODE_H
 #define AXRPUCK_DP_MODE_H
@@ -14,14 +15,23 @@
 struct AxrpuckDpMode {
     const char *name;
     uint32_t width, hfp, hsw, hbp, height, vfp, vsw, vbp, khz;
-    uint32_t pixelM, pixelN;  /* pixel clock = 1350 MHz (the PHY's vco_div output at HBR and HBR2) * M / N */
-    uint8_t minRate;          /* the lowest DPCD link rate two lanes need at 24 bpp */
+    uint32_t pixelM, pixelN;  /* pixel clock = 1350 MHz (the PHY's vco_div output at HBR and HBR2) * M / N; half of khz on the wide bus */
+    uint8_t minRate;          /* the lowest DPCD link rate two lanes need */
     uint8_t eyes;             /* layer mixers side by side */
     uint8_t foldPorches;      /* the DPU interface gets the front porches added to the back porches, as Android programs it */
+    uint8_t yuv422;           /* YCbCr 4:2:2 on the link, and the wide bus */
+    uint8_t syncLow;          /* both syncs active low, as the EDID says */
 };
 
-static const struct AxrpuckDpMode kAxrpuckDpMonitor = {"monitor 1920x1080@60", 1920, 88, 44, 148, 1080, 4, 5, 36, 148500, 11, 100, 0x0a, 1, 0};
-static const struct AxrpuckDpMode kAxrpuckDpGlasses = {"glasses 3840x1200@60", 3840, 96, 64, 160, 1200, 3, 6, 33, 310000, 31, 135, 0x14, 2, 1};
+static const struct AxrpuckDpMode kAxrpuckDpMonitor = {"monitor 1920x1080@60", 1920, 88, 44, 148, 1080, 4, 5, 36, 148500, 11, 100, 0x0a, 1, 0, 0, 0};
+static const struct AxrpuckDpMode kAxrpuckDpGlasses = {"glasses 3840x1200@60", 3840, 96, 64, 160, 1200, 3, 6, 33, 310000, 31, 135, 0x14, 2, 1, 0, 0};
+static const struct AxrpuckDpMode kAxrpuckDpGlasses72 = {"glasses 3840x1200@72", 3840, 96, 64, 160, 1200, 3, 6, 33, 372000, 31, 225, 0x14, 2, 1, 1, 0};
+static const struct AxrpuckDpMode kAxrpuckDpGlasses90 = {"glasses 3840x1200@90", 3840, 96, 64, 160, 1200, 3, 6, 33, 465000, 31, 180, 0x14, 2, 1, 1, 1};
+
+/* Nanoseconds from one refresh to the next. */
+static inline uint32_t axrpuck_dp_period(const struct AxrpuckDpMode *m) {
+    return (uint32_t)((uint64_t)(m->width + m->hfp + m->hsw + m->hbp) * (m->height + m->vfp + m->vsw + m->vbp) * 1000000 / m->khz);
+}
 
 /* One 18-byte detailed timing against a mode: pixel clock, active and blanking sizes, sync offsets and widths. */
 static inline int axrpuck_dp_timing_is(const uint8_t *d, const struct AxrpuckDpMode *m) {
@@ -29,24 +39,30 @@ static inline int axrpuck_dp_timing_is(const uint8_t *d, const struct AxrpuckDpM
     return khz == m->khz && (d[2] | (uint32_t)(d[4] & 0xf0) << 4) == m->width && (d[3] | (uint32_t)(d[4] & 0x0f) << 8) == m->hfp + m->hsw + m->hbp &&
            (d[5] | (uint32_t)(d[7] & 0xf0) << 4) == m->height && (d[6] | (uint32_t)(d[7] & 0x0f) << 8) == m->vfp + m->vsw + m->vbp &&
            (d[8] | (uint32_t)(d[11] & 0xc0) << 2) == m->hfp && (d[9] | (uint32_t)(d[11] & 0x30) << 4) == m->hsw &&
-           ((uint32_t)d[10] >> 4 | (uint32_t)(d[11] & 0x0c) << 2) == m->vfp && ((d[10] & 0x0fu) | (uint32_t)(d[11] & 0x03) << 4) == m->vsw;
+           ((uint32_t)d[10] >> 4 | (uint32_t)(d[11] & 0x0c) << 2) == m->vfp && ((d[10] & 0x0fu) | (uint32_t)(d[11] & 0x03) << 4) == m->vsw &&
+           (d[17] & 0x1e) == (m->syncLow ? 0x18 : 0x1e);
 }
 
-/* The glasses are the sink that offers exactly their timing in a valid base EDID block. Anything else, also an EDID that could
- * not be read, is a monitor: 1080p60 is what every one of them takes. */
-static inline const struct AxrpuckDpMode *axrpuck_dp_pick(const uint8_t *edid, unsigned length) {
+/* The glasses are the sink that offers exactly their 60 Hz timing in a valid base EDID block. Anything else, also an EDID that could
+ * not be read, is a monitor: 1080p60 is what every one of them takes. hz asks for 72 or 90, which the EDID must offer too. */
+static inline const struct AxrpuckDpMode *axrpuck_dp_pick(const uint8_t *edid, unsigned length, unsigned hz) {
+    const struct AxrpuckDpMode *const fast = hz == 72 ? &kAxrpuckDpGlasses72 : hz == 90 ? &kAxrpuckDpGlasses90 : &kAxrpuckDpGlasses;
+    int glasses = 0, faster = 0;
     static const uint8_t magic[8] = {0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0};
     uint8_t sum = 0;
     if (!edid || length < 128) return &kAxrpuckDpMonitor;
     for (unsigned i = 0; i < 8; ++i) if (edid[i] != magic[i]) return &kAxrpuckDpMonitor;
     for (unsigned i = 0; i < 128; ++i) sum = (uint8_t)(sum + edid[i]);
     if (sum) return &kAxrpuckDpMonitor;
-    for (unsigned at = 54; at < 126; at += 18) if (axrpuck_dp_timing_is(edid + at, &kAxrpuckDpGlasses)) return &kAxrpuckDpGlasses;
-    return &kAxrpuckDpMonitor;
+    for (unsigned at = 54; at < 126; at += 18) {
+        glasses |= axrpuck_dp_timing_is(edid + at, &kAxrpuckDpGlasses);
+        faster |= axrpuck_dp_timing_is(edid + at, fast);
+    }
+    return !glasses ? &kAxrpuckDpMonitor : faster ? fast : &kAxrpuckDpGlasses;
 }
 
 /* The timing engine of the DPU interface and of the controller's test pattern generator (dpu_hw_intf_setup_timing_engine with the
- * DP adjustment). divide is 2 for Android's wide bus, where a clock carries two pixels; this driver runs one pixel per clock. */
+ * DP adjustment). divide is 2 on the wide bus, where a clock carries two pixels. */
 struct AxrpuckDpTiming {uint32_t hsyncCtl, vsyncPeriod, vsyncWidth, hctl, vStart, vEnd, activeVEnd;};
 static inline struct AxrpuckDpTiming axrpuck_dp_timing(const struct AxrpuckDpMode *m, uint32_t divide, int fold) {
     const uint32_t hfp = fold ? 0 : m->hfp / divide, hbp = (m->hbp + (fold ? m->hfp : 0)) / divide, hsw = m->hsw / divide, w = m->width / divide;
@@ -63,19 +79,23 @@ static inline struct AxrpuckDpTiming axrpuck_dp_timing(const struct AxrpuckDpMod
     return t;
 }
 
-/* The controller's MSA registers, software M (N is 0x8000) and transfer unit (upstream _dp_ctrl_calc_tu, 24 bpp, two lanes;
- * tmp/dp-recipe/upstream/tu_host.c). Returns 0 when the link rate cannot carry the mode. */
-struct AxrpuckDpStream {uint32_t total, start, sync, active, mvid, boundary, tu, boundary2;};
+/* The controller's MSA registers, software M (N is 0x8000) and transfer unit (upstream _dp_ctrl_calc_tu, two lanes;
+ * tmp/dp-recipe/upstream/tu_host.c; for 72 Hz it gives what Android has live). misc is MISC0/1: 8 bits, clock locked to the link's; for
+ * 4:2:2 also BT.709 and "see the VSC packet". Returns 0 when the link rate cannot carry the mode. */
+struct AxrpuckDpStream {uint32_t total, start, sync, active, mvid, boundary, tu, boundary2, misc;};
 static inline int axrpuck_dp_stream(const struct AxrpuckDpMode *m, uint8_t rate, struct AxrpuckDpStream *s) {
     const int hbr2 = rate == 0x14;
     if (rate != 0x0a && rate != 0x14) return 0;
     if (rate < m->minRate) return 0;
     s->total = (m->height + m->vfp + m->vsw + m->vbp) << 16 | (m->width + m->hfp + m->hsw + m->hbp);
     s->start = (m->vsw + m->vbp) << 16 | (m->hsw + m->hbp);
-    s->sync = m->vsw << 16 | m->hsw;
+    s->sync = m->vsw << 16 | m->hsw | (m->syncLow ? 0x80008000u : 0);
     s->active = m->height << 16 | m->width;
     s->mvid = (uint32_t)((uint64_t)m->khz * 0x8000 / (hbr2 ? 540000 : 270000));
-    if (m == &kAxrpuckDpGlasses || m->khz == 310000) {s->boundary = 0xc001f; s->tu = 0x23; s->boundary2 = 0;}
+    s->misc = m->yuv422 ? 0x403b : 0x21;
+    if (m->khz == 310000) {s->boundary = 0xc001f; s->tu = 0x23; s->boundary2 = 0;}
+    else if (m->khz == 372000) {s->boundary = 0x14001f; s->tu = 0x2c; s->boundary2 = 0;}
+    else if (m->khz == 465000) {s->boundary = 0xa001f; s->tu = 0x23; s->boundary2 = 0;}
     else {s->boundary = hbr2 ? 0x26000e : 0xf0021; s->tu = hbr2 ? 0x1f : 0x27; s->boundary2 = hbr2 ? 0x41001b : 0;}
     return 1;
 }

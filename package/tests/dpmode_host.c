@@ -30,21 +30,29 @@ static const uint8_t kGlasses[128] = {
 
 static void picks(void) {
     uint8_t e[128];
-    assert(axrpuck_dp_pick(kCard, 128) == &kAxrpuckDpMonitor);
-    assert(axrpuck_dp_pick(kGlasses, 128) == &kAxrpuckDpGlasses);
-    assert(axrpuck_dp_pick(NULL, 0) == &kAxrpuckDpMonitor && axrpuck_dp_pick(kGlasses, 127) == &kAxrpuckDpMonitor);
+    assert(axrpuck_dp_pick(kCard, 128, 90) == &kAxrpuckDpMonitor);
+    assert(axrpuck_dp_pick(kGlasses, 128, 60) == &kAxrpuckDpGlasses);
+    assert(axrpuck_dp_pick(NULL, 0, 60) == &kAxrpuckDpMonitor && axrpuck_dp_pick(kGlasses, 127, 72) == &kAxrpuckDpMonitor);
     /* A damaged EDID is a monitor, wherever the damage is. */
     for (unsigned i = 0; i < 128; ++i) {
         memcpy(e, kGlasses, 128);
         e[i] ^= 0x10;
-        assert(axrpuck_dp_pick(e, 128) == &kAxrpuckDpMonitor);
+        for (unsigned hz = 60; hz <= 90; hz += 6) assert(axrpuck_dp_pick(e, 128, hz) == &kAxrpuckDpMonitor);
     }
+    assert(axrpuck_dp_pick(kGlasses, 128, 72) == &kAxrpuckDpGlasses72 && axrpuck_dp_pick(kGlasses, 128, 90) == &kAxrpuckDpGlasses90);
+    assert(axrpuck_dp_pick(kGlasses, 128, 0) == &kAxrpuckDpGlasses && axrpuck_dp_pick(kGlasses, 128, 120) == &kAxrpuckDpGlasses);
     /* Same size, another refresh rate only (the 60 Hz timing's clock replaced by the 72 Hz one): not the mode we drive. */
     memcpy(e, kGlasses, 128);
     for (unsigned at = 54; at < 126; at += 18) if (e[at] == 0x18 && e[at + 1] == 0x79) {e[at] = 0x50; e[at + 1] = 0x91;}
     e[127] = 0;
     for (unsigned i = 0; i < 127; ++i) e[127] = (uint8_t)(e[127] - e[i]);
-    assert(axrpuck_dp_pick(e, 128) == &kAxrpuckDpMonitor);
+    assert(axrpuck_dp_pick(e, 128, 60) == &kAxrpuckDpMonitor && axrpuck_dp_pick(e, 128, 72) == &kAxrpuckDpMonitor);
+    /* The 90 Hz timing's clock replaced by the 72 Hz one: still the glasses, at a rate they do offer. */
+    memcpy(e, kGlasses, 128);
+    for (unsigned at = 54; at < 126; at += 18) if (e[at] == 0xa4 && e[at + 1] == 0xb5) {e[at] = 0x50; e[at + 1] = 0x91;}
+    e[127] = 0;
+    for (unsigned i = 0; i < 127; ++i) e[127] = (uint8_t)(e[127] - e[i]);
+    assert(axrpuck_dp_pick(e, 128, 90) == &kAxrpuckDpGlasses && axrpuck_dp_pick(e, 128, 72) == &kAxrpuckDpGlasses72);
 }
 
 static void monitorAsBefore(void) {  /* the constants AxrpuckDp.cpp used through v223 */
@@ -59,24 +67,31 @@ static void monitorAsBefore(void) {  /* the constants AxrpuckDp.cpp used through
     assert(s.mvid == 0x2333 && s.boundary == 0x26000e && s.tu == 0x1f && s.boundary2 == 0x41001b);
 }
 
-static void glassesAsAndroid(void) {  /* INTF_0 live with the glasses attached (90 Hz: same sizes, wide bus) */
-    const struct AxrpuckDpTiming t = axrpuck_dp_timing(&kAxrpuckDpGlasses, 2, 1);
+static void glassesAsAndroid(void) {  /* live with the glasses attached: INTF_0 (72 and 90 Hz alike), the link at 72 Hz */
+    const struct AxrpuckDpTiming t = axrpuck_dp_timing(&kAxrpuckDpGlasses72, 2, 1);
     assert(t.hsyncCtl == 0x08200020 && t.vsyncPeriod == 0x00276b40 && t.vsyncWidth == 0x000030c0 && t.hctl == 0x081f00a0);
     assert(t.vStart == 0x000155e0 && t.vEnd == 0x00276b3f && t.activeVEnd == 0x00276bdf);
     struct AxrpuckDpStream s;
     assert(!axrpuck_dp_stream(&kAxrpuckDpGlasses, 0x0a, &s) && axrpuck_dp_stream(&kAxrpuckDpGlasses, 0x14, &s));
     assert(s.total == (1242u << 16 | 4160) && s.active == (1200u << 16 | 3840) && s.mvid == 18811);
     /* 310 MHz * 3 bytes over 2 lanes * 540 MHz is 31/36: a transfer unit of 36 symbols with exactly 31 valid. */
-    assert(s.tu + 1 == 36 && (s.boundary & 0xffff) == 31 && s.boundary2 == 0);
+    assert(s.tu + 1 == 36 && (s.boundary & 0xffff) == 31 && s.boundary2 == 0 && s.misc == 0x21);
+    assert(!axrpuck_dp_stream(&kAxrpuckDpGlasses72, 0x0a, &s) && axrpuck_dp_stream(&kAxrpuckDpGlasses72, 0x14, &s));
+    assert(s.total == 0x04da1040 && s.start == 0x002700e0 && s.sync == 0x00060040 && s.active == 0x04b00f00);
+    assert(s.mvid == 0x582d && s.boundary == 0x14001f && s.boundary2 == 0 && s.tu == 0x2c && s.misc == 0x403b);
+    /* 90 Hz: 465 MHz * 2 bytes is what 310 MHz * 3 bytes was. */
+    assert(axrpuck_dp_stream(&kAxrpuckDpGlasses90, 0x14, &s) && s.mvid == 28216 && s.boundary == 0xa001f && s.tu == 0x23 && s.misc == 0x403b);
+    assert(s.sync == 0x80068040);  /* its EDID timing, alone of the three, has both syncs active low */
 }
 
 static void clocks(void) {
-    const struct AxrpuckDpMode *modes[] = {&kAxrpuckDpMonitor, &kAxrpuckDpGlasses};
-    for (unsigned i = 0; i < 2; ++i) {
+    const struct AxrpuckDpMode *modes[] = {&kAxrpuckDpMonitor, &kAxrpuckDpGlasses, &kAxrpuckDpGlasses72, &kAxrpuckDpGlasses90};
+    static const double rates[] = {60, 60, 72, 90};
+    for (unsigned i = 0; i < 4; ++i) {
         const struct AxrpuckDpMode *m = modes[i];
-        assert((uint64_t)1350000 * m->pixelM == (uint64_t)m->khz * m->pixelN && 2 * m->pixelM < m->pixelN);
+        assert((uint64_t)1350000 * m->pixelM * (m->yuv422 ? 2 : 1) == (uint64_t)m->khz * m->pixelN && 2 * m->pixelM < m->pixelN);
         const double hz = m->khz * 1000.0 / ((m->width + m->hfp + m->hsw + m->hbp) * (m->height + m->vfp + m->vsw + m->vbp));
-        assert(fabs(hz - 60) < 0.01);
+        assert(fabs(hz - rates[i]) < 0.01 && fabs(axrpuck_dp_period(m) - 1e9 / hz) < 2);
     }
 }
 
