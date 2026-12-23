@@ -75,16 +75,29 @@ int spmiWait(volatile uint8_t *ch) {
     }
     return -1;
 }
-int spmiRead(const Gpio &g, uint8_t address, uint8_t *value) {
+// Status 9 is "dropped" (done + bit 3): the arbiter was busy with somebody else's command. The first read after the start got it on about
+// half of the boots of 2026-12-22, and the fan stayed off. So each command is tried again a few times.
+constexpr unsigned kTries = 10;
+int spmiReadOnce(const Gpio &g, uint8_t address, uint8_t *value) {
     wr(g.obs.va + kCmd, (kOpRead << 27) | (uint32_t(address) << 4));
     const int rc = spmiWait(g.obs.va);
     if (!rc) *value = uint8_t(rd(g.obs.va + kRdata0));
     return rc;
 }
-int spmiWrite(const Gpio &g, uint8_t address, uint8_t value) {
+int spmiRead(const Gpio &g, uint8_t address, uint8_t *value) {
+    int rc = -1;
+    for (unsigned n = 0; n < kTries && (rc = spmiReadOnce(g, address, value)); ++n) IOSleep(2);
+    return rc;
+}
+int spmiWriteOnce(const Gpio &g, uint8_t address, uint8_t value) {
     wr(g.chn.va + kWdata0, value);
     wr(g.chn.va + kCmd, (kOpWrite << 27) | (uint32_t(address) << 4));
     return spmiWait(g.chn.va);
+}
+int spmiWrite(const Gpio &g, uint8_t address, uint8_t value) {
+    int rc = -1;
+    for (unsigned n = 0; n < kTries && (rc = spmiWriteOnce(g, address, value)); ++n) IOSleep(2);
+    return rc;
 }
 bool spmiPrepare() {
     Window core = {}, cnfg = {};
@@ -140,6 +153,7 @@ bool gpioHigh(int k) {
 // ---- MAX31760 ----
 constexpr uint8_t kFan = 0x50;
 bool gFanSeen;
+unsigned gFanRpm;
 void fanReport(const char *when) {
     uint8_t cr[3] = {}, live[10] = {};
     const int a = axrpuck_i2c_read(kFan, 0x00, cr, 3), b = a == 3 ? axrpuck_i2c_read(kFan, 0x51, live, 10) : -9;
@@ -148,6 +162,7 @@ void fanReport(const char *when) {
     // live: PWMV 0x51, TC1H/L, TC2H/L, RTH/L, LTH/L, SR 0x5a. Tach count TC1H:TC1L; RPM = 60 * 100000 / (count * 2) for 2 pulses per revolution (data sheet).
     const unsigned count = unsigned(live[1]) << 8 | live[2];
     const unsigned rpm = count && count != 0xffff ? 3000000u / count : 0;
+    gFanRpm = rpm;
     // Remote and local temperature: 11 bits, 0.125 C per LSB, two's complement (RTH:RTL, LTH:LTL).
     const int remote = int(int16_t(uint16_t(live[5]) << 8 | live[6])) / 32, local = int(int16_t(uint16_t(live[7]) << 8 | live[8])) / 32;
     printf("axrpuck thermal %s: max31760 cr %#x/%#x/%#x pwm %u/255 tach %#x (%u rpm) remote %d.%u local %d.%u sr %#x\n", when, cr[0],
@@ -175,6 +190,35 @@ void summary() {
     printf("axrpuck thermal: max C tsens0 %s tsens1 %s tsens2 %s gpu %s\n", text[0], text[1], text[2], gpu);
 }
 
+constexpr int32_t kFanDue = 500;   // deci-degrees C: the controller's own table turns the fan from about 39 C on
+bool gFanUp;   // both pins were driven and the controller answered
+int32_t hottest() {
+    int32_t most = INT32_MIN;
+    for (unsigned c = 0; c < 3; ++c)
+        for (unsigned n = 0; gTsens[c].va && n < kSensors[c]; ++n)
+            if (sensor(c, n) > most) most = sensor(c, n);
+    return most;
+}
+void fanStart() {
+    const bool power = gpioHigh(0);
+    IOSleep(50);
+    if (power) fanReport("powered");
+    if (power && gFanSeen && gPwm >= 0) {
+        uint8_t cr2 = 0;
+        if (axrpuck_i2c_read(kFan, 0x01, &cr2, 1) == 1) {
+            const int rc = axrpuck_i2c_write(kFan, 0x50, uint8_t(gPwm)) | axrpuck_i2c_write(kFan, 0x01, uint8_t(cr2 | 1u));
+            printf("axrpuck thermal: direct pwm %d/255 rc %d\n", gPwm, rc);
+        }
+    }
+    const bool driver = power && gpioHigh(1);
+    gFanUp = false;
+    gpioReport("fan on");
+    IOSleep(2000);
+    gFanSeen = false;
+    fanReport(driver ? "fan on" : "fan driver off");
+    gFanUp = driver && gFanSeen;
+}
+
 void thermalThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "thermal");
     for (unsigned c = 0; c < 3; ++c)
@@ -194,25 +238,16 @@ void thermalThread(void *, wait_result_t) {
     const bool spmi = spmiPrepare();
     if (spmi) gpioReport("at start");
     fanReport("at start");
-    if (gMode >= 2 && spmi) {
-        const bool power = gpioHigh(0);
-        IOSleep(50);
-        if (power) fanReport("powered");
-        if (power && gFanSeen && gPwm >= 0) {
-            uint8_t cr2 = 0;
-            if (axrpuck_i2c_read(kFan, 0x01, &cr2, 1) == 1) {
-                const int rc = axrpuck_i2c_write(kFan, 0x50, uint8_t(gPwm)) | axrpuck_i2c_write(kFan, 0x01, uint8_t(cr2 | 1u));
-                printf("axrpuck thermal: direct pwm %d/255 rc %d\n", gPwm, rc);
-            }
-        }
-        const bool driver = power && gpioHigh(1);
-        gpioReport("fan on");
-        IOSleep(2000);
-        fanReport(driver ? "fan on" : "fan driver off");
-    }
+    if (gMode >= 2 && spmi) fanStart();
     for (unsigned tick = 0;; ++tick) {
         summary();
+        // The controller lets the fan stand while it is cool; it is started again only when its pins or its bus failed, or when it
+        // should turn and does not.
         if (gFanSeen && tick % 4 == 3) fanReport("now");
+        if (gMode >= 2 && spmi && (!gFanUp || (gFanSeen && tick % 4 == 3 && !gFanRpm && hottest() > kFanDue))) {
+            printf("axrpuck thermal: the fan does not run, starting it again\n");
+            fanStart();
+        }
         IOSleep(30000);
     }
 }

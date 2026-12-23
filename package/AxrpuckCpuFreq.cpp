@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// CPU frequency (boot-arg cf). Without it the cores keep the frequency the firmware left.
+// CPU frequency (boot-arg cf) and memory speed (ddr). On at full speed by default (user, 2026-12-22).
 //
-//   cf absent or 0  off: nothing is mapped or read
+//   cf=0            off: nothing is mapped or read, the cores keep the frequency the firmware left
 //   cf=1            read only: the tables, the current requests and the running frequencies
-//   cf=2            requests the highest row of each domain's table, and the matching L3 row
+//   cf=2            (default) requests the highest row of each domain's table, and the matching L3 row
 //   cf=<MHz>        (300 and up) the same with the highest row at or below that frequency
 //   cfl=0           leaves the L3 request alone
 //   ddr=<MHz>       (needs cf) also asks for this DDR frequency and Android's LLCC frequency for it (rows in NiobeCpuFreq.h), through
-//                   the same two RPMh bandwidth votes the display makes; off by default, dropped while the CPU sensors are hot
+//                   the same two RPMh bandwidth votes the display makes; 4224 by default, 0 off, dropped while the CPU sensors are hot
 //   ddr-ab=<s>      switches that request on and off every so many seconds, to compare, and measures the memory each time
 //
 // The hardware is Qualcomm's EPSS, two domains (NiobeCpuFreq.h has the registers, their niobe sources and the policy). A request is a
@@ -15,7 +15,7 @@
 // Android's driver writes the same registers. Nothing here outlasts a reset: a boot of Android starts from its own firmware state.
 // The voted level is fixed (no load governor): the cores' clocks stop in WFI. Every 500 ms the thread reads the CPU temperature
 // sensors (tsens0) and lowers the request while they are hot; without a valid reading it does not raise it. The firmware's own limits stay
-// active under this. Without ddr=, DDR and LLCC votes are not touched.
+// active under this. With ddr=0 DDR and LLCC votes are not touched.
 //
 // Reports ("axrpuck cpufreq: ..."): at start, 5 s and 30 s later, then every minute, and each change the heat makes. In
 // "d0 run 1363 vote 6@1363 act 640/1290": run is the domain's running frequency now (it can drop while the whole cluster idles), vote
@@ -56,7 +56,7 @@ Table gL3Table;
 unsigned gL3Boot;
 int gL3Level = -1;   // the last request, -1 none
 bool gL3Voting;
-unsigned gMode, gL3Allowed = 1;
+unsigned gMode = 2, gL3Allowed = 1;
 
 volatile uint8_t *mapWindow(uint64_t base) {
     IODeviceMemory *memory = IODeviceMemory::withRange(base, kWindow);
@@ -236,7 +236,7 @@ void report(int32_t t) {
 
 uint64_t nowUs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000;}
 
-uint32_t gDdrMHz, gDdrSwap;
+uint32_t gDdrMHz = 4224, gDdrSwap;
 
 // Nanoseconds a load takes that has to wait for the one before it, over 32 MiB in an order no prefetcher follows, in tenths; and MB/s of
 // a copy between two halves of it.
@@ -314,7 +314,8 @@ void cpufreqThread(void *, wait_result_t) {
 
 extern "C" void axrpuck_cpufreq_start(void) {
     static bool started;
-    if (!PE_parse_boot_argn("cf", &gMode, sizeof gMode) || !gMode) return;
+    PE_parse_boot_argn("cf", &gMode, sizeof gMode);
+    if (!gMode) return;
     if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
     PE_parse_boot_argn("cfl", &gL3Allowed, sizeof gL3Allowed);
     PE_parse_boot_argn("ddr", &gDdrMHz, sizeof gDdrMHz);
