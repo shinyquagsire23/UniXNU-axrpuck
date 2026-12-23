@@ -153,7 +153,7 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +		}
 +		printf("niobe prof: t%llu %u different stacks slide 0x%x\n", niobe_hot[h], used,
 +		    map != VM_MAP_NULL ? owner->task_shared_region_slide : 0);
-+		for (unsigned int shown = 0; shown < 10 && shown < used; shown++) {
++		for (unsigned int shown = 0; shown < (h == 0 ? NIOBE_STACKS : 10) && shown < used; shown++) {   /* the busiest: all */
 +			unsigned int best = shown;
 +			struct niobe_stack swap;
 +			int length;
