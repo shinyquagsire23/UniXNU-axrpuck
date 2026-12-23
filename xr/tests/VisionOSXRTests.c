@@ -992,7 +992,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(s_mock_blit_src_off == 0u && s_mock_cb_wait_calls == 20 && surf.locks == 1);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
-    assert(decoded.host_timestamp_ns == 0ull);
+    assert(decoded.host_timestamp_ns == 3000ull); /* ours: the pose's time, for the head's place then */
     assert(decoded.recenter_serial == 15u);
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, drawable_q) > 0.99999f);
 
@@ -1064,7 +1064,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer4 + 0x68u) = 60ull;
     vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
-    assert(decoded.host_timestamp_ns == 0ull);
+    assert(decoded.host_timestamp_ns == 4049ull);
     assert(decoded.recenter_serial == 18u);
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_roll_guest) > 0.99999f);
 
@@ -1074,6 +1074,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
         *(uint64_t *)(desc + 0x08u) = v;
         vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
         assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
+        assert(decoded.host_timestamp_ns == 4049ull);
         assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_roll_guest) > 0.99999f);
     }
 
@@ -1084,6 +1085,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer4 + 0x68u) = 61ull;
     vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
+    assert(decoded.host_timestamp_ns == 4066ull);
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_future) > 0.99999f);
 
     /* Case 6: Frozen background RealityEnvironment on layer 0 WITHOUT ar_device_anchor_t

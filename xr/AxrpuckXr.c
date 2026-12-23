@@ -763,6 +763,7 @@ static void vp_record_vsync_pose_sample(uint64_t vsync_id) {
 }
 
 static bool vp_lookup_vsync_pose_sample(uint64_t max_vsync_id,
+                                        uint64_t *out_ts_ns,
                                         uint32_t *out_serial,
                                         float out_hq[4]) {
     if (s_vsync_pose_count == 0u || max_vsync_id == 0ull) {
@@ -786,6 +787,7 @@ static bool vp_lookup_vsync_pose_sample(uint64_t max_vsync_id,
     if (!chosen) {
         return false;
     }
+    *out_ts_ns = chosen->host_ts_ns;
     *out_serial = chosen->recenter_serial;
     memcpy(out_hq, chosen->head_quat, 16);
     return true;
@@ -908,28 +910,30 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
             return true;
         }
 
+        /* The pose's time goes into the stamp: the kernel finds the head's place then by it (0: not known), for the glasses to
+         * correct the way since. */
+        uint64_t sampled_ts = 0ull;
         uint32_t sampled_serial = serial;
         float sampled_q[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
         bool got_sample = false;
         bool got_at_time_ring = false;
         const vphone_openxr_latched_shm_t *latched = vp_xr_get_latched_shm_ro();
         if (latched && isfinite(info.presentation_time_s) && info.presentation_time_s > 0.0) {
-            uint64_t matched_ts = 0ull;
             if (vphone_openxr_latched_ring_lookup(
-                    latched, info.presentation_time_s, &matched_ts, &sampled_serial, sampled_q)) {
+                    latched, info.presentation_time_s, &sampled_ts, &sampled_serial, sampled_q)) {
                 got_sample = true;
                 got_at_time_ring = true;
             }
         }
         if (!got_sample && info.target_vsync_id > 0ull) {
             uint64_t query_vsync = (info.target_vsync_id > 1ull) ? (info.target_vsync_id - 1ull) : info.target_vsync_id;
-            got_sample = vp_lookup_vsync_pose_sample(query_vsync, &sampled_serial, sampled_q);
+            got_sample = vp_lookup_vsync_pose_sample(query_vsync, &sampled_ts, &sampled_serial, sampled_q);
         }
         if (!got_sample) {
-            uint64_t latched_ts = 0ull;
-            if (latched && vphone_openxr_latched_read(latched, &latched_ts, &sampled_serial, sampled_q)) {
+            if (latched && vphone_openxr_latched_read(latched, &sampled_ts, &sampled_serial, sampled_q)) {
                 got_sample = true;
             } else if (have_live) {
+                sampled_ts = live_ts_ns;
                 sampled_serial = serial;
                 memcpy(sampled_q, live_hq, 16);
                 got_sample = true;
@@ -988,7 +992,7 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
                           info.presentation_time_s,
                           sampled_q[0], sampled_q[1], sampled_q[2], sampled_q[3]);
             }
-            vphone_openxr_frame_stamp_encode(out_stamp, 0ull, sampled_serial, sampled_q);
+            vphone_openxr_frame_stamp_encode(out_stamp, sampled_ts, sampled_serial, sampled_q);
             remembered->stamp = *out_stamp;
             remembered->frame = info.frame_num;
             remembered->valid = true;

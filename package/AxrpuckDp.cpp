@@ -1228,7 +1228,8 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
             for (unsigned x = 0; x < AXRPUCK_STAMP_PIXELS; ++x) pixels[x] = first[x];
             uint64_t when = 0;
             if (axrpuck_stamp_read(pixels, drawn, &when)) stamped = true;
-            if (when && when != drawnNs) drawnNs = axrpuck_glasses_place_at(when, drawnAt) ? when : 0;
+            else when = drawnNs;
+            if (when != drawnNs) drawnNs = when && axrpuck_glasses_place_at(when, drawnAt) ? when : 0;
             if (stamped) {
                 memcpy(pose.render, drawn, sizeof drawn);
                 if (drawnNs) memcpy(pose.renderAt, drawnAt, sizeof drawnAt);   // not known: as if drawn where the head is now
