@@ -593,7 +593,7 @@ void worker(void *, wait_result_t) {
         }
         gAnswers = gSamples = gGaps = gTimely = 0;
         axrpuck_head_reset(&gHead);
-        gPlace = {};
+        axrpuck_place_reset(&gPlace);
         gMomentCount = 0;
         __atomic_store_n(&gLost, 0u, __ATOMIC_RELEASE);
         printf("axrpuck glasses: interfaces 7 and 8 open\n");
@@ -651,9 +651,9 @@ uint32_t axrpuck_glasses_lag_us(void) {return __atomic_load_n(&gLagUs, __ATOMIC_
 int axrpuck_place_way(void) {
     static uint32_t way = 3;
     if (way == 3) {
-        uint32_t asked = 0;
+        uint32_t asked = 2;
         PE_parse_boot_argn("place-way", &asked, sizeof asked);
-        way = asked < 3 ? asked : 0;
+        way = asked < 3 ? asked : 2;
     }
     return int(way);
 }

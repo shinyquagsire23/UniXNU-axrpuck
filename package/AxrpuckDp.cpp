@@ -1216,7 +1216,7 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     if (axrpuck_glasses_head(q, &at, place, speed) && int64_t(ns - at) < 100000000) {  // a sample may have come since ns was read
         if (at <= last) at = last + 1000000;
         axrpuck_pose_turn(&pose, q, at);
-        const bool placed = axrpuck_place_way() != 0;       // with the neck's place the header has none, as before there was a tracker
+        const bool placed = axrpuck_place_way() == 1;       // the glasses correct turns only (LSR_3DOF_REPROJECTION): no place, as Monado's pictures
         if (placed) axrpuck_pose_move(&pose, place, speed);
         // A stereo picture says itself which pose it was drawn for (xr/AxrpuckXr.c), in the pixels this header covers. The last one
         // stays good while a new picture is being copied over it.

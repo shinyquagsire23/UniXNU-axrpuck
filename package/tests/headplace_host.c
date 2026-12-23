@@ -29,7 +29,7 @@ static void feel(double t, float raw[3]) {
 static void run(int felt, double *worst, double *speed, double *jump) {
     static struct AxrpuckPlaceMoment ring[AXRPUCK_PLACE_MOMENTS]; static struct AxrpuckPlaceFelt past[AXRPUCK_PLACE_FELT];
     struct AxrpuckPlace s; double head[3], q[4], p[3], v[3], last[3] = {0}, lastTrue[3] = {0}, lastOut[3] = {0}, lost[3] = {0}, drift = 0.05; uint32_t count = 0;
-    axrpuck_quat_rotate(kMount, kArm, head); memset(&s, 0, sizeof s); s.past = past; heading(0, q); *worst = *speed = *jump = 0;
+    axrpuck_quat_rotate(kMount, kArm, head); memset(&s, 0xa5, sizeof s); s.past = past; axrpuck_place_reset(&s); CHECK(s.past == past && !s.known && !s.count && !s.lastNs); heading(0, q); *worst = *speed = *jump = 0;
     const uint64_t start = 5000000000ull; axrpuck_place_step(&s, start, 0, q, p, v); CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0 && s.known == 0);
     struct AxrpuckPlaceResult none = {start, {1, 1, 1}, {1, 1, 1}, 1, 0, {0}}; axrpuck_place_result(&s, &none); CHECK(!s.known);
     axrpuck_place_step(&s, start, 0, q, p, v); CHECK(p[0] == 0 && v[0] == 0);
