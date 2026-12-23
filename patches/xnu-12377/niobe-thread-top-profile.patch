@@ -68,15 +68,14 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
  		printf("niobe top: %s[%d] t%llu %llu ms pri %d/%d st 0x%x\n", now[k].name, now[k].pid, now[k].tid,
  		    ns / NSEC_PER_MSEC, now[k].pri, now[k].base, now[k].state);
  	}
-@@ -11117,4 +11124,110 @@
+@@ -11117,4 +11124,115 @@
  	before_at = at;
  	niobe_top_memory(shown);
  }
 +
 +/*
 + * niobe: what the busiest user threads do (niobe-prof=1 with niobe-top). Each is sampled 100 times, 10 ms apart; equal user
-+ * stacks are counted and the most frequent ones printed as "count/samples (running)". The user state is the one saved at the
-+ * last entry into the kernel (a system call, fault or interrupt).
++ * stacks are counted and the most frequent ones printed as "count/samples (running)".
 + */
 +void niobe_profile_hot(void);
 +void
@@ -121,6 +120,12 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +
 +			if (state == NULL) {
 +				break;
++			}
++			/* A running thread's saved state is from its last entry; an interrupt on its processor makes that now. */
++			const processor_t processor = found->last_processor;
++			if ((found->state & TH_RUN) && !(found->state & TH_WAIT) && processor != PROCESSOR_NULL && processor != current_processor()) {
++				cause_ast_check(processor);
++				delay_for_interval(20, NSEC_PER_USEC);
 +			}
 +			one.pc[0] = get_saved_state_pc(state) & user_mask;
 +			one.pc[1] = get_saved_state_lr(state) & user_mask;
