@@ -1208,22 +1208,30 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     axrpuck_pose_forward(&pose, ns, ns + axrpuck_dp_period(gPicture) * 3ull / 2 - gPoseLateNs);  // on the panel half a refresh after the next one starts
     // The picture moves with the head so far: drawn for the pose the head has now. The glasses filter over the time stamps, which must
     // never stand still.
-    double q[4];
+    double q[4], place[3], speed[3];
     uint64_t at;
     static uint64_t last;
-    if (axrpuck_glasses_head(q, &at) && int64_t(ns - at) < 100000000) {  // a sample may have come since ns was read
+    if (axrpuck_glasses_head(q, &at, place, speed) && int64_t(ns - at) < 100000000) {  // a sample may have come since ns was read
         if (at <= last) at = last + 1000000;
         axrpuck_pose_turn(&pose, q, at);
+        axrpuck_pose_move(&pose, place, speed);
         // A stereo picture says itself which pose it was drawn for (xr/AxrpuckXr.c), in the pixels this header covers. The last one
         // stays good while a new picture is being copied over it.
         static uint32_t drawn[4];
+        static float drawnAt[3];
+        static uint64_t drawnNs;
         static bool stamped;
         if (gStampRow.va) {
             const volatile uint32_t *const first = reinterpret_cast<const volatile uint32_t *>(picture ? pictureAt(picture) : gStampRow.va);
             uint32_t pixels[AXRPUCK_STAMP_PIXELS];
             for (unsigned x = 0; x < AXRPUCK_STAMP_PIXELS; ++x) pixels[x] = first[x];
-            if (axrpuck_stamp_read(pixels, drawn)) stamped = true;
-            if (stamped) memcpy(pose.render, drawn, sizeof drawn);
+            uint64_t when = 0;
+            if (axrpuck_stamp_read(pixels, drawn, &when)) stamped = true;
+            if (when && when != drawnNs) drawnNs = axrpuck_glasses_place_at(when, drawnAt) ? when : 0;
+            if (stamped) {
+                memcpy(pose.render, drawn, sizeof drawn);
+                if (drawnNs) memcpy(pose.renderAt, drawnAt, sizeof drawnAt);   // not known: as if drawn where the head is now
+            }
         }
     }
     last = pose.timeNs;

@@ -145,15 +145,24 @@ static inline void axrpuck_pose_turn(struct AxrpuckPose *p, const double q[4], u
     }
     p->timeNs = timeNs;
 }
+// And for one that is somewhere, moving: metres and metres a second.
+static inline void axrpuck_pose_move(struct AxrpuckPose *p, const double at[3], const double speed[3]) {
+    for (unsigned i = 0; i < 3; ++i) {
+        const float place = (float)at[i], velocity = (float)speed[i];
+        __builtin_memcpy(&p->renderAt[i], &place, 4);
+        __builtin_memcpy(&p->baseAt[i], &place, 4);
+        __builtin_memcpy(&p->velocity[i], &velocity, 4);
+    }
+}
 static inline void axrpuck_pose_seal(struct AxrpuckPose *p) {p->crc = axrpuck_pose_crc((const uint8_t *)p, AXRPUCK_POSE_BYTES - 4);}
 static inline uint32_t axrpuck_pose_pixel(const struct AxrpuckPose *p, unsigned x) {
     return ((const uint8_t *)p)[x / 8] >> (x % 8) & 1 ? 0xffffffffu : 0xff000000u;
 }
 
 /* The pose a stereo picture was drawn for, as the compositor leaves it in the picture's first pixels: vphone-cli's 40-byte frame stamp
- * (xr/VPhoneVisionOSXRPacket.h), one pixel per bit, highest bit first. Copies the quaternion's floats (x y z w) when it is intact. */
+ * (xr/VPhoneVisionOSXRPacket.h), one pixel per bit, highest bit first. Copies the quaternion's floats (x y z w) and the pose's time when it is intact. */
 enum {AXRPUCK_STAMP_BYTES = 40, AXRPUCK_STAMP_PIXELS = 320, AXRPUCK_STAMP_MAGIC = 0x56505053, AXRPUCK_STAMP_VERSION = 1, AXRPUCK_STAMP_QUAT = 16};
-static inline int axrpuck_stamp_read(const uint32_t pixels[AXRPUCK_STAMP_PIXELS], uint32_t render[4]) {
+static inline int axrpuck_stamp_read(const uint32_t pixels[AXRPUCK_STAMP_PIXELS], uint32_t render[4], uint64_t *ns) {
     uint8_t raw[AXRPUCK_STAMP_BYTES];
     uint32_t head[2], sum, crc = 0xffffffffu;
     for (unsigned i = 0; i < AXRPUCK_STAMP_BYTES; ++i) {
@@ -169,6 +178,7 @@ static inline int axrpuck_stamp_read(const uint32_t pixels[AXRPUCK_STAMP_PIXELS]
     __builtin_memcpy(&sum, raw + AXRPUCK_STAMP_BYTES - 4, 4);
     if (sum != ~crc) return 0;
     __builtin_memcpy(render, raw + AXRPUCK_STAMP_QUAT, 16);
+    __builtin_memcpy(ns, raw + 8, 8);
     return 1;
 }
 

@@ -132,16 +132,17 @@ static void stamps(void) {
     const float q[4] = {0.1f, -0.2f, 0.3f, 0.9273618f};
     vphone_openxr_frame_stamp_t stamp;
     uint32_t pixels[AXRPUCK_STAMP_PIXELS], got[4] = {0};
-    vphone_openxr_frame_stamp_encode(&stamp, 0, 7, q);
+    vphone_openxr_frame_stamp_encode(&stamp, 1234567890123ull, 7, q);
     vphone_openxr_frame_stamp_encode_barcode_bgra(&stamp, pixels);
-    assert(axrpuck_stamp_read(pixels, got) && !memcmp(got, stamp.head_quat, 16));
+    uint64_t when = 0;
+    assert(axrpuck_stamp_read(pixels, got, &when) && !memcmp(got, stamp.head_quat, 16) && when == stamp.host_timestamp_ns && when);
     for (unsigned i = 0; i < AXRPUCK_STAMP_PIXELS; ++i) {
         pixels[i] ^= 0x00ffffffu;
-        assert(!axrpuck_stamp_read(pixels, got));
+        assert(!axrpuck_stamp_read(pixels, got, &when));
         pixels[i] ^= 0x00ffffffu;
     }
     memset(pixels, 0, sizeof pixels);
-    assert(!axrpuck_stamp_read(pixels, got));
+    assert(!axrpuck_stamp_read(pixels, got, &when));
 }
 
 /* Every order of drawing, finishing and refreshing: never drawn over while on screen or on its way there, and the newest one arrives. */

@@ -8,6 +8,7 @@
 //   type 10000     33 bytes: u8 kind, i64 t1..t4 in ns. We send kind 1 (SYNC_REQUEST) with t1; they answer kind 0 with t2, t3; we return
 //                  that as kind 2 (DELAY_REQUEST) with t4; they report kind 3 (converged) or 4 (not). Every 25 ms until then, every
 //                  250 ms after it: they drop the alignment after 7.5 s of silence.
+//   (the tracking cameras: AxrpuckCameraFrames.h)
 //   type 11002     one or two IMU samples of 128 bytes: our clock +0, theirs +8, gyro f32[3] +0x1c, accelerometer f32[3] +0x28, id +0x48
 //
 // IOUSBHostInterface and IOUSBHostPipe are reached through their virtual methods alone, so no symbol of the USB family is needed;
@@ -17,6 +18,7 @@
 #include <IOKit/IOService.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
@@ -26,7 +28,9 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "AxrpuckAdsp.h"
 #include "AxrpuckAudioRing.h"
+#include "AxrpuckCameraFrames.h"
 #include "AxrpuckDpAudio.h"
+#include "AxrpuckHeadPlace.h"
 #include "AxrpuckHeadTrack.h"
 
 volatile uint32_t axrpuck_glasses_synced;
@@ -39,7 +43,7 @@ static int glassesState SYSCTL_HANDLER_ARGS {
     double q[4];
     uint64_t at, now;
     absolutetime_to_nanoseconds(mach_absolute_time(), &now);
-    const bool tracked = axrpuck_glasses_head(q, &at) && int64_t(now - at) < 200000000;  // a sample may be newer than now
+    const bool tracked = axrpuck_glasses_head(q, &at, nullptr, nullptr) && int64_t(now - at) < 200000000;  // a sample may be newer than now
     int state = (__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) ? 1 : 0) | (axrpuck_dp_posing() ? 2 : 0) | (tracked ? 4 : 0) | (axrpuck_dp_wide() ? 8 : 0);
     const int error = sysctl_handle_int(oidp, &state, 0, req);
     if (!error && req->newptr && state) axrpuck_dp_wake();
@@ -47,13 +51,13 @@ static int glassesState SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_glasses, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesState, "I", "");
 
-// kern.axrpuck_head, for the same program: the head's orientation (x, y, z, w; +Y up, -Z forward) and when it was measured, in ns of
-// mach_absolute_time. Nothing before the first sample.
+// kern.axrpuck_head, for the same program: the head's orientation (x, y, z, w; +Y up, -Z forward), when it was measured, in ns of
+// mach_absolute_time, and its place in metres. Nothing before the first sample.
 static int glassesHead SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-    struct {double q[4]; uint64_t ns;} head;
-    static_assert(sizeof head == 40);
-    if (!axrpuck_glasses_head(head.q, &head.ns)) return ENOENT;
+    struct {double q[4]; uint64_t ns; double p[3];} head;
+    static_assert(sizeof head == 64);
+    if (!axrpuck_glasses_head(head.q, &head.ns, head.p, nullptr)) return ENOENT;
     return SYSCTL_OUT(req, &head, sizeof head);
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_head, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesHead, "S", "");
@@ -80,7 +84,13 @@ uint32_t gAnswers, gSamples, gGaps, gLastId;
 uint8_t gLastSample[kSample];
 // The head, written by the IMU completions alone; readers retry while the count is odd or has moved on.
 AxrpuckHeadTrack gHead;
-struct Published {double q[4]; uint64_t ns;} gPublished;
+struct Published {double q[4]; uint64_t ns; double p[3], v[3];} gPublished;
+// Its place (AxrpuckHeadPlace.h). The newest result waits in gResult for the next sample; its count is odd while it is written.
+AxrpuckPlace gPlace;
+AxrpuckPlaceResult gResult;
+uint32_t gResultCount, gResultTaken;
+AxrpuckPlaceMoment *gMoments;      // AXRPUCK_PLACE_MOMENTS, allocated once by the worker: the kernel's fixed data has no room for them
+uint32_t gMomentCount;
 uint32_t gPublishCount;
 void track(const uint8_t *sample) {
     float gyro[3], accel[3];
@@ -88,17 +98,50 @@ void track(const uint8_t *sample) {
     memcpy(accel, sample + 0x28, 12);
     axrpuck_head_sample(&gHead, gyro, accel, le64(sample + 8));
     if (!gHead.seeded) return;
+    const uint32_t results = __atomic_load_n(&gResultCount, __ATOMIC_ACQUIRE);
+    if (results != gResultTaken && !(results & 1)) {
+        const AxrpuckPlaceResult result = gResult;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&gResultCount, __ATOMIC_RELAXED) == results) {
+            axrpuck_place_result(&gPlace, &result);
+            gResultTaken = results;
+        }
+    }
+    double p[3], v[3];
+    axrpuck_place_step(&gPlace, le64(sample), gHead.q, p, v);
+    AxrpuckPlaceMoment &m = gMoments[gMomentCount % AXRPUCK_PLACE_MOMENTS];
+    m.ns = le64(sample);
+    for (unsigned i = 0; i < 4; ++i) m.q[i] = float(gHead.q[i]);
+    for (unsigned i = 0; i < 3; ++i) m.p[i] = float(p[i]);
+    __atomic_store_n(&gMomentCount, gMomentCount + 1, __ATOMIC_RELEASE);
     const uint32_t count = gPublishCount;
     __atomic_store_n(&gPublishCount, count + 1, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     memcpy(gPublished.q, gHead.q, sizeof gPublished.q);
     gPublished.ns = le64(sample);
+    memcpy(gPublished.p, p, sizeof p);
+    memcpy(gPublished.v, v, sizeof v);
     __atomic_store_n(&gPublishCount, count + 2, __ATOMIC_RELEASE);
 }
 
-bool allocate(Transfer &t) {
+// The last samples for the tracking program; written by the IMU completions alone.
+constexpr uint32_t kKeptSamples = 1024;     // about a second
+AxrpuckCameraSample *gKept;        // kKeptSamples, as gMoments
+uint32_t gKeptCount;
+int64_t gClockAhead;                // our clock less theirs, ns
+void keep(const uint8_t *sample) {
+    AxrpuckCameraSample &k = gKept[gKeptCount % kKeptSamples];
+    k.ns = le64(sample);
+    memcpy(k.gyro, sample + 0x1c, 12);
+    memcpy(k.accel, sample + 0x28, 12);
+    __atomic_store_n(&gClockAhead, int64_t(le64(sample) - le64(sample + 8)), __ATOMIC_RELAXED);
+    __atomic_store_n(&gKeptCount, gKeptCount + 1, __ATOMIC_RELEASE);
+}
+
+bool allocate(Transfer &t, uint32_t bytes = kPacket) {
     if (t.memory) return true;
-    t.memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), kPacket, 4096);
+    const IOOptionBits contiguous = bytes <= 16384 ? IOOptionBits(kIOMemoryPhysicallyContiguous) : 0;
+    t.memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | contiguous, bytes, 4096);
     if (!t.memory || t.memory->prepare() != kIOReturnSuccess) {OSSafeReleaseNULL(t.memory); return false;}
     t.bytes = static_cast<uint8_t *>(t.memory->getBytesNoCopy());
     return true;
@@ -172,6 +215,7 @@ void imuReceived(void *, void *parameter, IOReturn status, uint32_t count) {
             gLastId = id;
             memcpy(gLastSample, t.bytes + at, kSample);
             track(gLastSample);
+            keep(gLastSample);
             sampleTime(le64(gLastSample));
             ++gSamples;
             // Turning faster than 0.05 rad/s about any axis (a float's bits order like its magnitude): on a head, not on a desk.
@@ -393,14 +437,142 @@ void startSound() {
     if (kernel_thread_start(soundThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
 
+// ---- the tracking cameras ----
+// They run while kern.axrpuck_camera is being read: they cost power, and 20 MB/s of the bus.
+constexpr uint32_t kCameraTransfers = 4, kCameraTransfer = 262144;
+struct Camera {
+    Link control, link;
+    Transfer in[kCameraTransfers];
+    AxrpuckCameraStream stream;
+    uint8_t *filling, *ready, *reading;    // the three pictures; ready and reading change under the lock
+    IOLock *lock;
+    uint32_t fresh, inFlight, lost, busy, asked, lostSamples, keptRead;
+    uint64_t wantedNs;
+    AxrpuckCameraHead head;
+};
+Camera *gCamera;
+
+void cameraWhole(void *) {
+    Camera &c = *gCamera;
+    IOLockLock(c.lock);
+    uint8_t *const other = c.ready;
+    c.ready = c.filling;
+    c.filling = other;
+    c.fresh = 1;
+    IOLockWakeup(c.lock, &c.fresh, false);
+    IOLockUnlock(c.lock);
+}
+void cameraReceived(void *, void *parameter, IOReturn status, uint32_t count);
+void cameraSubmit(Transfer &t) {
+    Camera &c = *gCamera;
+    IOUSBHostCompletion completion = {nullptr, cameraReceived, &t};
+    __atomic_add_fetch(&c.inFlight, 1u, __ATOMIC_ACQ_REL);
+    const IOReturn rc = c.link.in->io(t.memory, c.asked, &completion, 0);
+    if (rc == kIOReturnSuccess) return;
+    __atomic_sub_fetch(&c.inFlight, 1u, __ATOMIC_ACQ_REL);
+    if (!__atomic_exchange_n(&c.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck camera: transfer refused %#x\n", rc);
+}
+void cameraReceived(void *, void *parameter, IOReturn status, uint32_t count) {
+    Camera &c = *gCamera;
+    Transfer &t = *static_cast<Transfer *>(parameter);
+    __atomic_sub_fetch(&c.inFlight, 1u, __ATOMIC_ACQ_REL);
+    if (status != kIOReturnSuccess && status != kIOReturnUnderrun) {
+        if (!__atomic_exchange_n(&c.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck camera: transfer ended %#x\n", status);
+        return;
+    }
+    if (count <= c.asked) axrpuck_camera_transfer(&c.stream, &c.filling, t.bytes, count, c.asked, cameraWhole, nullptr);
+    if (!__atomic_load_n(&c.lost, __ATOMIC_ACQUIRE)) cameraSubmit(t);
+}
+bool cameraRequest(uint8_t type, uint8_t request, uint16_t value, uint8_t (&data)[26]) {
+    StandardUSB::DeviceRequest r = {type, request, value, 4, sizeof data};
+    uint32_t moved = 0;
+    const IOReturn rc = gCamera->link.interface->deviceRequest(r, data, moved, 1000);
+    if (rc != kIOReturnSuccess || moved != sizeof data) printf("axrpuck camera: request %#x/%#x gave %#x, %u bytes\n", request, value, rc, moved);
+    return rc == kIOReturnSuccess && moved == sizeof data;
+}
+// Format 1, picture 1 (8 bits, 640 x 1026) at 30 a second: probe, read back, commit (UVC 1.00).
+bool openCamera() {
+    Camera &c = *gCamera;
+    if (!openLink(c.link, 4, 0x83, 0)) return false;
+    c.control.interface = copyInterface(3);
+    if (c.control.interface && !c.control.interface->open(gClient)) OSSafeReleaseNULL(c.control.interface);
+    constexpr uint8_t kSet = 0x01, kCurrent = 0x81, kTo = 0x21, kFrom = 0xa1;
+    constexpr uint16_t kProbe = 0x0100, kCommit = 0x0200;
+    const uint32_t interval = 333333;
+    uint8_t want[26] = {}, have[26] = {};
+    want[2] = want[3] = 1;
+    memcpy(want + 4, &interval, 4);
+    bool ok = cameraRequest(kTo, kSet, kProbe, want);
+    if (ok && cameraRequest(kFrom, kCurrent, kProbe, have)) {
+        memcpy(want, have, sizeof want);
+        want[2] = want[3] = 1;
+        memcpy(want + 4, &interval, 4);
+    }
+    uint32_t payload = le32(want + 22);
+    if (payload < 4096 || payload > 1048576) payload = kCameraTransfer;
+    ok = ok && cameraRequest(kTo, kSet, kCommit, want);
+    if (ok) {
+        c.asked = payload < kCameraTransfer ? payload : kCameraTransfer;
+        axrpuck_camera_reset(&c.stream, payload);
+        const IOReturn rc = c.link.in->clearStall(true);
+        printf("axrpuck camera: on, payload %u, transfers of %u, clear %#x\n", payload, c.asked, rc);
+    }
+    if (!ok) {closeLink(c.link); closeLink(c.control);}
+    return ok;
+}
+void cameraThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "glasses-camera");
+    Camera &c = *gCamera;
+    const auto wanted = [&] {return nowNs() - __atomic_load_n(&c.wantedNs, __ATOMIC_RELAXED) < 3000000000ull;};
+    uint8_t *pictures = nullptr;
+    for (;;) {
+        if (!wanted() || !__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE)) {IOSleep(100); continue;}
+        if (!pictures) {
+            pictures = static_cast<uint8_t *>(IOMallocData(3 * AXRPUCK_CAMERA_BYTES));
+            bool ok = pictures;
+            for (Transfer &t : c.in) ok = ok && allocate(t, kCameraTransfer);
+            if (!ok) {printf("axrpuck camera: no memory\n"); break;}
+            c.filling = pictures;
+            c.ready = pictures + AXRPUCK_CAMERA_BYTES;
+            c.reading = pictures + 2 * AXRPUCK_CAMERA_BYTES;
+        }
+        if (!openCamera()) {IOSleep(1000); continue;}
+        __atomic_store_n(&c.lost, 0u, __ATOMIC_RELEASE);
+        for (Transfer &t : c.in) cameraSubmit(t);
+        for (uint32_t ms = 0; wanted() && !__atomic_load_n(&c.lost, __ATOMIC_ACQUIRE) && !c.link.interface->isInactive(); ms += 100) {
+            if (ms == 2000 || ms == 10000 || (ms && ms % 60000 == 0))
+                printf("axrpuck camera: %u pictures, %u broken\n", c.stream.good, c.stream.broken);
+            IOSleep(100);
+        }
+        __atomic_store_n(&c.lost, 1u, __ATOMIC_RELEASE);
+        closeLink(c.link);
+        closeLink(c.control);
+        for (unsigned i = 0; __atomic_load_n(&c.inFlight, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(10);
+        printf("axrpuck camera: off after %u pictures, %u transfers left\n", c.stream.good, c.inFlight);
+        if (c.inFlight) break;
+        IOSleep(500);
+    }
+    thread_terminate(current_thread());
+}
+void startCamera() {
+    gCamera = IOMallocType(Camera);        // zeroed
+    gCamera->lock = IOLockAlloc();
+    thread_t thread = nullptr;
+    if (gCamera->lock && kernel_thread_start(cameraThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else printf("axrpuck camera: not started\n");
+}
+
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "glasses-usb");
     gClient = OSTypeAlloc(IOService);
     bool ok = gClient && gClient->init() && allocate(gRequest) && allocate(gDelay);
     for (Transfer &t : gImuIn) ok = ok && allocate(t);
     for (Transfer &t : gSyncIn) ok = ok && allocate(t);
+    gMoments = static_cast<AxrpuckPlaceMoment *>(IOMallocZeroData(AXRPUCK_PLACE_MOMENTS * sizeof *gMoments));
+    gKept = static_cast<AxrpuckCameraSample *>(IOMallocZeroData(kKeptSamples * sizeof *gKept));
+    ok = ok && gMoments && gKept;
     if (!ok) printf("axrpuck glasses: no memory\n");
-    else startSound();
+    else {startSound(); startCamera();}
     while (ok) {
         if (!openLink(gSync, 7, 0x86, 0x03) || !openLink(gImu, 8, 0x87, 0)) {
             closeLink(gSync);
@@ -409,6 +581,8 @@ void worker(void *, wait_result_t) {
         }
         gAnswers = gSamples = gGaps = gTimely = 0;
         axrpuck_head_reset(&gHead);
+        gPlace = {};
+        gMomentCount = 0;
         __atomic_store_n(&gLost, 0u, __ATOMIC_RELEASE);
         printf("axrpuck glasses: interfaces 7 and 8 open\n");
         for (Transfer &t : gSyncIn) submit(gSync.in, t, kPacket, syncReceived);
@@ -432,7 +606,13 @@ void worker(void *, wait_result_t) {
 }
 }  // namespace
 
-int axrpuck_glasses_head(double q[4], uint64_t *ns) {
+int axrpuck_glasses_place_at(uint64_t ns, float p[3]) {
+    const AxrpuckPlaceMoment *m = axrpuck_place_find(gMoments, __atomic_load_n(&gMomentCount, __ATOMIC_ACQUIRE), ns);
+    if (m) memcpy(p, m->p, sizeof m->p);
+    return m != nullptr;
+}
+
+int axrpuck_glasses_head(double q[4], uint64_t *ns, double p[3], double v[3]) {
     for (unsigned i = 0; i < 8; ++i) {
         const uint32_t count = __atomic_load_n(&gPublishCount, __ATOMIC_ACQUIRE);
         if (!count) return false;
@@ -442,10 +622,85 @@ int axrpuck_glasses_head(double q[4], uint64_t *ns) {
         if (__atomic_load_n(&gPublishCount, __ATOMIC_RELAXED) != count) continue;
         memcpy(q, head.q, sizeof head.q);
         *ns = head.ns;
+        if (p) memcpy(p, head.p, sizeof head.p);
+        if (v) memcpy(v, head.v, sizeof head.v);
         return true;
     }
     return false;
 }
+
+// kern.axrpuck_camera, for one root program at a time: an AxrpuckCameraHead and its pixels. Waits up to half a second for a picture newer
+// than the last one read (EAGAIN without one); the cameras go off three seconds after the last call.
+static int glassesCamera SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    Camera *const c = __atomic_load_n(&gCamera, __ATOMIC_ACQUIRE);
+    if (proc_suser(req->p)) return EPERM;
+    if (!c || !c->lock) return ENXIO;
+    constexpr size_t kBytes = sizeof(AxrpuckCameraHead) + AXRPUCK_CAMERA_PIXELS;
+    if (!req->oldptr) return SYSCTL_OUT(req, nullptr, kBytes);
+    if (req->oldlen < kBytes) return ENOMEM;
+    if (__atomic_exchange_n(&c->busy, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
+    __atomic_store_n(&c->wantedNs, nowNs(), __ATOMIC_RELAXED);
+    uint64_t deadline;
+    clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+    int error = 0;
+    IOLockLock(c->lock);
+    while (!c->fresh && !error)
+        if (IOLockSleepDeadline(c->lock, &c->fresh, deadline, THREAD_ABORTSAFE) != THREAD_AWAKENED && !c->fresh) error = EAGAIN;
+    if (!error) {
+        uint8_t *const other = c->reading;
+        c->reading = c->ready;
+        c->ready = other;
+        c->fresh = 0;
+    }
+    IOLockUnlock(c->lock);
+    AxrpuckCameraTimes times;
+    if (!error && !axrpuck_camera_times(c->reading, &times)) error = EAGAIN;
+    if (!error) {
+        AxrpuckCameraHead &h = c->head;
+        const uint32_t end = __atomic_load_n(&gKeptCount, __ATOMIC_ACQUIRE);
+        uint32_t from = c->keptRead;
+        if (end - from > AXRPUCK_CAMERA_SAMPLES) from = end - AXRPUCK_CAMERA_SAMPLES;
+        h.lostSamples = from - c->keptRead;
+        h.samples = end - from;
+        for (uint32_t i = 0; i < h.samples; ++i) h.sample[i] = gKept[(from + i) % kKeptSamples];
+        c->keptRead = end;
+        h.magic = AXRPUCK_CAMERA_MAGIC;
+        h.count = times.count;
+        h.ns = times.ns + uint64_t(__atomic_load_n(&gClockAhead, __ATOMIC_RELAXED));
+        h.exposure = times.exposure;
+        const AxrpuckPlaceMoment *const m = axrpuck_place_find(gMoments, __atomic_load_n(&gMomentCount, __ATOMIC_ACQUIRE), h.ns);
+        for (unsigned i = 0; i < 4; ++i) h.head[i] = m ? m->q[i] : 0;
+        error = SYSCTL_OUT(req, &h, sizeof h);
+        if (!error) error = SYSCTL_OUT(req, c->reading, AXRPUCK_CAMERA_PIXELS);
+    }
+    __atomic_store_n(&c->busy, 0u, __ATOMIC_RELEASE);
+    return error;
+}
+// kern.axrpuck_place, written by the same program: an AxrpuckPlaceResult.
+static int glassesPlace SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    static_assert(sizeof(AxrpuckPlaceResult) == 72);
+    if (proc_suser(req->p)) return EPERM;
+    if (!req->newptr || req->newlen != sizeof(AxrpuckPlaceResult)) return EINVAL;
+    AxrpuckPlaceResult result;
+    const int error = SYSCTL_IN(req, &result, sizeof result);
+    if (error) return error;
+    // Numbers only, and within reason: a head does not move at 20 m/s, nor 1 km away. NaN fails every comparison.
+    bool good = result.yaw > -4 && result.yaw < 4;
+    for (unsigned i = 0; i < 3; ++i) good = good && result.p[i] > -1000 && result.p[i] < 1000 && result.v[i] > -20 && result.v[i] < 20;
+    if (!good) return EINVAL;
+    static uint32_t writing;
+    if (__atomic_exchange_n(&writing, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
+    __atomic_store_n(&gResultCount, gResultCount + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    gResult = result;
+    __atomic_store_n(&gResultCount, gResultCount + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&writing, 0u, __ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_place, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, nullptr, 0, glassesPlace, "S", "");
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_camera, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesCamera, "S", "");
 
 void axrpuck_glasses_usb_start(void) {
     thread_t thread = nullptr;

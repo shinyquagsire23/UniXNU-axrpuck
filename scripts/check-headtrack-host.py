@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Compiles package/tests/headtrack_host.c for this Mac and runs it: the head tracking filter against motion with a known answer."""
+"""Compiles the head tracking's host tests for this Mac and runs them: the orientation filter and the place between the camera tracker's
+results against motion with a known answer, the cameras' pictures out of their USB stream, and the fan's curve."""
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1] / 'package'
+code = 0
 with tempfile.TemporaryDirectory() as directory:
-    binary = Path(directory) / 'headtrack'
-    subprocess.run(['xcrun', 'clang', '-std=gnu17', '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(PACKAGE),
-                    str(PACKAGE / 'tests/headtrack_host.c'), '-o', str(binary)], check=True)
-    code = subprocess.run([str(binary)]).returncode
-print('PASS: head tracking' if not code else 'FAIL: head tracking')
-sys.exit(code)
+    for name in ('headtrack', 'headplace', 'camera', 'fan'):
+        binary = Path(directory) / name
+        subprocess.run(['xcrun', 'clang', '-std=gnu17', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-I', str(PACKAGE),
+                        str(PACKAGE / f'tests/{name}_host.c'), '-o', str(binary)], check=True)
+        failed = subprocess.run([str(binary)]).returncode
+        print(f'{"FAIL" if failed else "PASS"}: {name}')
+        code |= failed
+sys.exit(1 if code else 0)
