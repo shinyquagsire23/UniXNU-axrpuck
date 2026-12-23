@@ -25,7 +25,7 @@ struct AxrpuckPlace {
     uint64_t lastNs;
     int known, moving;      // moving 0: no result for too long, or it lost its way: the place stands
 };
-struct AxrpuckPlaceMoment {uint64_t ns; float q[4], p[3];};
+struct AxrpuckPlaceMoment {uint64_t ns; float q[4], p[3];};    // p: the place given to visionOS then (axrpuck_place_ahead)
 enum {AXRPUCK_PLACE_MOMENTS = 1024, AXRPUCK_PLACE_FELT = 512};      // about a second, and half of one
 #define AXRPUCK_PLACE_LONGEST 0.3       // seconds the accelerometer carries on without a result
 
@@ -123,6 +123,13 @@ static inline void axrpuck_place_step(struct AxrpuckPlace *s, uint64_t ns, const
         if (s->moving && full > 0 && !gap) v[i] += (out[i] - s->middle[i]) / full;     // the eyes go round the temple as well
         s->middle[i] = out[i];
     }
+}
+// The place to draw a picture for: where the head will be when it is on the panel, `ahead` seconds on. The glasses turn a picture for what
+// the head did since, but do not seem to move it.
+static inline void axrpuck_place_ahead(const double p[3], const double v[3], double ahead, double out[3]) {
+    if (!(ahead > 0)) ahead = 0;
+    if (ahead > 0.1) ahead = 0.1;
+    for (int i = 0; i < 3; ++i) out[i] = p[i] + v[i] * ahead;
 }
 // The moment closest to ns among the last ones; count: how many were written. Null when none is within 20 ms.
 static inline const struct AxrpuckPlaceMoment *axrpuck_place_find(const struct AxrpuckPlaceMoment *ring, uint32_t count, uint64_t ns) {

@@ -28,6 +28,7 @@
 #include "AxrpuckAdsp.h"
 #include "AxrpuckDpAudioRegs.h"
 #include "AxrpuckDpMode.h"
+#include "AxrpuckHeadTrack.h"
 #include "AxrpuckUsb3Phy.h"
 #include "AxrpuckSmmu.h"
 
@@ -1233,6 +1234,19 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
             if (stamped) {
                 memcpy(pose.render, drawn, sizeof drawn);
                 if (drawnNs) memcpy(pose.renderAt, drawnAt, sizeof drawnAt);   // not known: as if drawn where the head is now
+                if (when) axrpuck_glasses_lag(uint32_t(pose.illuminationUs - uint32_t(when / 1000)) * 1000ull);
+                if (axrpuck_place_test() == 1) {    // 3 cm to the head's right and left in 2 s: does the picture move with a head that is still?
+                    const double phase = double(ns / 1000000 % 2000) / 2000, wave = phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase;
+                    const double side[3] = {0.03 * wave, 0, 0};
+                    double way[3];
+                    axrpuck_quat_rotate(q, side, way);
+                    for (unsigned i = 0; i < 3; ++i) {
+                        float moved;
+                        memcpy(&moved, &pose.baseAt[i], sizeof moved);
+                        moved += float(way[i]);
+                        memcpy(&pose.renderAt[i], &moved, sizeof moved);
+                    }
+                }
             }
         }
     }
@@ -1284,8 +1298,8 @@ void poseThread(void *, wait_result_t) {
             wr(gMdp, kMdpCtl0 + 0x18, bits);
             ++written;
         }
-        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u late, %u pictures (%u without a copy), %u never shown; display smmu fsr %#x\n", written, busy, missed, gFlips,
-            gShownCount, gFlipsDropped, gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0);
+        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u late, %u pictures (%u without a copy), %u never shown, %u us from pose to light; display smmu fsr %#x\n", written, busy, missed, gFlips,
+            gShownCount, gFlipsDropped, axrpuck_glasses_lag_us(), gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0);
         if (written && written % 3600 == 0 && &native_adreno_wc_check && &native_adreno_wc_reassert && &native_adreno_reassert_ticks) {
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(native_adreno_reassert_ticks, &ns);

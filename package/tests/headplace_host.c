@@ -75,6 +75,15 @@ int main(void) {
     double worst, speed, jump, by, bySpeed, byJump; run(0, &by, &bySpeed, &byJump); run(1, &worst, &speed, &jump);
     printf("by speed alone: %.1f mm, %.2f m/s, steps %.2f mm; with the accelerometer: %.1f mm, %.2f m/s, steps %.2f mm\n",
            by * 1000, bySpeed, byJump * 1000, worst * 1000, speed, jump * 1000);
+    // Given for when it is on the panel, 50 ms on: against where the head is then.
+    double behind = 0, ahead = 0, p[3], v[3], acc[3], then[3], out[3];
+    for (int n = 0; n < 6000; ++n) {
+        truth(n * 0.01, p); moving(n * 0.01, v, acc); truth(n * 0.01 + 0.05, then); axrpuck_place_ahead(p, v, 0.05, out);
+        for (int i = 0; i < 3; ++i) {if (fabs(then[i] - p[i]) > behind) behind = fabs(then[i] - p[i]); if (fabs(then[i] - out[i]) > ahead) ahead = fabs(then[i] - out[i]);}
+    }
+    printf("50 ms later the head is up to %.1f mm further, with the place given ahead %.1f mm\n", behind * 1000, ahead * 1000);
+    CHECK(ahead < behind / 3);
+    axrpuck_place_ahead(p, v, -1, out); CHECK(out[0] == p[0]); axrpuck_place_ahead(p, v, NAN, out); CHECK(out[0] == p[0]); axrpuck_place_ahead(p, v, 9, out); CHECK(out[1] == p[1] + v[1] * 0.1);
     CHECK(worst < 0.005 && jump < 0.0002 && speed < 0.05 && by > 3 * worst);
     printf("PASS: place between results, corrections without jumps, heading, losing and finding the way, history\n");
     return 0;

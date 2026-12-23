@@ -51,13 +51,14 @@ static int glassesState SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_glasses, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesState, "I", "");
 
+static int glassesHeadNow(double q[4], uint64_t *ns, double p[3], double v[3], double ahead[3]);
 // kern.axrpuck_head, for the same program: the head's orientation (x, y, z, w; +Y up, -Z forward), when it was measured, in ns of
 // mach_absolute_time, and its place in metres. Nothing before the first sample.
 static int glassesHead SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     struct {double q[4]; uint64_t ns; double p[3];} head;
     static_assert(sizeof head == 64);
-    if (!axrpuck_glasses_head(head.q, &head.ns, head.p, nullptr)) return ENOENT;
+    if (!glassesHeadNow(head.q, &head.ns, nullptr, nullptr, head.p)) return ENOENT;
     return SYSCTL_OUT(req, &head, sizeof head);
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_head, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesHead, "S", "");
@@ -84,7 +85,8 @@ uint32_t gAnswers, gSamples, gGaps, gLastId;
 uint8_t gLastSample[kSample];
 // The head, written by the IMU completions alone; readers retry while the count is odd or has moved on.
 AxrpuckHeadTrack gHead;
-struct Published {double q[4]; uint64_t ns; double p[3], v[3];} gPublished;
+struct Published {double q[4]; uint64_t ns; double p[3], v[3], ahead[3];} gPublished;   // ahead: the place for visionOS
+uint32_t gLagUs;                    // from a picture's pose to its light, averaged
 // Its place (AxrpuckHeadPlace.h). The newest result waits in gResult for the next sample; its count is odd while it is written.
 AxrpuckPlace gPlace;
 AxrpuckPlaceResult gResult;
@@ -109,10 +111,12 @@ void track(const uint8_t *sample) {
     }
     double p[3], v[3];
     axrpuck_place_step(&gPlace, le64(sample), accel, gHead.q, p, v);
+    double ahead[3];
+    axrpuck_place_ahead(p, v, axrpuck_place_test() == 2 ? 0 : __atomic_load_n(&gLagUs, __ATOMIC_RELAXED) * 1e-6, ahead);
     AxrpuckPlaceMoment &m = gMoments[gMomentCount % AXRPUCK_PLACE_MOMENTS];
     m.ns = le64(sample);
     for (unsigned i = 0; i < 4; ++i) m.q[i] = float(gHead.q[i]);
-    for (unsigned i = 0; i < 3; ++i) m.p[i] = float(p[i]);
+    for (unsigned i = 0; i < 3; ++i) m.p[i] = float(ahead[i]);
     __atomic_store_n(&gMomentCount, gMomentCount + 1, __ATOMIC_RELEASE);
     const uint32_t count = gPublishCount;
     __atomic_store_n(&gPublishCount, count + 1, __ATOMIC_RELAXED);
@@ -121,6 +125,7 @@ void track(const uint8_t *sample) {
     gPublished.ns = le64(sample);
     memcpy(gPublished.p, p, sizeof p);
     memcpy(gPublished.v, v, sizeof v);
+    memcpy(gPublished.ahead, ahead, sizeof ahead);
     __atomic_store_n(&gPublishCount, count + 2, __ATOMIC_RELEASE);
 }
 
@@ -617,7 +622,7 @@ int axrpuck_glasses_place_at(uint64_t ns, float p[3]) {
     return m != nullptr;
 }
 
-int axrpuck_glasses_head(double q[4], uint64_t *ns, double p[3], double v[3]) {
+static int glassesHeadNow(double q[4], uint64_t *ns, double p[3], double v[3], double ahead[3]) {
     for (unsigned i = 0; i < 8; ++i) {
         const uint32_t count = __atomic_load_n(&gPublishCount, __ATOMIC_ACQUIRE);
         if (!count) return false;
@@ -629,9 +634,26 @@ int axrpuck_glasses_head(double q[4], uint64_t *ns, double p[3], double v[3]) {
         *ns = head.ns;
         if (p) memcpy(p, head.p, sizeof head.p);
         if (v) memcpy(v, head.v, sizeof head.v);
+        if (ahead) memcpy(ahead, head.ahead, sizeof head.ahead);
         return true;
     }
     return false;
+}
+int axrpuck_glasses_head(double q[4], uint64_t *ns, double p[3], double v[3]) {return glassesHeadNow(q, ns, p, v, nullptr);}
+void axrpuck_glasses_lag(uint64_t ns) {
+    if (ns > 200000000) return;         // a picture that stands
+    const int32_t was = int32_t(__atomic_load_n(&gLagUs, __ATOMIC_RELAXED)), us = int32_t(ns / 1000);
+    __atomic_store_n(&gLagUs, uint32_t(was ? was + (us - was) / 64 : us), __ATOMIC_RELAXED);
+}
+uint32_t axrpuck_glasses_lag_us(void) {return __atomic_load_n(&gLagUs, __ATOMIC_RELAXED);}
+int axrpuck_place_test(void) {
+    static uint32_t asked = 2;
+    if (asked == 2) {
+        uint32_t on = 0;
+        PE_parse_boot_argn("place-test", &on, sizeof on);
+        asked = on == 1;
+    }
+    return asked ? int(nowNs() / 10000000000ull % 3) + 1 : 0;
 }
 
 // kern.axrpuck_camera, for one root program at a time: an AxrpuckCameraHead and its pixels. Waits up to half a second for a picture newer
