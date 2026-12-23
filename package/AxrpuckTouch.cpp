@@ -20,6 +20,7 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
 #include "AxrpuckAdsp.h"
 #include "AxrpuckTouchGesture.h"
 
@@ -252,8 +253,13 @@ int inject(uint64_t argument) {
     uint64_t expected = 0;
     return (argument & 0xff) && __atomic_compare_exchange_n(&gInjected, &expected, argument, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
+// visionOS's log on the USB console (tools/puck_logconsole): while that program listens, every process sends it each of its lines, and that
+// took over 40 % of the running time of SurfBoard's main thread while an environment was changing (v262). The boot-arg logs=0 starts without;
+// buttons 0x80 from the Mac turn it the other way.
+uint32_t gLogs = 1;
 void sendInjected() {
     static uint64_t last;
+    static bool turned;
     const uint64_t argument = __atomic_load_n(&gInjected, __ATOMIC_ACQUIRE);
     if (!argument) return;
     uint64_t ns = 0;
@@ -261,6 +267,9 @@ void sendInjected() {
     if (ns - last < 8000000) return;
     last = ns;
     axrpuck_buttons_inject(uint32_t(argument >> 28) & 7);   // buttons 0x10 home, 0x20 volume up, 0x40 volume down
+    const bool turn = argument >> 31 & 1;
+    if (turn && !turned) printf("axrpuck logs: %s\n", __atomic_xor_fetch(&gLogs, 1, __ATOMIC_RELAXED) ? "on" : "off");
+    turned = turn;
     const touch_report r = {uint8_t(argument >> 24 & 3), int16_t(argument >> 48), int16_t(argument >> 32), int8_t(argument >> 16), int8_t(argument >> 8)};
     send(r);
     // The low byte counts the reports left; no left means the slot is free.
@@ -332,9 +341,13 @@ void touchThread(void *, wait_result_t) {
 
 }  // namespace
 
+SYSCTL_UINT(_kern, OID_AUTO, axrpuck_logs, CTLFLAG_RD | CTLFLAG_LOCKED, &gLogs, 0, "");
+
 extern "C" void axrpuck_touch_start(void) {
     static bool started;
     if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
+    PE_parse_boot_argn("logs", &gLogs, sizeof gLogs);
+    gLogs = gLogs != 0;
     PE_parse_boot_argn("touch", &gMode, sizeof gMode);
     if (!gMode) return;
     thread_t thread = nullptr;
