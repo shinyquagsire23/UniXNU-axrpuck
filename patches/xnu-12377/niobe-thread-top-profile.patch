@@ -1,0 +1,181 @@
+niobe: niobe-prof=1 with niobe-top: after each report, 100 samples of the user stacks of the three busiest user threads,
+counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 only.
+
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2067,6 +2067,7 @@
+  */
+ extern void niobe_dump_task_threads(task_t task, const char *name, int pid);
+ extern void niobe_top_report(unsigned int shown);
++extern void niobe_profile_hot(void);
+ static char niobe_stacks_names[64];
+ 
+ static int
+@@ -2101,7 +2102,7 @@
+ static void
+ niobe_stacks_thread(__unused void *arg, __unused wait_result_t result)
+ {
+-	uint32_t at = 600, every = 120, count = 3, top = 0;
++	uint32_t at = 600, every = 120, count = 3, top = 0, prof = 0;
+ 	uint64_t deadline;
+ 
+ 	/* niobe-top alone: the busiest threads every 30 s from 90 s on, for half an hour. */
+@@ -2114,6 +2115,7 @@
+ 	PE_parse_boot_argn("niobe-stacks-every", &every, sizeof(every));
+ 	PE_parse_boot_argn("niobe-stacks-count", &count, sizeof(count));
+ 	PE_parse_boot_argn("niobe-top", &top, sizeof(top));
++	PE_parse_boot_argn("niobe-prof", &prof, sizeof(prof));
+ 	clock_interval_to_deadline(at, NSEC_PER_SEC, &deadline);
+ 	for (uint32_t sample = 0; sample < count; sample++) {
+ 		assert_wait_deadline((event_t)&niobe_stacks_names, THREAD_UNINT, deadline);
+@@ -2124,6 +2126,9 @@
+ 		}
+ 		if (top != 0) {
+ 			niobe_top_report(top);
++			if (prof != 0) {
++				niobe_profile_hot();
++			}
+ 		}
+ 		clock_interval_to_deadline(every, NSEC_PER_SEC, &deadline);
+ 	}
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -11018,6 +11018,8 @@
+ 	}
+ }
+ 
++static uint64_t niobe_hot[3];   /* the busiest user threads of the last report, for niobe_profile_hot */
++
+ void niobe_top_report(unsigned int shown);
+ void
+ niobe_top_report(unsigned int shown)
+@@ -11088,6 +11090,8 @@
+ 		    interval_ns / NSEC_PER_MSEC, processor_count, count, skipped, busy_ns / NSEC_PER_MSEC,
+ 		    interval_ns != 0 ? busy_ns * 100 / (interval_ns * processor_count) : 0);
+ 	}
++	bzero(niobe_hot, sizeof(niobe_hot));
++	unsigned int hot = 0;
+ 	/* The `shown` largest, by selection (shown is small). */
+ 	for (unsigned int k = 0; k < shown && k < count; k++) {
+ 		unsigned int best = k;
+@@ -11104,6 +11108,9 @@
+ 		}
+ 		swap = now[k]; now[k] = now[best]; now[best] = swap;
+ 		absolutetime_to_nanoseconds(now[k].delta, &ns);
++		if (now[k].pid > 0 && hot < sizeof(niobe_hot) / sizeof(niobe_hot[0])) {
++			niobe_hot[hot++] = now[k].tid;
++		}
+ 		printf("niobe top: %s[%d] t%llu %llu ms pri %d/%d st 0x%x\n", now[k].name, now[k].pid, now[k].tid,
+ 		    ns / NSEC_PER_MSEC, now[k].pri, now[k].base, now[k].state);
+ 	}
+@@ -11117,4 +11124,110 @@
+ 	before_at = at;
+ 	niobe_top_memory(shown);
+ }
++
++/*
++ * niobe: what the busiest user threads do (niobe-prof=1 with niobe-top). Each is sampled 100 times, 10 ms apart; equal user
++ * stacks are counted and the most frequent ones printed as "count/samples (running)". The user state is the one saved at the
++ * last entry into the kernel (a system call, fault or interrupt).
++ */
++void niobe_profile_hot(void);
++void
++niobe_profile_hot(void)
++{
++	enum { NIOBE_STACKS = 100, NIOBE_FRAMES = 14 };
++	struct niobe_stack { uint64_t pc[NIOBE_FRAMES]; uint32_t seen, running; } *stacks;
++	const uint64_t user_mask = (1ULL << 47) - 1;
++	const size_t bytes = sizeof(*stacks) * NIOBE_STACKS;
++	char *line = kalloc_data(400, Z_WAITOK);
++
++	stacks = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
++	for (unsigned int h = 0; stacks != NULL && line != NULL && h < sizeof(niobe_hot) / sizeof(niobe_hot[0]); h++) {
++		thread_t thread, found = THREAD_NULL;
++		vm_map_t map;
++		task_t owner;
++		unsigned int used = 0;
++
++		if (niobe_hot[h] == 0) {
++			continue;
++		}
++		lck_mtx_lock(&tasks_threads_lock);
++		queue_iterate(&threads, thread, thread_t, threads) {
++			if (thread_tid(thread) == niobe_hot[h]) {
++				found = thread;
++				thread_reference(found);
++				break;
++			}
++		}
++		lck_mtx_unlock(&tasks_threads_lock);
++		if (found == THREAD_NULL) {
++			continue;
++		}
++		owner = get_threadtask(found);
++		map = owner != TASK_NULL ? get_task_map_reference(owner) : VM_MAP_NULL;
++		bzero(stacks, bytes);
++		for (unsigned int sample = 0; map != VM_MAP_NULL && sample < NIOBE_STACKS; sample++) {
++			struct arm_saved_state *state = get_user_regs(found);
++			struct niobe_stack one = {};
++			uint64_t fp;
++			unsigned int i;
++
++			if (state == NULL) {
++				break;
++			}
++			one.pc[0] = get_saved_state_pc(state) & user_mask;
++			one.pc[1] = get_saved_state_lr(state) & user_mask;
++			fp = get_saved_state_fp(state) & user_mask;
++			for (unsigned int depth = 2; fp != 0 && depth < NIOBE_FRAMES; depth++) {
++				uint64_t frame[2];
++
++				if (vm_map_read_user(map, (vm_map_address_t)fp, frame, sizeof(frame)) != KERN_SUCCESS) {
++					break;
++				}
++				one.pc[depth] = frame[1] & user_mask;
++				if ((frame[0] & user_mask) <= fp) {
++					break;
++				}
++				fp = frame[0] & user_mask;
++			}
++			for (i = 0; i < used && memcmp(stacks[i].pc, one.pc, sizeof(one.pc)) != 0; i++) {
++			}
++			if (i == used) {
++				stacks[used++] = one;
++			}
++			stacks[i].seen++;
++			stacks[i].running += (found->state & TH_RUN) && !(found->state & TH_WAIT);
++			delay_for_interval(10, NSEC_PER_MSEC);
++		}
++		printf("niobe prof: t%llu %u different stacks slide 0x%x\n", niobe_hot[h], used,
++		    map != VM_MAP_NULL ? owner->task_shared_region_slide : 0);
++		for (unsigned int shown = 0; shown < 10 && shown < used; shown++) {
++			unsigned int best = shown;
++			struct niobe_stack swap;
++			int length;
++
++			for (unsigned int i = shown + 1; i < used; i++) {
++				if (stacks[i].seen > stacks[best].seen) {
++					best = i;
++				}
++			}
++			swap = stacks[shown]; stacks[shown] = stacks[best]; stacks[best] = swap;
++			length = snprintf(line, 400, "niobe prof: t%llu %u/%u (%u):", niobe_hot[h], stacks[shown].seen, NIOBE_STACKS,
++			    stacks[shown].running);
++			for (unsigned int depth = 0; depth < NIOBE_FRAMES && stacks[shown].pc[depth] != 0 && length < 380; depth++) {
++				length += snprintf(line + length, 400 - length, " 0x%llx", stacks[shown].pc[depth]);
++			}
++			printf("%s\n", line);
++		}
++		if (map != VM_MAP_NULL) {
++			vm_map_deallocate(map);
++		}
++		thread_deallocate(found);
++	}
++	if (line != NULL) {
++		kfree_data(line, 400);
++	}
++	if (stacks != NULL) {
++		kfree_data(stacks, bytes);
++	}
++}
+ #endif

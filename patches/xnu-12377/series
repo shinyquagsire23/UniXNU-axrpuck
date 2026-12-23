@@ -66,3 +66,5 @@ niobe-top-memory.patch
 niobe-kmem-shared-range.patch
 # The add-on's tools directory over /usr/libexec: the log forwarder and the glasses' control connection (tools/puck_glassesd).
 niobe-tools-addon.patch
+# niobe-prof=1: what those threads do, as counted user stacks.
+niobe-thread-top-profile.patch

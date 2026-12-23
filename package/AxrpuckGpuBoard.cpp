@@ -79,9 +79,10 @@ void fillBoard(Adreno830Board *b)
     b->qfprom_speedbin_offset=AXRPUCK_GPU_QFPROM_SPEEDBIN_OFFSET;b->speedbin_bits=AXRPUCK_GPU_SPEEDBIN_BITS;
     b->speedbin_shift=AXRPUCK_GPU_SPEEDBIN_SHIFT;
     b->power_variant=Sm8750GpuVariantNiobe;   // Lucid OLE GPU_CC_PLL0, no demet branch (Sm8750GpuPower.h)
-    // niobe-gpu-recoveries=N: recoveries allowed per minute before a hang is final (default 2). The A831's CP hang of wakeboardd's
-    // first command buffers (lab log 50) can come three times in a minute and every recovery succeeds.
-    uint32_t recoveries=0;
+    // niobe-gpu-recoveries=N: recoveries allowed per minute before a hang is final (the driver's default is 2). The A831's CP hang
+    // of wakeboardd's first command buffers (lab log 50) can come three times in a minute and every recovery succeeds.
+    uint32_t recoveries=8;
+    b->recovery_budget=recoveries;
     if(PE_parse_boot_argn("niobe-gpu-recoveries",&recoveries,sizeof recoveries))b->recovery_budget=recoveries;
     const uint32_t speed[]=AXRPUCK_GPU_BIN_SPEED,skuCount[]=AXRPUCK_GPU_BIN_SKU_COUNT,
         sku[][Adreno830BinSkus]=AXRPUCK_GPU_BIN_SKU,initial[]=AXRPUCK_GPU_BIN_INITIAL;
@@ -118,7 +119,17 @@ void parseKnobs(Adreno830Board *b)
     // The annibale profile narrows the GPU table to the K90's boot speeds 160/222/342 MHz (A830Votes.cpp AnnibaleLevels), none
     // of which niobe's table has (318..753 MHz): S0 refused the votes (step 0x65, error 3/1, 160000 kHz) on the device.
     // pagani-gpu-maxlevel keeps the board's whole table instead; unless given, cap it at GMU level 1, niobe's lowest point.
-    if(!(b->flags&(1u<<Adreno830KnobMaxLevel)))b->knobs.maxlevel=1;
+    // gpu-level=N gives another fixed level: 2 = 366, 3 = 415, 4 = 495, 5 = 576 MHz. The driver has no temperature readings here and
+    // holds itself at 607 MHz or less.
+    uint32_t level=1;
+    PE_parse_boot_argn("gpu-level",&level,sizeof level);
+    if(level<1)level=1;
+    if(!(b->flags&(1u<<Adreno830KnobMaxLevel)))b->knobs.maxlevel=level;
+    if(!(b->flags&(1u<<Adreno830KnobPerf)))b->knobs.perf=level;
+    // A fixed level, adaptive clock distribution and fence interrupts are what every long run used (v117 to v245).
+    if(!(b->flags&(1u<<Adreno830KnobDcvs)))b->knobs.dcvs=0;
+    if(!(b->flags&(1u<<Adreno830KnobAcd)))b->knobs.acd=1;
+    if(!(b->flags&(1u<<Adreno830KnobIrq)))b->knobs.irq=1;
     // The design profile (Linux/KGSL bring-up) unless pagani-gpu-profile is given. Under the annibale default the Adreno 831 hung
     // in CP timeouts on draws (BR on CP_DRAW_INDX_OFFSET, only CP and UCHE busy) within ~130 submissions of three boots; the
     // design profile ran 31k submissions over 30 minutes without one (2026-12-20, v117).
