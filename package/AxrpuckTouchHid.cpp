@@ -2,7 +2,7 @@
 // The puck's HID devices for visionOS, one class with three descriptors (AxrpuckAdsp.h AXRPUCK_HID_*):
 //   pointer  the trackpad (boot-arg touch=3): a relative pointer with two buttons, wheel and pan. visionOS has no service filter for
 //            touchpad finger collections of unknown vendors, so AxrpuckTouchGesture.h turns the touches into pointer reports.
-//   keys     home as consumer Menu, and the volume pair (AxrpuckButtons.cpp)
+//   keys     home as consumer Menu, the volume pair, and the top button as consumer Power (AxrpuckButtons.cpp)
 //   dial     the Digital Crown's turn: a wheel in a built-in device of usage page 0xff0b, usage 1, which SurfBoard matches
 // Built by scripts/axrpuck_hid.py against the public IOHIDFamily headers and bound to the collection's own IOHIDDevice; the pattern is
 // UniXNU-sheng's KeyboardCover.cpp.
@@ -27,8 +27,8 @@ const uint8_t kPointer[] = {
 };
 const uint8_t kKeys[] = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01,                                                  // consumer control, report 1
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x09, 0x40, 0x09, 0xe9, 0x09, 0xea, 0x81, 0x02,  // Menu, volume up, volume down
-    0x95, 0x05, 0x81, 0x03, 0xc0,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04, 0x09, 0x40, 0x09, 0xe9, 0x09, 0xea, 0x09, 0x30, 0x81, 0x02,  // Menu, volume up, down, Power
+    0x95, 0x04, 0x81, 0x03, 0xc0,
 };
 const uint8_t kDial[] = {
     0x06, 0x0b, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01,                                            // 0xff0b/1, report 1

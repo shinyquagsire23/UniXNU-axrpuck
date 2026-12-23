@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* The bits are also the keys report's (AxrpuckTouchHid.cpp). */
-enum {BUTTON_HOME = 1, BUTTON_UP = 2, BUTTON_DOWN = 4};
+enum {BUTTON_HOME = 1, BUTTON_UP = 2, BUTTON_DOWN = 4, BUTTON_TOP = 8};
 /* visionOS's defaults for one Crown step: 0.375 % of the immersion range (RealityDialStep 0.00375), 0.5 % of the volume. With no
  * environment shown, SurfBoard ignores turns as accidental until one report has 12 steps or ten small ones came in a row, and forgets
  * them after 0.4 s without any (_shouldGuardAgainstAccidentalScroll:). So a press is one report, and holding continues within 0.4 s. */

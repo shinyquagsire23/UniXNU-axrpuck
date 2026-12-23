@@ -7,6 +7,7 @@
 //              press, more while held (AxrpuckButtonSteps.h). SurfBoard's SFBRealityDialObserver takes scroll events (their Y value is the step) from any
 //              built-in service with usage page 0xff0b, usage 1. Home is consumer Menu (0x0c/0x40), the "menu" button of Apple's
 //              device tree; SurfBoard tells single, double, triple and long presses apart itself.
+//              The top button is consumer Power (0x0c/0x30), as on Apple's other devices; only the glasses' program presses it.
 //   buttons=3  as 2, but volume up and down are the plain volume keys (consumer 0xe9/0xea), which SurfBoard also takes
 //
 // The PMIC is only read, never written: the boot firmware sets these inputs up. Each poll starts one one-byte SPMI read per register
@@ -120,8 +121,8 @@ void buttonsThread(void *, wait_result_t) {
         const uint32_t held = button_step(&state, raw, &step);
         if (held != last) {
             printf("axrpuck buttons:%s%s%s\n", held & BUTTON_HOME ? " home" : "", held & BUTTON_UP ? " up" : "",
-                   held & BUTTON_DOWN ? " down" : held ? "" : " released");
-            const uint32_t mask = gMode == 3 ? BUTTON_HOME | BUTTON_UP | BUTTON_DOWN : BUTTON_HOME;
+                   held & BUTTON_DOWN ? " down" : held & BUTTON_TOP ? " top" : held ? "" : " released");
+            const uint32_t mask = gMode == 3 ? BUTTON_HOME | BUTTON_UP | BUTTON_DOWN | BUTTON_TOP : BUTTON_HOME | BUTTON_TOP;
             if ((held ^ last) & mask) submit(keys, "key", uint8_t(held & mask));
             last = held;
         }
@@ -136,13 +137,13 @@ void buttonsThread(void *, wait_result_t) {
 
 }  // namespace
 
-// kern.axrpuck_buttons, for tools/puck_glassesd, which hears of the glasses' own buttons: the ones held now, 1 home, 2 volume up, 4 volume down.
+// kern.axrpuck_buttons, for tools/puck_glassesd, which hears of the glasses' own buttons: the ones held now, 1 home, 2 volume up, 4 volume down, 8 the top button.
 static int glassesButtons SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     int held = int(__atomic_load_n(&gGlasses, __ATOMIC_RELAXED));
     const int error = sysctl_handle_int(oidp, &held, 0, req);
     if (!error && req->newptr) {
-        __atomic_store_n(&gGlasses, uint32_t(held) & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN), __ATOMIC_RELAXED);
+        __atomic_store_n(&gGlasses, uint32_t(held) & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN | BUTTON_TOP), __ATOMIC_RELAXED);
         axrpuck_dp_wake();
     }
     return error;
