@@ -126,17 +126,19 @@ void sent(void *, void *parameter, IOReturn status, uint32_t) {finish(*static_ca
 
 // The glasses' word that the clocks agree (kind 3) can come minutes late: a boot had neither reprojection nor sound for 5732 answers
 // while the samples came stamped with our clock, 1.6 ms old (2026-12-22). So 100 samples in a row within 50 ms of it count as well,
-// as in monado-aura's aura_usb.c. Kind 4 only starts that count again: v255 took it as a veto, and waited just the same.
+// as in monado-aura's aura_usb.c. Kind 4 comes with each answer, 40 times a second, until kind 3 does. It counts only while the samples are
+// not on time: as a veto (v255) and as a new start for the count (v257, 4059 answers) it kept the wait as long as before.
 uint32_t gTimely;
 void setSynced(uint32_t synced, const char *how) {
     if (__atomic_exchange_n(&axrpuck_glasses_synced, synced, __ATOMIC_ACQ_REL) != synced)
         printf("axrpuck glasses: clocks %s after %u answers%s\n", synced ? "agree" : "no longer agree", gAnswers, how);
 }
 void sampleTime(uint64_t stamped) {
-    if (__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_RELAXED)) return;
     const int64_t age = int64_t(nowNs() - stamped);
     const bool timely = stamped && age > -50000000 && age < 50000000;
-    if ((timely ? __atomic_add_fetch(&gTimely, 1u, __ATOMIC_RELAXED) : (__atomic_store_n(&gTimely, 0u, __ATOMIC_RELAXED), 0u)) >= 100) setSynced(1, " (from the samples' times)");
+    const uint32_t before = __atomic_load_n(&gTimely, __ATOMIC_RELAXED), count = !timely ? 0 : before < 100 ? before + 1 : before;
+    if (count != before) __atomic_store_n(&gTimely, count, __ATOMIC_RELAXED);  // this is its only writer while the interfaces are open
+    if (count >= 100 && !__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_RELAXED)) setSynced(1, " (from the samples' times)");
 }
 void syncReceived(void *, void *parameter, IOReturn status, uint32_t count) {
     Transfer &t = *static_cast<Transfer *>(parameter);
@@ -155,8 +157,7 @@ void syncReceived(void *, void *parameter, IOReturn status, uint32_t count) {
         } else if (kind == 3 || kind == 4) {
             static uint32_t refusals;
             if (kind == 4 && ++refusals <= 5) printf("axrpuck glasses: they say the clocks do not agree (after %u answers)\n", gAnswers);
-            __atomic_store_n(&gTimely, 0u, __ATOMIC_RELAXED);
-            setSynced(kind == 3, "");
+            if (kind == 3 || __atomic_load_n(&gTimely, __ATOMIC_RELAXED) < 100) setSynced(kind == 3, "");
         }
     }
     submit(gSync.in, t, kPacket, syncReceived);
