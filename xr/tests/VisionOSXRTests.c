@@ -852,7 +852,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
      * (waits on tiny 1,280-byte blit before submit_surface, with NO CPU IOSurfaceLock!). */
     uint8_t *desc = (uint8_t *)calloc(1, 0x2d30u);
     assert(desc != NULL);
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(surf.locks == 0 && surf.unlocks == 0);
     assert(s_mock_blit_end_calls == 1 && s_mock_cb_commit_calls == 1 && s_mock_cb_wait_calls == 1);
     assert(s_mock_blit_src_off == 0u);
@@ -860,7 +860,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     assert(s_mock_blit_origin.x == 0u && s_mock_blit_origin.y == 0u && s_mock_blit_origin.z == 0u);
 
     /* Case 1b: CPU fallback when Metal context is absent locks & stamps IOSurface cleanly */
-    vp_stamp_rendered_pose(desc, NULL, nil, &surf);
+    vp_stamp_rendered_pose(desc, NULL, nil, &surf, NULL);
     assert(surf.locks == 1 && surf.unlocks == 1);
 
     /* Only the pixels under the kernel's pose header change (x = 0..319, y = 0). */
@@ -923,7 +923,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     layer4[0x179u] = 1u;                    /* RTPose.Type == 1 */
     layer4[0x1a1u] = 0u;                    /* IsHeadlocked == 0 */
 
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(s_mock_blit_src_off == 1280u && s_mock_cb_wait_calls == 2 && surf.locks == 1);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(decoded.host_timestamp_ns == 0ull);
@@ -942,7 +942,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     memcpy(layer4 + 0x90u, &layer4_dev_to_world, sizeof(layer4_dev_to_world));
     for (int f = 0; f < 15; f++) {
         *(uint64_t *)(layer4 + 0x68u) = (uint64_t)(10 + f);
-        vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+        vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     }
     assert(s_world_offset_calibrated);
 
@@ -955,14 +955,14 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer4 + 0x68u) = 30ull;
     vphone_openxr_latched_write(&latched, 2000ull, 12u, newer_backboard_q);
 
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(s_mock_blit_src_off == 15u * 1280u && s_mock_cb_wait_calls == 18 && surf.locks == 1);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(decoded.host_timestamp_ns == 0ull);
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_roll_guest) > 0.99999f);
 
     /* Next blit (17th since reset) must wrap ring index cleanly back to slot 0 */
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(s_mock_blit_src_off == 0u && s_mock_cb_wait_calls == 19 && surf.locks == 1);
 
     /* Case 4: Simulation-mode SurfBoard drawable WITHOUT ar_device_anchor_t (layer[0x179] == 0,
@@ -989,7 +989,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(desc + 0x08u) = 204ull;
     *(uint64_t *)(layer4 + 0x50u) = 201ull;
     *(uint64_t *)(layer4 + 0x68u) = 50ull;
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(s_mock_blit_src_off == 0u && s_mock_cb_wait_calls == 20 && surf.locks == 1);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(decoded.host_timestamp_ns == 0ull);
@@ -1001,7 +1001,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     for (uint64_t v = 205ull; v <= 208ull; v++) {
         vp_record_vsync_pose_sample(v);
         *(uint64_t *)(desc + 0x08u) = v;
-        vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+        vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
         assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
         assert(vphone_openxr_quat_abs_dot(decoded.head_quat, drawable_q) > 0.99999f);
     }
@@ -1010,7 +1010,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(desc + 0x08u) = 209ull;
     *(uint64_t *)(layer4 + 0x50u) = 203ull;
     *(uint64_t *)(layer4 + 0x68u) = 51ull;
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(s_mock_blit_src_off == 5u * 1280u && s_mock_cb_wait_calls == 25 && surf.locks == 1);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, newer_backboard_q) > 0.99999f);
@@ -1062,7 +1062,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer4 + 0x50u) = 301ull;
     *(uint64_t *)(layer4 + 0x58u) = ticks_60;
     *(uint64_t *)(layer4 + 0x68u) = 60ull;
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(decoded.host_timestamp_ns == 0ull);
     assert(decoded.recenter_serial == 18u);
@@ -1072,7 +1072,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     for (uint64_t v = 305ull; v <= 306ull; v++) {
         vp_record_vsync_pose_sample(v);
         *(uint64_t *)(desc + 0x08u) = v;
-        vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+        vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
         assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
         assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_roll_guest) > 0.99999f);
     }
@@ -1082,7 +1082,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer4 + 0x50u) = 305ull;
     *(uint64_t *)(layer4 + 0x58u) = ticks_61;
     *(uint64_t *)(layer4 + 0x68u) = 61ull;
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_future) > 0.99999f);
 
@@ -1111,7 +1111,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer4 + 0x50u) = 315ull;
     *(uint64_t *)(layer4 + 0x58u) = ticks_62;
     *(uint64_t *)(layer4 + 0x68u) = 62ull;
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, drawable_q) > 0.99999f);
 
@@ -1130,7 +1130,7 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     layer1[0x179u] = 1u;
     layer1[0x1a1u] = 0u;
 
-    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf);
+    vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
     assert(vphone_openxr_quat_abs_dot(decoded.head_quat, q_roll_guest) > 0.99999f);
 
@@ -1212,6 +1212,35 @@ static void test_hand_entity_poses(void) {
     assert(out.hands[VPHONE_OPENXR_HAND_RIGHT].flags == 0u);
 }
 
+/* A point seen in the old view, put through the matrix, lands where a camera turned to the new pose sees it. */
+static void test_layer_turn(void) {
+    const float tangents[4] = {0.5645f, 0.5575f, 0.3245f, 0.3226f};
+    const float l = tangents[0], r = tangents[1], t = tangents[2], b = tangents[3];
+    axrpuck_turn_vertex v[4];
+    axrpuck_turn_params p;
+    float q[4] = {0.1f, -0.2f, 0.05f, 0.97f}, from[4];
+    assert(vphone_openxr_quat_normalize(q, from));
+    axrpuck_layer_turn(from, from, tangents, 0, v, &p);
+    for (int i = 0; i < 4; i++) { /* no turn: the corners stay the corners, each with its texel */
+        const float in[4] = {v[i].position[0], v[i].position[1] - 0.09f, -1.0f, 1.0f};
+        float clip[4] = {0};
+        for (int row = 0; row < 4; row++) for (int c = 0; c < 4; c++) clip[row] += p.matrix[4 * c + row] * in[c];
+        assert(fabsf(clip[3] - 1.0f) < 1e-5f && fabsf(clip[0] - (v[i].uv[0] * 2 - 1)) < 1e-5f && fabsf(clip[1] - (1 - v[i].uv[1] * 2)) < 1e-5f);
+    }
+    axrpuck_layer_turn(from, from, tangents, 1, v, &p);
+    assert(v[0].uv[1] == 1.0f && v[3].uv[1] == 0.0f);
+    /* Turned 3 degrees to the left (+Y), what was straight ahead is right of the middle by tan 3. */
+    const float half = 1.5f / 57.29578f, ahead[4] = {0, 0, 0, 1}, left[4] = {0, sinf(half), 0, cosf(half)};
+    axrpuck_layer_turn(ahead, left, tangents, 0, v, &p);
+    const float x = -p.matrix[8] / -p.matrix[11], y = -p.matrix[9] / -p.matrix[11];
+    assert(fabsf(x - (2 * tanf(2 * half) - (r - l)) / (r + l)) < 1e-5f && fabsf(y - (b - t) / (t + b)) < 1e-5f);
+    assert(axrpuck_turn_angle(from, from) < 1e-4f && fabsf(axrpuck_turn_angle(ahead, left) - 3.0f) < 1e-3f);
+    /* Turned 3 degrees up (+X), it is below the middle. */
+    const float up[4] = {sinf(half), 0, 0, cosf(half)};
+    axrpuck_layer_turn(ahead, up, tangents, 0, v, &p);
+    assert(fabsf(-p.matrix[9] / -p.matrix[11] - (2 * -tanf(2 * half) - (t - b)) / (t + b)) < 1e-5f);
+}
+
 int main(void) {
     /* Without VPHONE_OPENXR_MARKER_PATH present on the host, init routines stand down cleanly. */
     vp_init_wakeboardd();
@@ -1226,6 +1255,7 @@ int main(void) {
     test_rendered_pose_stamp_and_latched_shm();
     test_simulated_headset_swizzle();
     test_hand_entity_poses();
+    test_layer_turn();
     printf("VisionOSXRTests passed\n");
     return 0;
 }

@@ -670,6 +670,14 @@ static bool s_have_cached_drawable_stamp = false;
 static size_t s_cached_drawable_layer = 0u;
 static uint64_t s_cached_drawable_frame = 0ull;
 static vphone_openxr_frame_stamp_t s_cached_drawable_stamp;
+/* The pose each layer's newest frame was drawn for, kept for as long as that frame is shown: two layers advance on their own. */
+typedef struct {
+    bool valid;
+    uint64_t frame;
+    vphone_openxr_frame_stamp_t stamp;
+} vp_layer_stamp_t;
+static vp_layer_stamp_t s_layer_stamps[5];
+
 
 #define VP_STAMP_MTL_RING_SLOTS 16u
 static id s_stamp_mtl_device = nil;
@@ -695,6 +703,7 @@ static void vp_reset_pose_stamp_calibration_for_tests(void) {
     s_cached_drawable_layer = 0u;
     s_cached_drawable_frame = 0ull;
     memset(&s_cached_drawable_stamp, 0, sizeof(s_cached_drawable_stamp));
+    memset(s_layer_stamps, 0, sizeof(s_layer_stamps));
     if (s_stamp_mtl_buffer) {
         objc_release(s_stamp_mtl_buffer);
         s_stamp_mtl_buffer = nil;
@@ -782,7 +791,9 @@ static bool vp_lookup_vsync_pose_sample(uint64_t max_vsync_id,
     return true;
 }
 
+/* only: this layer's pose, or NULL for the layer that vp_inspect_composited_stereo_drawable picks. */
 static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
+                                           const vp_stereo_drawable_info_t *only,
                                            vphone_openxr_frame_stamp_t *out_stamp,
                                            int *out_pose_mode) {
     if (!out_stamp) {
@@ -794,7 +805,12 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
     bool have_live = vp_read_latest_live_pose(&live_ts_ns, &serial, live_hq);
 
     vp_stereo_drawable_info_t info;
-    bool have_drawable = vp_inspect_composited_stereo_drawable(desc, &info);
+    bool have_drawable = true;
+    if (only) {
+        info = *only;
+    } else {
+        have_drawable = vp_inspect_composited_stereo_drawable(desc, &info);
+    }
 
     /* Mode 2: Explicit RTPose.DeviceToWorld from cp_drawable_set_device_anchor */
     if (have_drawable && info.has_device_anchor) {
@@ -883,10 +899,9 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
      * (even after multi-frame drops or shader-compile hitches), falling back to (TargetVsyncId - 1)
      * in wakeboardd's vsync pose ring only if no at_time ring match exists. */
     if (have_drawable && info.frame_num != 0ull) {
-        if (s_have_cached_drawable_stamp &&
-            s_cached_drawable_layer == info.layer_idx &&
-            s_cached_drawable_frame == info.frame_num) {
-            *out_stamp = s_cached_drawable_stamp;
+        vp_layer_stamp_t *remembered = &s_layer_stamps[info.layer_idx];
+        if (remembered->valid && remembered->frame == info.frame_num) {
+            *out_stamp = remembered->stamp;
             if (out_pose_mode) {
                 *out_pose_mode = 1;
             }
@@ -974,10 +989,9 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
                           sampled_q[0], sampled_q[1], sampled_q[2], sampled_q[3]);
             }
             vphone_openxr_frame_stamp_encode(out_stamp, 0ull, sampled_serial, sampled_q);
-            s_cached_drawable_stamp = *out_stamp;
-            s_cached_drawable_layer = info.layer_idx;
-            s_cached_drawable_frame = info.frame_num;
-            s_have_cached_drawable_stamp = true;
+            remembered->stamp = *out_stamp;
+            remembered->frame = info.frame_num;
+            remembered->valid = true;
             if (out_pose_mode) {
                 *out_pose_mode = 1;
             }
@@ -1109,13 +1123,21 @@ static void vp_write_stamp_to_iosurface_cpu(void *iosurface,
     }
 }
 
+static float s_cur_left_tangents[4] = VPHONE_OPENXR_DEFAULT_LEFT_TANGENTS;
+static float s_cur_right_tangents[4] = VPHONE_OPENXR_DEFAULT_RIGHT_TANGENTS;
+#include "AxrpuckLayerTurn.h"
+
 static void vp_stamp_rendered_pose(const uint8_t *desc,
                                    void *metal_ctx,
                                    id dst_tex,
-                                   void *iosurface) {
+                                   void *iosurface,
+                                   const vphone_openxr_frame_stamp_t *aligned) {
     vphone_openxr_frame_stamp_t stamp;
     int pose_mode = 0;
-    if (!vp_resolve_rendered_pose_stamp(desc, &stamp, &pose_mode)) {
+    if (aligned) {
+        stamp = *aligned;
+        pose_mode = 1;
+    } else if (!vp_resolve_rendered_pose_stamp(desc, NULL, &stamp, &pose_mode)) {
         return;
     }
     /* Stamp the 320-pixel pose barcode via Metal blit on wakeboardd's serial
@@ -1135,8 +1157,6 @@ static void vp_stamp_rendered_pose(const uint8_t *desc,
     }
 }
 
-static float s_cur_left_tangents[4] = VPHONE_OPENXR_DEFAULT_LEFT_TANGENTS;
-static float s_cur_right_tangents[4] = VPHONE_OPENXR_DEFAULT_RIGHT_TANGENTS;
 static float s_cur_ipd_m = VPHONE_OPENXR_DEFAULT_IPD_M;
 static bool s_calib_published_once = false;
 
@@ -1492,6 +1512,8 @@ static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
     s_fill_descriptor_layers(rthmd, desc, 2u);
 
     vp_report_slices(desc);
+    vphone_openxr_frame_stamp_t aligned_stamp;
+    const bool aligned = vp_align_layers(desc, hmd + 0x36d0, &aligned_stamp);
     id temp_views[10];
     size_t temp_count = vp_rebind_stereo_layer_slice_views(desc, temp_views);
 
@@ -1575,7 +1597,7 @@ static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
     *(uint64_t *)(hmd + 0x32e0) = res.b;
 
     s_metal_end_capture_scope(hmd + 0x36d0);
-    vp_stamp_rendered_pose(desc, hmd + 0x36d0, dst_tex, iosurface);
+    vp_stamp_rendered_pose(desc, hmd + 0x36d0, dst_tex, iosurface, aligned ? &aligned_stamp : NULL);
     s_v201_submit_surface(hmd + 0x3770, iosurface, present_ticks);
 
     uint64_t t_end = mach_absolute_time();
