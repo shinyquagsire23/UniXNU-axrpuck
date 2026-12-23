@@ -108,7 +108,7 @@ void track(const uint8_t *sample) {
         }
     }
     double p[3], v[3];
-    axrpuck_place_step(&gPlace, le64(sample), gHead.q, p, v);
+    axrpuck_place_step(&gPlace, le64(sample), accel, gHead.q, p, v);
     AxrpuckPlaceMoment &m = gMoments[gMomentCount % AXRPUCK_PLACE_MOMENTS];
     m.ns = le64(sample);
     for (unsigned i = 0; i < 4; ++i) m.q[i] = float(gHead.q[i]);
@@ -574,7 +574,8 @@ void worker(void *, wait_result_t) {
     for (Transfer &t : gSyncIn) ok = ok && allocate(t);
     gMoments = static_cast<AxrpuckPlaceMoment *>(IOMallocZeroData(AXRPUCK_PLACE_MOMENTS * sizeof *gMoments));
     gKept = static_cast<AxrpuckCameraSample *>(IOMallocZeroData(kKeptSamples * sizeof *gKept));
-    ok = ok && gMoments && gKept;
+    gPlace.past = static_cast<AxrpuckPlaceFelt *>(IOMallocZeroData(AXRPUCK_PLACE_FELT * sizeof *gPlace.past));
+    ok = ok && gMoments && gKept && gPlace.past;
     if (!ok) printf("axrpuck glasses: no memory\n");
     else {startSound(); startCamera();}
     while (ok) {
@@ -684,7 +685,7 @@ static int glassesCamera SYSCTL_HANDLER_ARGS {
 // kern.axrpuck_place, written by the same program: an AxrpuckPlaceResult.
 static int glassesPlace SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-    static_assert(sizeof(AxrpuckPlaceResult) == 72);
+    static_assert(sizeof(AxrpuckPlaceResult) == 96);
     if (proc_suser(req->p)) return EPERM;
     if (!req->newptr || req->newlen != sizeof(AxrpuckPlaceResult)) return EINVAL;
     AxrpuckPlaceResult result;
@@ -692,7 +693,8 @@ static int glassesPlace SYSCTL_HANDLER_ARGS {
     if (error) return error;
     // Numbers only, and within reason: a head does not move at 20 m/s, nor 1 km away. NaN fails every comparison.
     bool good = result.yaw > -4 && result.yaw < 4;
-    for (unsigned i = 0; i < 3; ++i) good = good && result.p[i] > -1000 && result.p[i] < 1000 && result.v[i] > -20 && result.v[i] < 20;
+    for (unsigned i = 0; i < 3; ++i) good = good && result.p[i] > -1000 && result.p[i] < 1000 && result.v[i] > -20 && result.v[i] < 20 &&
+        result.accel[i] > -5 && result.accel[i] < 5;
     if (!good) return EINVAL;
     static uint32_t writing;
     if (__atomic_exchange_n(&writing, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
