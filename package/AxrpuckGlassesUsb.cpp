@@ -124,6 +124,20 @@ bool finish(Transfer &t, IOReturn status) {
 }
 void sent(void *, void *parameter, IOReturn status, uint32_t) {finish(*static_cast<Transfer *>(parameter), status);}
 
+// The glasses' word that the clocks agree (kind 3) can come minutes late: a boot had neither reprojection nor sound for 5732 answers
+// while the samples came stamped with our clock, 1.6 ms old (2026-12-22). So 100 samples in a row within 50 ms of it count as well,
+// as in monado-aura's aura_usb.c. Kind 4 only starts that count again: v255 took it as a veto, and waited just the same.
+uint32_t gTimely;
+void setSynced(uint32_t synced, const char *how) {
+    if (__atomic_exchange_n(&axrpuck_glasses_synced, synced, __ATOMIC_ACQ_REL) != synced)
+        printf("axrpuck glasses: clocks %s after %u answers%s\n", synced ? "agree" : "no longer agree", gAnswers, how);
+}
+void sampleTime(uint64_t stamped) {
+    if (__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_RELAXED)) return;
+    const int64_t age = int64_t(nowNs() - stamped);
+    const bool timely = stamped && age > -50000000 && age < 50000000;
+    if ((timely ? __atomic_add_fetch(&gTimely, 1u, __ATOMIC_RELAXED) : (__atomic_store_n(&gTimely, 0u, __ATOMIC_RELAXED), 0u)) >= 100) setSynced(1, " (from the samples' times)");
+}
 void syncReceived(void *, void *parameter, IOReturn status, uint32_t count) {
     Transfer &t = *static_cast<Transfer *>(parameter);
     const uint64_t arrived = nowNs();
@@ -139,9 +153,10 @@ void syncReceived(void *, void *parameter, IOReturn status, uint32_t count) {
                 submit(gSync.out, gDelay, kSyncBytes, sent);
             }
         } else if (kind == 3 || kind == 4) {
-            const uint32_t synced = kind == 3;
-            if (__atomic_exchange_n(&axrpuck_glasses_synced, synced, __ATOMIC_ACQ_REL) != synced)
-                printf("axrpuck glasses: clocks %s after %u answers\n", synced ? "agree" : "no longer agree", gAnswers);
+            static uint32_t refusals;
+            if (kind == 4 && ++refusals <= 5) printf("axrpuck glasses: they say the clocks do not agree (after %u answers)\n", gAnswers);
+            __atomic_store_n(&gTimely, 0u, __ATOMIC_RELAXED);
+            setSynced(kind == 3, "");
         }
     }
     submit(gSync.in, t, kPacket, syncReceived);
@@ -156,6 +171,7 @@ void imuReceived(void *, void *parameter, IOReturn status, uint32_t count) {
             gLastId = id;
             memcpy(gLastSample, t.bytes + at, kSample);
             track(gLastSample);
+            sampleTime(le64(gLastSample));
             ++gSamples;
             // Turning faster than 0.05 rad/s about any axis (a float's bits order like its magnitude): on a head, not on a desk.
             for (uint32_t axis = 0; axis < 3; ++axis)
@@ -390,7 +406,7 @@ void worker(void *, wait_result_t) {
             IOSleep(500);
             continue;
         }
-        gAnswers = gSamples = gGaps = 0;
+        gAnswers = gSamples = gGaps = gTimely = 0;
         axrpuck_head_reset(&gHead);
         __atomic_store_n(&gLost, 0u, __ATOMIC_RELEASE);
         printf("axrpuck glasses: interfaces 7 and 8 open\n");
