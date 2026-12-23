@@ -38,7 +38,8 @@ int axrpuck_glasses_head(double q[4], uint64_t *ns, double p[3], double v[3]);
 int axrpuck_glasses_place_at(uint64_t ns, float p[3]);  /* where visionOS was told that it is, at ns; 0 when that is not known (any more) */
 uint32_t axrpuck_glasses_lag_us(void);
 void axrpuck_glasses_lag(uint64_t ns);                 /* from the pose a picture was drawn for to its light: how far ahead the place is given */
-int axrpuck_place_test(void);                          /* boot-arg place-test=1, 10 s each: 1 the header's place sways, 2 no prediction, 3 as always; 0 off */
+int axrpuck_place_way(void);                           /* boot-arg place-way, what visionOS is told: 0 the neck's place, 1 the eyes' now, 2 the eyes' when the light comes */
+int axrpuck_place_test(void);                          /* boot-arg place-test=1, 10 s each: 1 the header's place sways, 2 the eyes' place now, 3 as place-way says; 0 off */
 void axrpuck_glasses_usb_start(void);         /* called once the USB host runs */
 void axrpuck_port0_reset(void);               /* AxrpuckAltmode.c: a hard reset of the display port's connector, like a replug (ucsi=1) */
 int axrpuck_dp_posing(void);                   /* AxrpuckDp.cpp: every frame carries a pose header */

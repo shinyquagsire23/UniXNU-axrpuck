@@ -131,6 +131,15 @@ static inline void axrpuck_place_ahead(const double p[3], const double v[3], dou
     if (ahead > 0.1) ahead = 0.1;
     for (int i = 0; i < 3; ++i) out[i] = p[i] + v[i] * ahead;
 }
+// The same without the way the eyes go round the neck when the head turns: only the neck's own way, from where the head looked ahead. That
+// swing is fast, visionOS shows it 60 to 110 ms late, and late it is worse than missing (the wearer, v274 to v277; without any place, turns
+// looked right). q: the head's; the eyes are about 9 cm above and before the joint.
+static inline void axrpuck_place_neck(const double p[3], const double q[4], double out[3]) {
+    static const double eyes[3] = {0, 0.09, -0.09};
+    double swing[3];
+    axrpuck_quat_rotate(q, eyes, swing);
+    for (int i = 0; i < 3; ++i) out[i] = p[i] - swing[i] + eyes[i];
+}
 // The moment closest to ns among the last ones; count: how many were written. Null when none is within 20 ms.
 static inline const struct AxrpuckPlaceMoment *axrpuck_place_find(const struct AxrpuckPlaceMoment *ring, uint32_t count, uint64_t ns) {
     const struct AxrpuckPlaceMoment *best = 0;

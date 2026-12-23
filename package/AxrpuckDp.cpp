@@ -1216,7 +1216,8 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     if (axrpuck_glasses_head(q, &at, place, speed) && int64_t(ns - at) < 100000000) {  // a sample may have come since ns was read
         if (at <= last) at = last + 1000000;
         axrpuck_pose_turn(&pose, q, at);
-        axrpuck_pose_move(&pose, place, speed);
+        const bool placed = axrpuck_place_way() != 0;       // with the neck's place the header has none, as before there was a tracker
+        if (placed) axrpuck_pose_move(&pose, place, speed);
         // A stereo picture says itself which pose it was drawn for (xr/AxrpuckXr.c), in the pixels this header covers. The last one
         // stays good while a new picture is being copied over it.
         static uint32_t drawn[4];
@@ -1233,7 +1234,7 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
             if (when != drawnNs) drawnNs = when && axrpuck_glasses_place_at(when, drawnAt) ? when : 0;
             if (stamped) {
                 memcpy(pose.render, drawn, sizeof drawn);
-                if (drawnNs) memcpy(pose.renderAt, drawnAt, sizeof drawnAt);   // not known: as if drawn where the head is now
+                if (drawnNs && placed) memcpy(pose.renderAt, drawnAt, sizeof drawnAt);   // not known: as if drawn where the head is now
                 if (when) axrpuck_glasses_lag(uint32_t(pose.illuminationUs - uint32_t(when / 1000)) * 1000ull);
                 if (axrpuck_place_test() == 1) {    // 3 cm to the head's right and left in 2 s: does the picture move with a head that is still?
                     const double phase = double(ns / 1000000 % 2000) / 2000, wave = phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase;

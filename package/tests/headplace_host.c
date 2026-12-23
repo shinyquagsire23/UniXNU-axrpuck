@@ -84,6 +84,12 @@ int main(void) {
     printf("50 ms later the head is up to %.1f mm further, with the place given ahead %.1f mm\n", behind * 1000, ahead * 1000);
     CHECK(ahead < behind / 3);
     axrpuck_place_ahead(p, v, -1, out); CHECK(out[0] == p[0]); axrpuck_place_ahead(p, v, NAN, out); CHECK(out[0] == p[0]); axrpuck_place_ahead(p, v, 9, out); CHECK(out[1] == p[1] + v[1] * 0.1);
+    // The neck's place: a head that turns about its neck stands, one that leans moves as much as it leans.
+    for (int n = 0; n < 200; ++n) {
+        const double eyes[3] = {0, 0.09, -0.09}, lean[3] = {0.2, -0.1, 0.3}, half = 0.004 * n; double at[3], turn[4] = {0, 0, 0, cos(half)};
+        turn[n & 1] = sin(half); axrpuck_quat_rotate(turn, eyes, at); for (int i = 0; i < 3; ++i) at[i] += lean[i] - eyes[i];
+        axrpuck_place_neck(at, turn, out); for (int i = 0; i < 3; ++i) CHECK(fabs(out[i] - lean[i]) < 1e-9);
+    }
     CHECK(worst < 0.005 && jump < 0.0002 && speed < 0.05 && by > 3 * worst);
     printf("PASS: place between results, corrections without jumps, heading, losing and finding the way, history\n");
     return 0;

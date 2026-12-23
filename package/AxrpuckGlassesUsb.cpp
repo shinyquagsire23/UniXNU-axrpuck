@@ -112,7 +112,9 @@ void track(const uint8_t *sample) {
     double p[3], v[3];
     axrpuck_place_step(&gPlace, le64(sample), accel, gHead.q, p, v);
     double ahead[3];
-    axrpuck_place_ahead(p, v, axrpuck_place_test() == 2 ? 0 : __atomic_load_n(&gLagUs, __ATOMIC_RELAXED) * 1e-6, ahead);
+    const int way = axrpuck_place_test() == 2 ? 1 : axrpuck_place_way();
+    if (way == 0 && gPlace.known) axrpuck_place_neck(p, gHead.q, ahead);
+    else axrpuck_place_ahead(p, v, way == 2 ? __atomic_load_n(&gLagUs, __ATOMIC_RELAXED) * 1e-6 : 0, ahead);
     AxrpuckPlaceMoment &m = gMoments[gMomentCount % AXRPUCK_PLACE_MOMENTS];
     m.ns = le64(sample);
     for (unsigned i = 0; i < 4; ++i) m.q[i] = float(gHead.q[i]);
@@ -646,6 +648,15 @@ void axrpuck_glasses_lag(uint64_t ns) {
     __atomic_store_n(&gLagUs, uint32_t(was ? was + (us - was) / 64 : us), __ATOMIC_RELAXED);
 }
 uint32_t axrpuck_glasses_lag_us(void) {return __atomic_load_n(&gLagUs, __ATOMIC_RELAXED);}
+int axrpuck_place_way(void) {
+    static uint32_t way = 3;
+    if (way == 3) {
+        uint32_t asked = 0;
+        PE_parse_boot_argn("place-way", &asked, sizeof asked);
+        way = asked < 3 ? asked : 0;
+    }
+    return int(way);
+}
 int axrpuck_place_test(void) {
     static uint32_t asked = 2;
     if (asked == 2) {
