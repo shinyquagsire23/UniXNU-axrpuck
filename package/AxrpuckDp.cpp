@@ -1101,7 +1101,45 @@ uint32_t gPoseRun;  // 1 while the pose pipe is on screen
 volatile uint8_t *gPictures;  // buffers 1 to 4
 uint32_t gFlip = AXRPUCK_FLIP_START, gFlips, gFlipsDropped;
 extern "C" void qcom_usb_debug_move_framebuffer(const volatile uint8_t *pixels) __attribute__((weak_import));
-volatile uint8_t *pictureAt(unsigned n) {return gPictures + (n - 1) * (size_t)kPictureStep;}
+// Compositor surfaces the display reads itself (axrpuck_dp_show_surface): pictures AXRPUCK_PICTURES and up. Each has 20 MiB of the
+// display domain's addresses below the framebuffer, with page tables of its own; it is mapped once and stays until reset, because a
+// surface comes back every few frames and an address that never changes needs no TLB maintenance.
+constexpr unsigned kSurfaces = 8;
+constexpr uint32_t kSurfaceIova = 0x80000000;
+static_assert(kSurfaceIova + kSurfaces * (uint64_t)kPictureStep <= kGopPa && kSurfaceIova >> 30 == kGopPa >> 30);
+struct Surface {IOMemoryDescriptor *memory; IOMemoryMap *map; IOBufferMemoryDescriptor *tables; uint64_t first; const volatile uint8_t *va;};
+Surface *gSurfaces;           // kSurfaces of them
+unsigned gSurfaceCount;
+void *gShowing;               // the display driver waits for its picture gShowingId to be on screen
+unsigned gShowingId;
+void *gShown;                 // it is: shownThread tells the driver
+uint32_t gShownCount;
+const volatile uint8_t *pictureAt(unsigned n) {
+    return n >= AXRPUCK_PICTURES ? gSurfaces[n - AXRPUCK_PICTURES].va : gPictures + (n - 1) * (size_t)kPictureStep;
+}
+uint32_t pictureIova(unsigned n) {
+    return n >= AXRPUCK_PICTURES ? kSurfaceIova + (n - AXRPUCK_PICTURES) * kPictureStep : kGopPa + n * kPictureStep;
+}
+// The driver's work loop may be held for long, so the pose thread leaves the call to this one.
+extern "C" void native_legacy_gpu_complete(void *display, int status);
+void shownThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "dp-shown");
+    for (;;) {
+        assert_wait(&gShown, THREAD_UNINT);
+        if (void *display = __atomic_exchange_n(&gShown, nullptr, __ATOMIC_ACQ_REL)) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+            thread_block(THREAD_CONTINUE_NULL);
+            native_legacy_gpu_complete(display, 0);
+        } else thread_block(THREAD_CONTINUE_NULL);
+    }
+}
+void surfaceShown() {
+    if (void *display = __atomic_exchange_n(&gShowing, nullptr, __ATOMIC_ACQ_REL)) {
+        ++gShownCount;
+        __atomic_store_n(&gShown, display, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gShown);
+    }
+}
 bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
 void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
@@ -1140,13 +1178,14 @@ void poseThread(void *, wait_result_t) {
     uint32_t written = 0, busy = 0;
     for (unsigned next = 1;; next ^= 1) {
         // The previous flush must have been taken: until then the buffer about to be written may still be on screen.
-        if (!__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) {IOSleep(20); continue;}
+        if (!__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) {surfaceShown(); IOSleep(20); continue;}
         unsigned waited = 0;
         while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 50) {IOSleep(1); ++waited;}
         if (waited == 50) {++busy; IOSleep(100);}
         else {
             uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), now;
             do now = axrpuck_flip_step(at); while (!__atomic_compare_exchange_n(&gFlip, &at, now, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+            if (axrpuck_flip_next(at) != AXRPUCK_NO_PICTURE && axrpuck_flip_next(at) == __atomic_load_n(&gShowingId, __ATOMIC_ACQUIRE)) surfaceShown();
             const unsigned coming = axrpuck_flip_next(now);
             const bool flip = coming != AXRPUCK_NO_PICTURE;
             poseWrite(next, gPoseAlways || __atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE), flip ? coming : axrpuck_flip_shown(now));
@@ -1154,7 +1193,7 @@ void poseThread(void *, wait_result_t) {
             wr(gMdp, kMdpDma0 + 2 * kMdpDmaStep + 0x14, kPosePa + next * kPoseStep);
             if (flip) {
                 for (unsigned eye = 0; eye < 2; ++eye)
-                    wr(gMdp, kMdpDma0 + eye * kMdpDmaStep + 0x14, kGopPa + coming * kPictureStep + eye * kEyeWidth * 4);
+                    wr(gMdp, kMdpDma0 + eye * kMdpDmaStep + 0x14, pictureIova(coming) + eye * kEyeWidth * 4);
                 bits |= kFlushDma[0] | kFlushDma[1];
                 if (&qcom_usb_debug_move_framebuffer) qcom_usb_debug_move_framebuffer(pictureAt(coming));
                 ++gFlips;
@@ -1162,7 +1201,8 @@ void poseThread(void *, wait_result_t) {
             wr(gMdp, kMdpCtl0 + 0x18, bits);
             ++written;
         }
-        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u pictures, %u never shown\n", written, busy, gFlips, gFlipsDropped);
+        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u pictures (%u without a copy), %u never shown; display smmu fsr %#x\n", written, busy, gFlips,
+            gShownCount, gFlipsDropped, gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0);
         IOSleep(8);
     }
 }
@@ -1559,7 +1599,7 @@ extern "C" volatile void *axrpuck_dp_draw_begin(uint64_t bytes, uint64_t stride,
     if (!gPictures || !axrpuck_dp_wide() || !__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) || width != gScreenWidth || height != gScreenHeight ||
         stride != gScreenWidth * 4 || bytes > kPictureStep) return nullptr;
     gDrawing = axrpuck_flip_free(__atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), gDrawn);
-    return pictureAt(gDrawing);
+    return gPictures + (gDrawing - 1) * (size_t)kPictureStep;
 }
 extern "C" void axrpuck_dp_draw_end(volatile void *, int good) {
     __asm__ volatile("dsb sy" ::: "memory");
@@ -1568,6 +1608,83 @@ extern "C" void axrpuck_dp_draw_end(volatile void *, int good) {
     uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE);
     while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_drawn(at, gDrawing), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
     if (axrpuck_flip_ready(at) != AXRPUCK_NO_PICTURE) ++gFlipsDropped;
+}
+// A compositor's surface, finished by the GPU: show it as it is, without a copy (the driver's native_legacy_gpu_offer). True: taken, and
+// native_legacy_gpu_complete follows once it is on screen, which is when the one before it is free again (early-retire=0). On the
+// driver's work loop, one at a time.
+static int surfaceSlot(IOMemoryDescriptor *memory, uint32_t bytes) {
+    static thread_t thread;
+    if (!gSurfaces) {
+        gSurfaces = static_cast<Surface *>(IOMallocZeroData(kSurfaces * sizeof *gSurfaces));
+        if (!gSurfaces || kernel_thread_start(shownThread, nullptr, &thread) != KERN_SUCCESS) return -1;
+    }
+    IOByteCount length = 0;
+    const uint64_t first = memory->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
+    for (unsigned n = 0; n < gSurfaceCount; ++n) if (gSurfaces[n].memory == memory && gSurfaces[n].first == first) return n;
+    if (gSurfaceCount == kSurfaces || !gDispDomain.live || !first || first & 4095) return -1;
+    Surface s = {};
+    s.first = first;
+    s.map = memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapWriteCombineCache);  // for the pose stamp and pictures over USB
+    s.tables = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+        IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), kGopBlocks * 4096, 0x0000fffffffff000ull);
+    if (!s.map || !s.tables || s.tables->prepare() != kIOReturnSuccess || memory->prepare() != kIOReturnSuccess) {
+        OSSafeReleaseNULL(s.map);
+        OSSafeReleaseNULL(s.tables);
+        return -1;
+    }
+    uint64_t *const pages = static_cast<uint64_t *>(s.tables->getBytesNoCopy());
+    const uint64_t tables = s.tables->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
+    bool good = tables && !(tables & 4095) && length >= kGopBlocks * 4096;
+    unsigned pieces = 0;
+    memset(pages, 0, kGopBlocks * 4096);
+    for (uint32_t at = 0; good && at < bytes;) {
+        const uint64_t pa = memory->getPhysicalSegment(at, &length, kIOMemoryMapperNone);
+        if (!pa || pa & 4095 || !length || (length & 4095 && at + length < bytes)) {good = false; break;}
+        ++pieces;
+        for (uint64_t end = at + length; at < end && at < bytes; at += 4096)
+            pages[at >> 12] = (pa + (length - (end - at))) | 0x0060000000000ec7ull;  // as the framebuffer's blocks: read only, not cached
+    }
+    if (!good) {
+        printf("axrpuck dp: a surface of %u bytes cannot be shown in place\n", bytes);
+        memory->complete();
+        OSSafeReleaseNULL(s.map);
+        OSSafeReleaseNULL(s.tables);
+        return -1;
+    }
+    const unsigned n = gSurfaceCount;
+    uint64_t *const l2 = static_cast<uint64_t *>(gDispTableMemory->getBytesNoCopy()) + 512 + (kSurfaceIova >> 21 & 511) + n * kGopBlocks;
+    for (uintptr_t a = (uintptr_t)pages; a < (uintptr_t)pages + kGopBlocks * 4096; a += 64) __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (unsigned b = 0; b < kGopBlocks; ++b) {
+        l2[b] = (tables + b * 4096) | 3;
+        __asm__ volatile("dc cvac, %0" :: "r"(&l2[b]) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    memory->retain();
+    s.memory = memory;
+    s.va = reinterpret_cast<const volatile uint8_t *>(s.map->getVirtualAddress());
+    gSurfaces[n] = s;
+    gSurfaceCount = n + 1;
+    printf("axrpuck dp: surface %u of the compositor is shown in place (%u pieces at %#llx)\n", n, pieces, first);
+    return n;
+}
+extern "C" void flush_dcache64(addr64_t address, unsigned count, int physical);
+bool axrpuck_dp_show_surface(void *display, IOMemoryDescriptor *memory, uint64_t stride, uint32_t width, uint32_t height) {
+    static uint32_t direct = 1;
+    static bool read;
+    if (!read) {PE_parse_boot_argn("dp-direct", &direct, sizeof direct); read = true;}  // 0: copy every picture
+    if (!direct || !gPictures || !axrpuck_dp_wide() || !__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) || width != gScreenWidth ||
+        height != gScreenHeight || stride != gScreenWidth * 4 || __atomic_load_n(&gShowing, __ATOMIC_ACQUIRE)) return false;
+    const int slot = surfaceSlot(memory, width * height * 4);
+    if (slot < 0) return false;
+    flush_dcache64(gSurfaces[slot].first, 4096, 1);  // the pose stamp is written by the CPU
+    const unsigned id = AXRPUCK_PICTURES + slot;
+    __atomic_store_n(&gShowingId, id, __ATOMIC_RELEASE);
+    __atomic_store_n(&gShowing, display, __ATOMIC_RELEASE);
+    uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE);
+    while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_drawn(at, id), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+    if (axrpuck_flip_ready(at) != AXRPUCK_NO_PICTURE) ++gFlipsDropped;
+    return true;
 }
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_wake(void) {
