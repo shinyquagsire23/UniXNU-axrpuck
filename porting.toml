@@ -99,7 +99,7 @@ configuration = ["adsp=2 ucsi=1 dp=4: the DPU scans a 60 Hz RGB framebuffer out 
 procedure = ["Boot with adsp=2 ucsi=1 dp=4 and a DisplayPort sink on port 0."]
 findings = ["Full-frame scanout needs RPMh bandwidth votes; without them the DPU underflows and CPU memory throughput collapses.", "The bootloader leaves UBWC and CDP state in DMA0 that must be cleared for a linear framebuffer.", "The compositor starts only with stand-ins for the headset's display services and the virtual RealityDevice product ID.", "RealityKit fills the second eye's slice only through vertex amplification.", "backboardd's sandbox maps no library from /usr/libexec, so the stereo library lives in the Metal driver's bundle."]
 completion = ["The visionOS Home View is visible on a DisplayPort sink."]
-limits = ["60 Hz only on the glasses.", "What is plugged in at start-up decides the mode; changing it needs a restart.", "Copies are not synchronized with scanout, so frames can tear."]
+limits = ["60 Hz only on the glasses.", "What is plugged in at start-up decides the mode; changing it needs a restart.", "The monitor has not been rechecked since pictures are flipped instead of copied."]
 next_action = ["Drive the glasses at 72 and 90 Hz (YUV 4:2:2)."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
@@ -164,7 +164,7 @@ configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that mea
 procedure = ["Boot with aud=1 and the audio add-on; trigger an interface sound and read the driver's peak meter."]
 findings = ["A union mount lists a replaced bundle twice, so VirtualAudio is mounted over its bundle, not its folder."]
 completion = ["Interface sounds are audible on the DisplayPort sink."]
-limits = ["Sound on the glasses' USB speakers is measured but nobody has listened yet.", "About 80 ms behind the picture, not reported to CoreAudio.", "Sound does not come back after the display is replugged."]
+limits = ["About 80 ms behind the picture, not reported to CoreAudio.", "Sound does not come back after the display is replugged."]
 next_action = ["Play media in an app; report the output latency."]
 evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
