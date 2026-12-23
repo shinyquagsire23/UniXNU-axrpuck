@@ -437,8 +437,9 @@ bool redriverDp() {
     // 4 lanes: all DP (0xf5). 2 lanes CC1: A,B DP and C,D USB (0xf3); CC2: A,B USB and C,D DP (0xf1).
     const uint8_t mode = gLanes == 4 ? 0xf5 : (gOrientation ? 0xf1 : 0xf3);
     int rc = i2cWrite(0x00, mode);
-    // AUX_SWITCH: the boot firmware leaves 0x03 (AUX off: the DPCD read timed out); Android runs with 0 (normal), never written there.
-    rc |= i2cWrite(0x09, 0x00);
+    // AUX_SWITCH: the boot firmware leaves 0x03 (AUX off: the DPCD read timed out). 0 normal, 1 swapped for a turned plug
+    // (AUX_NORMAL_VAL, AUX_FLIP_VAL in nb7vpq904m.c); Android has 0 on CC1. With 0 on CC2 the glasses never answered (v273, v274).
+    rc |= i2cWrite(0x09, gOrientation ? 0x01 : 0x00);
     for (unsigned ch = 0; ch < 4 && !rc; ++ch) {
         const bool isDp = gLanes == 4 || (gOrientation ? ch >= 2 : ch < 2);
         const Chan &c = isDp ? dp[ch] : usb[ch];
@@ -1477,6 +1478,12 @@ void stopStream() {
         IOSleep(40);
         wr(gMdp, kMdpIntf0 + 0x00, 0);
         IOSleep(40);
+    }
+    // A display that never answered never had its clocks on, and the link and pixel registers must not be touched without them: v274
+    // reset the puck about here.
+    if ((rd(gDisp, kDispLink) | rd(gDisp, kDispPixel0)) & (1u << 31)) {
+        printf("axrpuck dp: stopped, the link was not running (link %#x pixel %#x)\n", rd(gDisp, kDispLink), rd(gDisp, kDispPixel0));
+        return;
     }
     // Linux's order (dp_ctrl_push_idle, dp_ctrl_off): idle, main link off, then the controller's reset while the link clocks still run.
     // Without that reset the link block stays in its video state and the next training pattern never becomes ready (v230).
