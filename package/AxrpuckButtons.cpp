@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The puck's three buttons as the Apple Vision Pro's Digital Crown (boot-arg buttons): home presses it, volume up and down turn it.
+// The puck's three buttons, and the same three on the glasses, as the Apple Vision Pro's Digital Crown (boot-arg buttons): home presses it, volume up and down turn it.
 //
 //   buttons=0  off
 //   buttons=1  read the buttons and print changes only
@@ -21,6 +21,7 @@
 #include <IOKit/IOService.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
 #include "AxrpuckAdsp.h"
 #include "AxrpuckButtonSteps.h"
 
@@ -84,6 +85,7 @@ bool spmiPrepare() {
 
 uint32_t gMode = 2;
 uint32_t gInjected;   // the buttons held from the Mac (axrpuck_buttons_inject)
+uint32_t gGlasses;    // the buttons held on the glasses (kern.axrpuck_buttons)
 
 void submit(IOService *device, const char *name, uint8_t value) {
     uint8_t bytes[8] = {1, value};
@@ -110,7 +112,7 @@ void buttonsThread(void *, wait_result_t) {
         IOSleep(BUTTON_POLL_MS);
         if (spmiRead(kPon, kRealTime, &pon) || (down && spmiRead(kGpio, kRealTime, &gpio))) {++errors; continue;}
         errors = 0;
-        uint32_t raw = __atomic_load_n(&gInjected, __ATOMIC_RELAXED);
+        uint32_t raw = __atomic_load_n(&gInjected, __ATOMIC_RELAXED) | __atomic_load_n(&gGlasses, __ATOMIC_RELAXED);
         if (pon & 0x80) raw |= BUTTON_HOME;
         if (pon & 0x40) raw |= BUTTON_UP;
         if (down && !(gpio & 1)) raw |= BUTTON_DOWN;
@@ -133,6 +135,19 @@ void buttonsThread(void *, wait_result_t) {
 }
 
 }  // namespace
+
+// kern.axrpuck_buttons, for tools/puck_glassesd, which hears of the glasses' own buttons: the ones held now, 1 home, 2 volume up, 4 volume down.
+static int glassesButtons SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    int held = int(__atomic_load_n(&gGlasses, __ATOMIC_RELAXED));
+    const int error = sysctl_handle_int(oidp, &held, 0, req);
+    if (!error && req->newptr) {
+        __atomic_store_n(&gGlasses, uint32_t(held) & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN), __ATOMIC_RELAXED);
+        axrpuck_dp_wake();
+    }
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_buttons, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesButtons, "I", "");
 
 extern "C" void axrpuck_buttons_inject(uint32_t held) {__atomic_store_n(&gInjected, held & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN), __ATOMIC_RELAXED);}
 
