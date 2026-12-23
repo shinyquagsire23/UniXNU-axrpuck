@@ -850,6 +850,9 @@ uint32_t gScreenWidth = kEyeWidth, gScreenHeight = 1080;
 uint32_t gPicked;  // 1 once an EDID has picked the picture
 // The pose rows, two buffers of two lines each, at the end of the 20 MiB that the display can read.
 constexpr uint32_t kPosePa = kGopPa + (kGopBlocks << 21) - 0x10000, kPoseStride = AXRPUCK_POSE_PIXELS * 4, kPoseStep = 0x4000;
+// Pictures for the glasses go into four more buffers of the same size behind the first (axrpuck_flip_*).
+constexpr uint32_t kPictureStep = kGopBlocks << 21;
+static_assert(kGopPa + AXRPUCK_PICTURES * (uint64_t)kPictureStep <= 0xc1500000 && ((kGopPa >> 21) & 511) + AXRPUCK_PICTURES * kGopBlocks <= 512);
 static_assert(2 * kEyeWidth * 1200 * 4 <= kPosePa - kGopPa && 2 * kPoseStep <= 0x10000 && kPoseStep >= 2 * kPoseStride);
 
 // dispcc PLL1 (Lucid OLE, 600 MHz: clk_lucid_ole_pll_configure + alpha_pll_lucid_evo_enable with the niobe config) and the
@@ -979,7 +982,7 @@ bool smmuDisplayPhysical() {
 }
 
 // Private S1 domain for MDSS0's unsecure stream (SID 0x1c00, mask 0x2; AxrpuckSmmu.cpp). The tables map only the GOP framebuffer:
-// IOVA 0xb8000000 = PA, 10 x 2 MiB read-only non-cacheable blocks. Run-time tables: a static 8 KiB array grows __DATA into a
+// IOVA 0xb8000000 = PA, the picture buffers as 2 MiB read-only non-cacheable blocks. Run-time tables: a static 8 KiB array grows __DATA into a
 // retained prelink segment.
 IOBufferMemoryDescriptor *gDispTableMemory;
 AxrpuckSmmuDomain gDispDomain;
@@ -997,7 +1000,7 @@ bool dispDomainInstall() {
     uint64_t *t = reinterpret_cast<uint64_t *>(gDispTables);
     memset(gDispTables, 0, 8192);
     t[(kGopPa >> 30) & 3] = l2 | 3;
-    for (unsigned b = 0; b < kGopBlocks; ++b) t[512 + ((kGopPa >> 21) & 511) + b] = (uint64_t)(kGopPa + (b << 21)) | 0x0060000000000ec5ull;
+    for (unsigned b = 0; b < AXRPUCK_PICTURES * kGopBlocks; ++b) t[512 + ((kGopPa >> 21) & 511) + b] = (uint64_t)(kGopPa + (b << 21)) | 0x0060000000000ec5ull;
     for (uintptr_t a = (uintptr_t)gDispTables; a < (uintptr_t)gDispTables + 8192; a += 64)
         __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
@@ -1093,8 +1096,14 @@ void pipeFetch(unsigned n, uint32_t address, uint32_t w, uint32_t h, uint32_t st
 // next frame. The glasses' clock is not known yet, so the time is this side's uptime.
 Window gPoseRows, gStampRow;
 uint32_t gPoseRun;  // 1 while the pose pipe is on screen
+// The pictures (axrpuck_flip_*). A picture and the header of its pose go on screen with one flush: the glasses move every picture by
+// the difference between that pose and the head's, so a new picture under the old header jumps for a frame.
+volatile uint8_t *gPictures;  // buffers 1 to 4
+uint32_t gFlip = AXRPUCK_FLIP_START, gFlips, gFlipsDropped;
+extern "C" void qcom_usb_debug_move_framebuffer(const volatile uint8_t *pixels) __attribute__((weak_import));
+volatile uint8_t *pictureAt(unsigned n) {return gPictures + (n - 1) * (size_t)kPictureStep;}
 bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
-void poseWrite(unsigned buffer, bool valid) {
+void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
     AxrpuckPose pose;
     uint64_t ns;
@@ -1113,8 +1122,9 @@ void poseWrite(unsigned buffer, bool valid) {
         static uint32_t drawn[4];
         static bool stamped;
         if (gStampRow.va) {
+            const volatile uint32_t *const first = reinterpret_cast<const volatile uint32_t *>(picture ? pictureAt(picture) : gStampRow.va);
             uint32_t pixels[AXRPUCK_STAMP_PIXELS];
-            for (unsigned x = 0; x < AXRPUCK_STAMP_PIXELS; ++x) pixels[x] = rd(gStampRow, 4 * x);
+            for (unsigned x = 0; x < AXRPUCK_STAMP_PIXELS; ++x) pixels[x] = first[x];
             if (axrpuck_stamp_read(pixels, drawn)) stamped = true;
             if (stamped) memcpy(pose.render, drawn, sizeof drawn);
         }
@@ -1135,12 +1145,24 @@ void poseThread(void *, wait_result_t) {
         while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 50) {IOSleep(1); ++waited;}
         if (waited == 50) {++busy; IOSleep(100);}
         else {
-            poseWrite(next, gPoseAlways || __atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE));
+            uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), now;
+            do now = axrpuck_flip_step(at); while (!__atomic_compare_exchange_n(&gFlip, &at, now, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+            const unsigned coming = axrpuck_flip_next(now);
+            const bool flip = coming != AXRPUCK_NO_PICTURE;
+            poseWrite(next, gPoseAlways || __atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE), flip ? coming : axrpuck_flip_shown(now));
+            uint32_t bits = kFlushDma[2];
             wr(gMdp, kMdpDma0 + 2 * kMdpDmaStep + 0x14, kPosePa + next * kPoseStep);
-            wr(gMdp, kMdpCtl0 + 0x18, kFlushDma[2]);
+            if (flip) {
+                for (unsigned eye = 0; eye < 2; ++eye)
+                    wr(gMdp, kMdpDma0 + eye * kMdpDmaStep + 0x14, kGopPa + coming * kPictureStep + eye * kEyeWidth * 4);
+                bits |= kFlushDma[0] | kFlushDma[1];
+                if (&qcom_usb_debug_move_framebuffer) qcom_usb_debug_move_framebuffer(pictureAt(coming));
+                ++gFlips;
+            }
+            wr(gMdp, kMdpCtl0 + 0x18, bits);
             ++written;
         }
-        if (written == 60 || (written && written % 36000 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes\n", written, busy);
+        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u pictures, %u never shown\n", written, busy, gFlips, gFlipsDropped);
         IOSleep(8);
     }
 }
@@ -1279,7 +1301,8 @@ void dpuScanout() {
     }
     if (poseRow) {
         gPoseAlways = pose == 2;
-        poseWrite(0, gPoseAlways);
+        __atomic_store_n(&gFlip, (uint32_t)AXRPUCK_FLIP_START, __ATOMIC_RELEASE);
+        poseWrite(0, gPoseAlways, 0);
         pipeFetch(2, kPosePa, AXRPUCK_POSE_PIXELS, 2, kPoseStride, 0, 1, 0, 0);
         pipes |= 1u << 2;
     }
@@ -1517,9 +1540,34 @@ extern "C" void axrpuck_dp_choose_screen(void) {
         all.map->release();
         gScreenWidth = 2 * kEyeWidth;
         gScreenHeight = 1200;
+        unsigned flip = 1;
+        PE_parse_boot_argn("dp-flip", &flip, sizeof flip);  // 0: draw over the picture on screen, as before
+        if (flip) {
+            IODeviceMemory *memory = IODeviceMemory::withRange(kGopPa + kPictureStep, (AXRPUCK_PICTURES - 1) * (uint64_t)kPictureStep);
+            IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapWriteCombineCache) : nullptr;  // kept until reset
+            if (memory) memory->release();
+            if (map) gPictures = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
+            if (!gPictures) printf("axrpuck dp: the picture buffers do not map; drawing on screen\n");
+        }
     }
     printf("axrpuck dp: visionOS draws %ux%u (%s after %u ms)\n", gScreenWidth, gScreenHeight,
            !gPicked ? "no display" : glasses ? "glasses" : "monitor", tenths * 100);
+}
+// The display driver's copy (AxrpuckLegacyCopy.h), one at a time: where to draw the next picture (nullptr: the boot framebuffer), and done.
+static unsigned gDrawing, gDrawn;
+extern "C" volatile void *axrpuck_dp_draw_begin(uint64_t bytes, uint64_t stride, uint32_t width, uint32_t height) {
+    if (!gPictures || !axrpuck_dp_wide() || !__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) || width != gScreenWidth || height != gScreenHeight ||
+        stride != gScreenWidth * 4 || bytes > kPictureStep) return nullptr;
+    gDrawing = axrpuck_flip_free(__atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), gDrawn);
+    return pictureAt(gDrawing);
+}
+extern "C" void axrpuck_dp_draw_end(volatile void *, int good) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (!good || !__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) return;  // the glasses went away: they start with the boot framebuffer
+    gDrawn = gDrawing;
+    uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE);
+    while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_drawn(at, gDrawing), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+    if (axrpuck_flip_ready(at) != AXRPUCK_NO_PICTURE) ++gFlipsDropped;
 }
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_wake(void) {

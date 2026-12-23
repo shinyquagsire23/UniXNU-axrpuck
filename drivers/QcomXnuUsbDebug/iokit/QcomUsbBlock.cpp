@@ -565,6 +565,9 @@ void endFrames(const char *why)
 
 bool takeFrame()
 {
+  qcom_usb_framebuffer now;
+  if (qcom_usb_debug_framebuffer(&now) && now.width == frames.source.width && now.height == frames.source.height &&
+      now.stride == frames.source.stride && !(uintptr_t(now.pixels) & 15)) frames.source.pixels = now.pixels;  // the buffer on screen now
   const qcom_usb_framebuffer &from = frames.source;
   const uint32_t step = frames.reduction, red = from.format == QCOM_USB_BGRA8888 ? 16 : 0;
   frames.width = from.width / step;

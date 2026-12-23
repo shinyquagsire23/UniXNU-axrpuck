@@ -197,6 +197,8 @@ for i in range(BASE, len(slots)):
     else:
         header += f' virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque{i}();\n'
 header += f'}};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)=={abi["instance_size"]},"Actual original instance extent");\n'
+# The driver includes this header after its own copy functions: the glasses' picture buffers take their place there.
+header += f'#include "{ROOT / "kits/axrpuck/AxrpuckLegacyCopy.h"}"\n'
 (OUT / 'OriginalLegacyFramebufferABI.h').write_text(header)
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
 

@@ -151,4 +151,25 @@ static inline int axrpuck_stamp_read(const uint32_t pixels[AXRPUCK_STAMP_PIXELS]
     __builtin_memcpy(render, raw + AXRPUCK_STAMP_QUAT, 16);
     return 1;
 }
+
+/* Which picture buffer is where, in one word: on screen, flushed for the next refresh, drawn and waiting (0xff: none). Buffer 0 is the
+ * boot framebuffer, which is only shown before the first flip. The display driver draws into a buffer that is in none of the three
+ * places, and the pose thread moves it on together with the header of its pose. */
+enum {AXRPUCK_PICTURES = 5, AXRPUCK_NO_PICTURE = 0xff, AXRPUCK_FLIP_START = 0xffff00};
+static inline unsigned axrpuck_flip_shown(uint32_t at) {return at & 0xff;}
+static inline unsigned axrpuck_flip_next(uint32_t at) {return at >> 8 & 0xff;}
+static inline unsigned axrpuck_flip_ready(uint32_t at) {return at >> 16 & 0xff;}
+/* The buffer to draw into, the one that was drawn longest ago first. */
+static inline unsigned axrpuck_flip_free(uint32_t at, unsigned last) {
+    unsigned n = last;
+    do n = n % (AXRPUCK_PICTURES - 1) + 1; while (n == axrpuck_flip_shown(at) || n == axrpuck_flip_next(at) || n == axrpuck_flip_ready(at));
+    return n;
+}
+/* Drawn. One that was still waiting is dropped: the newer picture replaces it. */
+static inline uint32_t axrpuck_flip_drawn(uint32_t at, unsigned n) {return (at & 0xffff) | n << 16;}
+/* The last flush was taken: what it brought is on screen, and what waits goes next. */
+static inline uint32_t axrpuck_flip_step(uint32_t at) {
+    const unsigned shown = axrpuck_flip_next(at) == AXRPUCK_NO_PICTURE ? axrpuck_flip_shown(at) : axrpuck_flip_next(at);
+    return shown | axrpuck_flip_ready(at) << 8 | (uint32_t)AXRPUCK_NO_PICTURE << 16;
+}
 #endif

@@ -41,7 +41,7 @@ int qcom_usb_debug_register_screenshot(qcom_usb_screenshot_capture capture, void
 static int copy_fixed(void *cookie, uint8_t *rgb, size_t capacity,
                        uint32_t *width, uint32_t *height)
 {
-    const struct qcom_usb_framebuffer *fb = cookie;
+    const struct qcom_usb_framebuffer now = *(const struct qcom_usb_framebuffer *)cookie, *fb = &now;
     if (!dimensions(fb->width, fb->height) || (uint64_t)fb->width * fb->height * 3 > capacity) return 0;
     for (uint32_t y = 0; y < fb->height; ++y) {
         const volatile uint8_t *row = fb->pixels + (size_t)y * fb->stride;
@@ -82,6 +82,11 @@ int qcom_usb_debug_replace_framebuffer(const struct qcom_usb_framebuffer *fb, ui
     pixels = old; pixels_capacity = old_capacity;
     __atomic_store_n(&provider_state, state, __ATOMIC_RELEASE);
     return 0;
+}
+void qcom_usb_debug_move_framebuffer(const volatile uint8_t *pixels_now)
+{
+    if (!pixels_now || __atomic_load_n(&provider_state, __ATOMIC_ACQUIRE) != 2u || provider != copy_fixed) return;
+    __atomic_store_n(&fixed.pixels, pixels_now, __ATOMIC_RELEASE);
 }
 int qcom_usb_debug_framebuffer(struct qcom_usb_framebuffer *fb)
 {

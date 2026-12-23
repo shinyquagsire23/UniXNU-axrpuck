@@ -41,6 +41,14 @@ int main(int argc, char **argv)
         assert(!qcom_usb_shot_info(&info) && qcom_usb_debug_framebuffer(&now) && now.width == 3);
         assert(qcom_usb_shot_capture(10) == 1 && qcom_usb_shot_info(&info) && info.bytes == 9);
         assert(qcom_usb_shot_peek(data, sizeof(data), &offset) == 9 && !memcmp(data, "\7\10\11\4\5\6\1\2\3", 9));
+        /* The same layout in another buffer (double buffering). */
+        const uint8_t other[] = {1,1,1,255,2,2,2,255,3,3,3,255};
+        qcom_usb_debug_move_framebuffer(0);
+        assert(qcom_usb_debug_framebuffer(&now) && now.pixels == wide);
+        qcom_usb_debug_move_framebuffer(other);
+        assert(qcom_usb_debug_framebuffer(&now) && now.pixels == other && now.width == 3);
+        assert(qcom_usb_shot_capture(11) == 1 && qcom_usb_shot_peek(data, sizeof(data), &offset) == 9);
+        assert(!memcmp(data, "\1\1\1\2\2\2\3\3\3", 9));
         puts("PASS fixed BGRA adapter, size validation and one-time registration"); return 0;
     }
     assert(!qcom_usb_debug_register_screenshot(0, 0));

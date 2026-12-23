@@ -129,13 +129,42 @@ static void stamps(void) {
     assert(!axrpuck_stamp_read(pixels, got));
 }
 
+/* Every order of drawing, finishing and refreshing: never drawn over while on screen or on its way there, and the newest one arrives. */
+static uint32_t gSeen[1u << 24 >> 5];
+static unsigned gStates;
+static void flipWalk(uint32_t at, unsigned drawing, unsigned last, unsigned depth) {
+    const unsigned shown = axrpuck_flip_shown(at), next = axrpuck_flip_next(at), ready = axrpuck_flip_ready(at);
+    assert(shown < AXRPUCK_PICTURES && shown != next && (next == AXRPUCK_NO_PICTURE || next != ready));
+    assert(!drawing || (drawing != shown && drawing != next && drawing != ready));
+    const uint32_t key = shown | (next & 7) << 3 | (ready & 7) << 6 | drawing << 9 | last << 12;
+    if (gSeen[key >> 5] >> (key & 31) & 1) return;
+    gSeen[key >> 5] |= 1u << (key & 31);
+    ++gStates;
+    assert(depth < 4000);
+    if (drawing) {
+        const uint32_t done = axrpuck_flip_drawn(at, drawing);
+        assert(axrpuck_flip_next(axrpuck_flip_step(done)) == drawing && axrpuck_flip_shown(axrpuck_flip_step(axrpuck_flip_step(done))) == drawing);
+        flipWalk(done, 0, drawing, depth + 1);
+    } else {
+        const unsigned n = axrpuck_flip_free(at, last);
+        assert(n >= 1 && n < AXRPUCK_PICTURES);
+        flipWalk(at, n, last, depth + 1);
+    }
+    flipWalk(axrpuck_flip_step(at), drawing, last, depth + 1);
+}
+static void flips(void) {
+    flipWalk(AXRPUCK_FLIP_START, 0, 0, 0);
+    assert(gStates > 50);
+}
+
 int main(void) {
     stamps();
+    flips();
     picks();
     monitorAsBefore();
     glassesAsAndroid();
     clocks();
     pose();
-    puts("PASS: mode choice, monitor and glasses timing, clocks, pose header");
+    puts("PASS: mode choice, monitor and glasses timing, clocks, pose header, flips");
     return 0;
 }

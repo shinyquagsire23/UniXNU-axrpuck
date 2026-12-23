@@ -46,6 +46,8 @@ int qcom_usb_debug_register_framebuffer(const struct qcom_usb_framebuffer *frame
 /* The same, also over a framebuffer registered before (a display that changed its size), with a new snapshot buffer. Not over another
  * capture provider. The caller keeps nothing of it on success and everything on failure. */
 int qcom_usb_debug_replace_framebuffer(const struct qcom_usb_framebuffer *framebuffer, uint8_t *buffer, size_t bytes);
+/* The registered framebuffer's picture is in another buffer of the same size and layout now (double buffering). Nothing without one. */
+void qcom_usb_debug_move_framebuffer(const volatile uint8_t *pixels);
 /* The registered fixed scanout, for the block bridge's frames. Returns 0 when there is none (or a custom provider). */
 int qcom_usb_debug_framebuffer(struct qcom_usb_framebuffer *framebuffer);
 #ifdef __cplusplus
