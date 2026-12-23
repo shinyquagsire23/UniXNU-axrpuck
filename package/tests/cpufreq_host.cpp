@@ -27,6 +27,16 @@ int main() {
     uint32_t rows[kLutRows];
     Table t, l3;
     fill(rows, kCpu, kCpuRows);
+    CHECK(!memoryFor(0) && !memoryFor(546) && memoryFor(547)->ddr == 547200 && memoryFor(2700)->ddr == 2092800);
+    CHECK(memoryFor(4224)->ddr == 4224000 && memoryFor(99999)->llcc == 1066000);
+    for (const MemoryRow &row : kMemory) {   // the votes (unit 4200000, MC0 width 16 on 4 B, SH0 width 64 on 16 B) fit their 14 bits
+        CHECK(uint64_t(row.ddr) * 4 * 16 / 4 * 1000 / 4200000 <= 0x3fff && uint64_t(row.llcc) * 16 * 64 / 16 * 1000 / 4200000 <= 0x3fff);
+    }
+    {
+        uint32_t at = 0, steps = 0;
+        do {at = nextInWalk(at, 19); ++steps;} while (at);
+        CHECK(steps == 1u << 19);
+    }
     CHECK(decode(rows, t) && t.count == kCpuRows);
     for (unsigned i = 0; i < kCpuRows; ++i) CHECK(t.khz[i] == kCpu[i]);
     CHECK(levelFor(t, 0) == 16 && levelFor(t, 2707) == 16 && levelFor(t, 2706) == 15);

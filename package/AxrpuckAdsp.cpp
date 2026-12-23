@@ -322,6 +322,20 @@ extern "C" int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t b
     return rc;
 }
 
+// MC0 and SH0 hold one active-set vote for all of apps, so the last writer would drop the other's need. Thread context.
+extern "C" int axrpuck_memory_vote(unsigned who, uint32_t ddr, uint32_t llcc) {
+    static uint32_t need[2][2];
+    static bool busy;
+    if (who > 1) return -22;
+    while (__atomic_exchange_n(&busy, true, __ATOMIC_ACQUIRE)) IOSleep(1);
+    need[who][0] = ddr;
+    need[who][1] = llcc;
+    int rc = axrpuck_rpmh_bcm_vote("MC0", need[0][0] > need[1][0] ? need[0][0] : need[1][0], 4, 0);
+    rc |= axrpuck_rpmh_bcm_vote("SH0", need[0][1] > need[1][1] ? need[0][1] : need[1][1], 16, 0);
+    __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
+    return rc;
+}
+
 namespace {
 // The AOSS load_state message, under the lock word the GPU's ACD message takes.
 int loadState() {

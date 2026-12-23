@@ -44,6 +44,8 @@ extern volatile uint32_t axrpuck_dp_drops;   /* reports without HPD: the sink le
 /* One RPMh active vote by cmd-db name (AxrpuckAdsp.cpp): arc 0 = VRM {value mV, mode, enable}, arc 1 = ARC level >= value (vlvl). */
 int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);
 int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable);
+/* What the display (who 0) and the CPUs (who 1) need of DDR (MC0) and the LLCC (SH0), in kBps; the larger of the two is voted. */
+int axrpuck_memory_vote(unsigned who, uint32_t ddr, uint32_t llcc);
 /* AxrpuckDp.cpp: the DisplayPort output (boot-arg dp); started with the DSP. */
 void axrpuck_dp_start(void);
 /* Whether the video stream runs; the audio packets and clock recovery of the controller, switched on for a PCM stream (0, or -1 with

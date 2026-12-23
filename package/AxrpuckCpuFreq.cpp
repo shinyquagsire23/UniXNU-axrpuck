@@ -6,13 +6,16 @@
 //   cf=2            requests the highest row of each domain's table, and the matching L3 row
 //   cf=<MHz>        (300 and up) the same with the highest row at or below that frequency
 //   cfl=0           leaves the L3 request alone
+//   ddr=<MHz>       (needs cf) also asks for this DDR frequency and Android's LLCC frequency for it (rows in NiobeCpuFreq.h), through
+//                   the same two RPMh bandwidth votes the display makes; off by default, dropped while the CPU sensors are hot
+//   ddr-ab=<s>      switches that request on and off every so many seconds, to compare, and measures the memory each time
 //
 // The hardware is Qualcomm's EPSS, two domains (NiobeCpuFreq.h has the registers, their niobe sources and the policy). A request is a
 // row index of the table the firmware wrote; only indices of a table that decoded are ever written, and the firmware sets the voltage.
 // Android's driver writes the same registers. Nothing here outlasts a reset: a boot of Android starts from its own firmware state.
 // The voted level is fixed (no load governor): the cores' clocks stop in WFI. Every 500 ms the thread reads the CPU temperature
 // sensors (tsens0) and lowers the request while they are hot; without a valid reading it does not raise it. The firmware's own limits stay
-// active under this. DDR and LLCC votes are not touched.
+// active under this. Without ddr=, DDR and LLCC votes are not touched.
 //
 // Reports ("axrpuck cpufreq: ..."): at start, 5 s and 30 s later, then every minute, and each change the heat makes. In
 // "d0 run 1363 vote 6@1363 act 640/1290": run is the domain's running frequency now (it can drop while the whole cluster idles), vote
@@ -23,6 +26,7 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "NiobeCpuFreq.h"
+#include "AxrpuckAdsp.h"
 
 // ArmCpu.cpp's per-core start and interrupt counters.
 extern volatile uint32_t armcpu_smp_step[8], armcpu_smp_fail[8], armcpu_core_timer[8], armcpu_core_sgi[8], armcpu_smp_running;
@@ -232,6 +236,49 @@ void report(int32_t t) {
 
 uint64_t nowUs() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns / 1000;}
 
+uint32_t gDdrMHz, gDdrSwap;
+
+// Nanoseconds a load takes that has to wait for the one before it, over 32 MiB in an order no prefetcher follows, in tenths; and MB/s of
+// a copy between two halves of it.
+void measureMemory(const char *when) {
+    constexpr unsigned kBits = 19, kLoads = 300000;
+    constexpr size_t kLine = 64, kBytes = kLine << kBits;
+    uint8_t *buffer = static_cast<uint8_t *>(IOMallocData(kBytes));
+    if (!buffer) {printf("axrpuck memory: no buffer to measure with\n"); return;}
+    for (uint32_t i = 0; i < 1u << kBits; ++i) *reinterpret_cast<uint64_t *>(buffer + i * kLine) = nextInWalk(i, kBits);
+    uint64_t at = 0, ns = 0, copy = 0;
+    uint64_t began = mach_absolute_time();
+    for (unsigned n = 0; n < kLoads; ++n) at = *reinterpret_cast<volatile uint64_t *>(buffer + at * kLine);
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    began = mach_absolute_time();
+    memcpy(buffer + kBytes / 2, buffer, kBytes / 2);
+    absolutetime_to_nanoseconds(mach_absolute_time() - began, &copy);
+    IOFreeData(buffer, kBytes);
+    printf("axrpuck memory %s: %llu.%llu ns a load, copy %llu MB/s (%llu)\n", when, ns / kLoads, ns * 10 / kLoads % 10,
+           copy ? kBytes / 2 * 1000ull / copy : 0, at);
+}
+
+// Every step. The display's own votes come about 20 s after the start, so this begins after them.
+void memoryStep(unsigned step, int32_t t) {
+    constexpr unsigned kFirst = 60000 / kStepMs;
+    static bool hot, on;
+    const MemoryRow *row = memoryFor(gDdrMHz);
+    if (!row || step < kFirst) return;
+    if (t == kNoTemperature || t >= kStepDown) hot = true;
+    else if (t <= kStepUp) hot = false;
+    const unsigned swap = gDdrSwap * 1000 / kStepMs;
+    const bool want = !hot && !(swap && (step - kFirst) / swap % 2);
+    if (step != kFirst && want == on) return;
+    if (step == kFirst) measureMemory("as it was");
+    on = want;
+    printf("axrpuck memory: %s DDR %u MHz, LLCC %u MHz\n", on ? "requesting" : "releasing", row->ddr / 1000, row->llcc / 1000);
+    IOSleep(100);   // the line leaves the device first
+    const int rc = axrpuck_memory_vote(1, on ? row->ddr * 4 : 0, on ? row->llcc * 16 : 0);
+    IOSleep(20);
+    if (rc) printf("axrpuck memory: vote failed (%d)\n", rc);
+    measureMemory(on ? "raised" : "released");
+}
+
 void cpufreqThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "cpufreq");
     gTsens = mapWindow(kTsens0);
@@ -254,6 +301,7 @@ void cpufreqThread(void *, wait_result_t) {
             printf("axrpuck cpufreq: d%u row %u to %u (%u MHz) at %s C\n", d, before, level, mhz(c.table, level), text);
         }
         if (gDomain[0].voting || gDomain[1].voting) requestL3();
+        memoryStep(step, t);
         sampleCycles(0);
         const uint64_t began = nowUs();
         IOSleep(kStepMs);
@@ -269,6 +317,8 @@ extern "C" void axrpuck_cpufreq_start(void) {
     if (!PE_parse_boot_argn("cf", &gMode, sizeof gMode) || !gMode) return;
     if (__atomic_exchange_n(&started, true, __ATOMIC_ACQ_REL)) return;
     PE_parse_boot_argn("cfl", &gL3Allowed, sizeof gL3Allowed);
+    PE_parse_boot_argn("ddr", &gDdrMHz, sizeof gDdrMHz);
+    PE_parse_boot_argn("ddr-ab", &gDdrSwap, sizeof gDdrSwap);
     if (gMode != 1 && !raising()) {printf("axrpuck cpufreq: cf=%u is neither 1, 2 nor a frequency in MHz, read only\n", gMode); gMode = 1;}
     printf("axrpuck cpufreq: cf=%u l3 %u\n", gMode, gL3Allowed);
     thread_t thread = nullptr;

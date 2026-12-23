@@ -89,6 +89,20 @@ inline int l3LevelFor(const Table &t, uint32_t khz) {
 // request, from 100.0 C the lowest row; back up one row per four steps in a row at 75.0 C or less. Without a valid reading: no
 // more than the boot request.
 constexpr int32_t kNoTemperature = INT32_MIN;
+// The DDR frequencies (niobe.dts ddr-freq-table) with the LLCC frequency Android's memlat tables pair with the same CPU speed, in kHz.
+struct MemoryRow {uint32_t ddr, llcc;};
+constexpr MemoryRow kMemory[] = {{547200, 300000}, {768000, 466500}, {2092800, 600000}, {2736000, 806000}, {3187200, 806000},
+                                 {3686400, 933000}, {4224000, 1066000}};
+// The highest row at or below `mhz`, or null.
+inline const MemoryRow *memoryFor(uint32_t mhz) {
+    const MemoryRow *best = nullptr;
+    for (const MemoryRow &row : kMemory)
+        if (row.ddr / 1000 <= mhz) best = &row;
+    return best;
+}
+// The next element of a walk that visits all 2^bits elements before it repeats (multiplier 1 mod 4, odd step).
+inline uint32_t nextInWalk(uint32_t i, unsigned bits) {return (i * 1664525u + 1013904223u) & ((1u << bits) - 1);}
+
 constexpr int32_t kStepDown = 850, kPanic = 1000, kStepUp = 750;   // deci-degrees C
 constexpr unsigned kCoolSteps = 4;
 struct Heat {unsigned cool;};

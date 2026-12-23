@@ -1392,8 +1392,7 @@ void dpuScanout() {
     const uint32_t ddr = stereo ? gPicture->khz / 1000 * 2000 / 310 * 1000 : 800000, fabric = stereo ? 2 * ddr : 2500000;
     int bw = axrpuck_rpmh_bcm_vote("SH1", 0, 0, 1);
     bw |= axrpuck_rpmh_bcm_vote("ACV", 0, 0, 1);
-    bw |= axrpuck_rpmh_bcm_vote("MC0", ddr, 4, 0);
-    bw |= axrpuck_rpmh_bcm_vote("SH0", fabric, 16, 0);
+    bw |= axrpuck_memory_vote(0, ddr, fabric);
     bw |= axrpuck_rpmh_bcm_vote("MM0", fabric, 32, 0);
     if (bw) {printf("axrpuck dp: bandwidth vote failed (%d); not fetching\n", bw); return;}
     cpuCopyRate("before scanout");
