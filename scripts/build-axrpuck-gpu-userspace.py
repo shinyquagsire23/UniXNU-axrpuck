@@ -58,7 +58,8 @@ SPLICE = {
 TAIL = ['freedreno-a831-gpu-id.patch', 'turnip-darwin-submit-dsb.patch', 'turnip-darwin-shared-wc.patch',
         'turnip-early-large-constants.patch', 'turnip-a831-cche-after-ucche.patch', 'turnip-a831-linear-storage.patch',
         'turnip-a831-no-generic-clear.patch', 'turnip-darwin-oom-log.patch', 'turnip-a831-quad-control.patch',
-        'turnip-darwin-cs-chunk-refused.patch', 'turnip-fragment-barycentric.patch']
+        'turnip-darwin-cs-chunk-refused.patch', 'turnip-fragment-barycentric.patch', 'ir3-mad-mixed-size-delay.patch',
+        'nir-vote-whole-ballot.patch']
 
 
 def run(*command, **kwargs):

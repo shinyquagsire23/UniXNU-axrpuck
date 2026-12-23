@@ -1,0 +1,145 @@
+ir3: a mad's last source gets no late read when its register size differs
+
+A value written as a full register and read as a half one needs 3 more cycles.
+ir3 took 2 of them back when the reader is a mad and the value its last source,
+and the mad then used what was in the register before: far water in visionOS's
+Bora Bora environment had blocks with a wrong green channel. A check with
+65536 values on the Adreno 831 gets 65280 of them wrong with 4 cycles in
+between. The legalizer keeps separate ready times for that source now.
+
+diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -3401,6 +3401,11 @@
+     */
+    struct ir3_nop_state non_alu_nop;
+ 
++   /* When a mad reading the given full/half register as its last source can
++    * start. The late read of that source is already taken off, where it counts.
++    */
++   struct ir3_nop_state mad_last_nop;
++
+    /* When p0.x-w, a0.x, and a1.x are ready. */
+    unsigned pred_ready[4];
+    unsigned addr_ready[2];
+diff --git a/src/freedreno/ir3/ir3_delay.c b/src/freedreno/ir3/ir3_delay.c
+--- a/src/freedreno/ir3/ir3_delay.c
++++ b/src/freedreno/ir3/ir3_delay.c
+@@ -108,8 +108,14 @@
+        */
+       bool mismatched_half = (assigner->dsts[0]->flags & IR3_REG_HALF) !=
+                              (consumer->srcs[n]->flags & IR3_REG_HALF);
+-      unsigned penalty = mismatched_half ? 3 : 0;
+-      return compiler->delay_slots.alu_to_alu + penalty -
++      /* The late read of a mad's last source doesn't make up for any of that
++       * penalty: on a830/a831 a mad.f16 reading half of a full register there
++       * gets the old value with 4 cycles in between.
++       */
++      if (mismatched_half)
++         return compiler->delay_slots.alu_to_alu + 3;
++
++      return compiler->delay_slots.alu_to_alu -
+              ir3_src_read_delay(compiler, consumer, n);
+    }
+ }
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -422,6 +422,14 @@
+             MAX2(state->non_alu_nop.half_ready[i],
+                  MAX2(pstate->non_alu_nop.half_ready[i], pstate->cycle) -
+                     pstate->cycle);
++         state->mad_last_nop.full_ready[i] =
++            MAX2(state->mad_last_nop.full_ready[i],
++                 MAX2(pstate->mad_last_nop.full_ready[i], pstate->cycle) -
++                    pstate->cycle);
++         state->mad_last_nop.half_ready[i] =
++            MAX2(state->mad_last_nop.half_ready[i],
++                 MAX2(pstate->mad_last_nop.half_ready[i], pstate->cycle) -
++                    pstate->cycle);
+       }
+    }
+ 
+@@ -472,11 +480,18 @@
+       (is_flow(n) && (n->opc != OPC_JUMP) && (n->opc != OPC_BR) &&
+            (n->opc != OPC_BRAA) && (n->opc != OPC_BRAO));
+ }
++
++enum nop_consumer {
++   NOP_CONSUMER_NON_ALU,
++   NOP_CONSUMER_ALU,
++   NOP_CONSUMER_MAD_LAST, /* the last source of a mad, which is read late */
++   NOP_CONSUMER_COUNT,
++};
+ 
+ static unsigned *
+ get_ready_slot(struct ir3_legalize_state *state,
+                struct ir3_register *reg, unsigned num,
+-               bool consumer_alu, bool matching_size)
++               enum nop_consumer consumer, bool matching_size)
+ {
+    if (reg->flags & IR3_REG_PREDICATE) {
+       assert(num == reg->num);
+@@ -488,7 +503,8 @@
+    if (reg->num == regid(REG_A0, 1))
+       return &state->addr_ready[1];
+    struct ir3_nop_state *nop =
+-      consumer_alu ? &state->alu_nop : &state->non_alu_nop;
++      consumer == NOP_CONSUMER_MAD_LAST ? &state->mad_last_nop :
++      consumer == NOP_CONSUMER_ALU ? &state->alu_nop : &state->non_alu_nop;
+    assert(!(reg->flags & IR3_REG_SHARED));
+    if (reg->flags & IR3_REG_HALF) {
+       if (matching_size) {
+@@ -529,12 +545,17 @@
+ 
+       unsigned elems = post_ra_reg_elems(src);
+       unsigned num = post_ra_reg_num(src);
++      bool mad_last = n == 2 && (is_mad(instr->opc) || is_madsh(instr->opc));
++      enum nop_consumer consumer = mad_last ? NOP_CONSUMER_MAD_LAST :
++                                   is_alu(instr) ? NOP_CONSUMER_ALU :
++                                   NOP_CONSUMER_NON_ALU;
+       unsigned src_cycle =
+-         state->cycle + ir3_src_read_delay(compiler, instr, n);
++         state->cycle +
++         (mad_last ? 0 : ir3_src_read_delay(compiler, instr, n));
+ 
+       for (unsigned elem = 0; elem < elems; elem++, num++) {
+          unsigned ready_cycle =
+-            *get_ready_slot(state, src, num, is_alu(instr), true);
++            *get_ready_slot(state, src, num, consumer, true);
+          delay = MAX2(delay, MAX2(ready_cycle, src_cycle) - src_cycle);
+ 
+          /* Increment cycle for ALU instructions with (rptN) where sources are
+@@ -585,10 +606,11 @@
+          if (!(dst->flags & IR3_REG_RELATIV) && !(dst->wrmask & (1 << elem)))
+             continue;
+ 
+-         for (unsigned consumer_alu = 0; consumer_alu < 2; consumer_alu++) {
++         for (enum nop_consumer consumer = 0; consumer < NOP_CONSUMER_COUNT;
++              consumer++) {
+             for (unsigned matching_size = 0; matching_size < 2; matching_size++) {
+                unsigned *ready_slot =
+-                  get_ready_slot(state, dst, num, consumer_alu, matching_size);
++                  get_ready_slot(state, dst, num, consumer, matching_size);
+ 
+                if (!ready_slot)
+                   continue;
+@@ -608,9 +630,17 @@
+                   if (!matching_size)
+                      continue;
+                } else {
+-                  delay = (consumer_alu && matching_size)
++                  delay = (consumer != NOP_CONSUMER_NON_ALU && matching_size)
+                              ? compiler->delay_slots.alu_to_alu
+                              : compiler->delay_slots.non_alu;
++
++                  /* A mad reads its last source late, which makes up for some
++                   * of the delay, but only if the sizes match: on a830/a831 a
++                   * mad.f16 with half of a full register there gets the old
++                   * value with 4 cycles in between.
++                   */
++                  if (consumer == NOP_CONSUMER_MAD_LAST && matching_size)
++                     delay -= compiler->delay_slots.cat3_src2_read;
+                }
+ 
+                if (!matching_size) {

@@ -1,0 +1,21 @@
+nir/lower_subgroups: votes look at the whole ballot (as upstream Mesa does)
+
+With a ballot of several words the comparison was a vector, of which only the
+first word's result was used: quad_any() was false and quad_all() true for every
+fiber above 31, half of a fragment wave on the Adreno 831.
+
+diff --git a/src/compiler/nir/nir_lower_subgroups.c b/src/compiler/nir/nir_lower_subgroups.c
+--- a/src/compiler/nir/nir_lower_subgroups.c
++++ b/src/compiler/nir/nir_lower_subgroups.c
+@@ -1020,7 +1020,10 @@
+       ballot = nir_iand(b, ballot, mask);
+    }
+ 
+-   return all ? nir_ieq_imm(b, ballot, 0) : nir_ine_imm(b, ballot, 0);
++   nir_def *zero = nir_imm_zero(b, options->ballot_components,
++                                options->ballot_bit_size);
++   return all ? nir_ball_iequal(b, ballot, zero)
++              : nir_bany_inequal(b, ballot, zero);
+ }
+ 
+ static nir_def *
