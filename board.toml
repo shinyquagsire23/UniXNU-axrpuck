@@ -104,6 +104,8 @@ unique_chip_id = "required"
 # 10 GiB (patches/xnu-12377/niobe-memory-window.patch). 4 GiB ran out when backboardd compiled its shaders again after a Turnip
 # change (v216); with 5.75 GiB an environment left 7 to 58 MiB free, and the next one did not load (v269).
 owned_memory_size = "0x280000000"
+# DarwinBoot lists the largest free runs outside the window here; the GPU's buffer pool takes one (package/AxrpuckGpuBoard.cpp).
+owned_memory_outside_ranges = 8
 # Bridge root: the OS partition of tools/puck_usbdisk's composite disk (GPT partition GUID uuid5(NS, "partition\0OS\0size")
 # of the visionOS 24N124 System image). IOGUIDPartitionScheme publishes it as the "UUID" of disk0s1; APFS mounts the
 # container through it. Overrides the OS profile's volume UUID.
