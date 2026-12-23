@@ -7,8 +7,9 @@
 //   thermal=1  read only: every TSENS sensor at start and a summary every 30 s; the fan's PMIC GPIOs and the MAX31760's
 //              registers once
 //   thermal=2  (default) then the fan on: pm8550ve GPIO 6 (the MAX31760's supply, maxim,pwr-en-gpio) and GPIO 7 (its driver,
-//              maxim,driver-en-gpio) driven high. The MAX31760 keeps its power-on mode (automatic control from its look-up table)
-//              unless fan-pwm=N (0-255) selects direct control at duty N/255 (CR2 bit 0 DFC, PWMR 0x50)
+//              maxim,driver-en-gpio) driven high. The MAX31760 is set up as the vendor's max31760_fan.c does (CR1 0x19, CR2 0x11 with
+//              direct control, CR3 0x31 for the one fan there is); its power-on state looks for two fans and ran this one at full speed
+//              with the board at 43 C. The duty (PWMR 0x50) follows the hottest sensor (AxrpuckFanCurve.h); fan-pwm=N (0-255) fixes it
 //
 // Sources (reference only): the niobe Android DT (tmp/android-dt/fdt.dts): tsens0-2 TM at 0xc228000/0xc229000/0xc22a000 with
 // 15/13/6 sensors, the GPU zones gpuss-0..7 (trips 95/115/125 C); max31760@50 on i2c@898000 with fan-num 1; pm8550ve (SID 5)
@@ -22,6 +23,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckAdsp.h"
+#include "AxrpuckFanCurve.h"
 
 namespace {
 
@@ -190,7 +192,8 @@ void summary() {
     printf("axrpuck thermal: max C tsens0 %s tsens1 %s tsens2 %s gpu %s\n", text[0], text[1], text[2], gpu);
 }
 
-constexpr int32_t kFanDue = 500;   // deci-degrees C: the controller's own table turns the fan from about 39 C on
+AxrpuckFan gCurve;
+int gDuty = -1;    // what was last written, 0-255
 bool gFanUp;   // both pins were driven and the controller answered
 int32_t hottest() {
     int32_t most = INT32_MIN;
@@ -199,16 +202,22 @@ int32_t hottest() {
             if (sensor(c, n) > most) most = sensor(c, n);
     return most;
 }
+bool fanDuty() {
+    const int duty = gPwm >= 0 ? gPwm : axrpuck_fan_step(&gCurve, hottest()) * 255 / 100;
+    if (duty != gDuty) gDuty = axrpuck_i2c_write(kFan, 0x50, uint8_t(duty)) ? -1 : duty;
+    return gDuty >= 0;
+}
 void fanStart() {
     const bool power = gpioHigh(0);
     IOSleep(50);
     if (power) fanReport("powered");
-    if (power && gFanSeen && gPwm >= 0) {
-        uint8_t cr2 = 0;
-        if (axrpuck_i2c_read(kFan, 0x01, &cr2, 1) == 1) {
-            const int rc = axrpuck_i2c_write(kFan, 0x50, uint8_t(gPwm)) | axrpuck_i2c_write(kFan, 0x01, uint8_t(cr2 | 1u));
-            printf("axrpuck thermal: direct pwm %d/255 rc %d\n", gPwm, rc);
-        }
+    bool ready = false;
+    if (power && gFanSeen) {
+        gDuty = -1;
+        ready = fanDuty();      // the duty first: CR2 hands control over to it
+        const int rc = axrpuck_i2c_write(kFan, 0x00, 0x19) | axrpuck_i2c_write(kFan, 0x02, 0x31) | axrpuck_i2c_write(kFan, 0x01, 0x11);
+        ready = ready && !rc;
+        printf("axrpuck thermal: fan set up, duty %d/255 rc %d\n", gDuty, rc);
     }
     const bool driver = power && gpioHigh(1);
     gFanUp = false;
@@ -216,7 +225,7 @@ void fanStart() {
     IOSleep(2000);
     gFanSeen = false;
     fanReport(driver ? "fan on" : "fan driver off");
-    gFanUp = driver && gFanSeen;
+    gFanUp = driver && ready && gFanSeen;
 }
 
 void thermalThread(void *, wait_result_t) {
@@ -241,14 +250,15 @@ void thermalThread(void *, wait_result_t) {
     if (gMode >= 2 && spmi) fanStart();
     for (unsigned tick = 0;; ++tick) {
         summary();
-        // The controller lets the fan stand while it is cool; it is started again only when its pins or its bus failed, or when it
-        // should turn and does not.
         if (gFanSeen && tick % 4 == 3) fanReport("now");
-        if (gMode >= 2 && spmi && (!gFanUp || (gFanSeen && tick % 4 == 3 && !gFanRpm && hottest() > kFanDue))) {
+        if (gMode >= 2 && spmi && (!gFanUp || (gPwm != 0 && tick % 4 == 3 && !gFanRpm))) {
             printf("axrpuck thermal: the fan does not run, starting it again\n");
             fanStart();
         }
-        IOSleep(30000);
+        for (unsigned n = 0; n < 15; ++n) {
+            if (gFanUp && !fanDuty()) gFanUp = false;
+            IOSleep(2000);
+        }
     }
 }
 
