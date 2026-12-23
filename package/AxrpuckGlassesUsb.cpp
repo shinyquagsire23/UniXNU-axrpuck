@@ -550,6 +550,9 @@ void cameraThread(void *, wait_result_t) {
         for (unsigned i = 0; __atomic_load_n(&c.inFlight, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(10);
         printf("axrpuck camera: off after %u pictures, %u transfers left\n", c.stream.good, c.inFlight);
         if (c.inFlight) break;
+        IOLockLock(c.lock);
+        c.fresh = 0;        // a picture nobody took would be the first one of the next time, however old
+        IOLockUnlock(c.lock);
         IOSleep(500);
     }
     thread_terminate(current_thread());
