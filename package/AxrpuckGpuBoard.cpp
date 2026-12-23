@@ -75,7 +75,9 @@ void fillBoard(Adreno830Board *b)
     // to the next free slot when a preferred one is taken.
     b->slot_gpu=0;b->slot_lpac=3;b->slot_gmu=1;b->cb_gpu=0;b->cb_gmu=2;
     b->smmu_actlr=AXRPUCK_GPU_SMMU_ACTLR;
-    b->pool_mib=256;   // of the 2 GiB window the payload gives XNU (board.toml owned_memory_size)
+    // Of the 5.75 GiB the payload gives XNU (board.toml owned_memory_size). With 256 an environment filled it, and the rest of its
+    // buffers came as single pages until the table of mapped ranges was full. Halved when there is no such block.
+    b->pool_mib=1024;
     b->qfprom_speedbin_offset=AXRPUCK_GPU_QFPROM_SPEEDBIN_OFFSET;b->speedbin_bits=AXRPUCK_GPU_SPEEDBIN_BITS;
     b->speedbin_shift=AXRPUCK_GPU_SPEEDBIN_SHIFT;
     b->power_variant=Sm8750GpuVariantNiobe;   // Lucid OLE GPU_CC_PLL0, no demet branch (Sm8750GpuPower.h)
