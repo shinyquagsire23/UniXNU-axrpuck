@@ -448,7 +448,7 @@ struct Camera {
     IOLock *lock;
     uint32_t fresh, inFlight, lost, busy, asked, lostSamples, keptRead;
     uint64_t wantedNs;
-    AxrpuckCameraHead head;
+    AxrpuckCameraHead *head;       // its own memory: too large for a typed allocation
 };
 Camera *gCamera;
 
@@ -556,7 +556,8 @@ void cameraThread(void *, wait_result_t) {
 }
 void startCamera() {
     gCamera = IOMallocType(Camera);        // zeroed
-    gCamera->lock = IOLockAlloc();
+    gCamera->head = static_cast<AxrpuckCameraHead *>(IOMallocZeroData(sizeof(AxrpuckCameraHead)));
+    if (gCamera->head) gCamera->lock = IOLockAlloc();      // without the lock nothing starts and nobody reads
     thread_t thread = nullptr;
     if (gCamera->lock && kernel_thread_start(cameraThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else printf("axrpuck camera: not started\n");
@@ -657,7 +658,7 @@ static int glassesCamera SYSCTL_HANDLER_ARGS {
     AxrpuckCameraTimes times;
     if (!error && !axrpuck_camera_times(c->reading, &times)) error = EAGAIN;
     if (!error) {
-        AxrpuckCameraHead &h = c->head;
+        AxrpuckCameraHead &h = *c->head;
         const uint32_t end = __atomic_load_n(&gKeptCount, __ATOMIC_ACQUIRE);
         uint32_t from = c->keptRead;
         if (end - from > AXRPUCK_CAMERA_SAMPLES) from = end - AXRPUCK_CAMERA_SAMPLES;
