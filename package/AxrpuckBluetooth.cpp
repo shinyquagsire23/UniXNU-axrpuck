@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Bluetooth of the puck's WCN7850, boot argument bt=<n>. Off without it. Each number does what the ones below it do, and one step more:
+//   1 prints what the boot chain left (always-on registers only, writes nothing)
+//   2 powers the controller, asks for its version over the UART and switches it off again (needs wcn-allow=1)
+//   3 loads its patch and NVM with UniXNU's QcaBluetooth, reports the result, services it for ten seconds and switches it off
+// Step 3 needs a kernel with that driver linked (scripts/axrpuck_wireless.py, AXRPUCK_QCABT) and the puck's own files hmtbtfw20.tlv and
+// hmtnv20.* in /private/var/ngpu/fw/bt. Nothing is connected to visionOS's bluetoothd yet.
+//
+// The UART is serial engine 2 of QUP wrapper 3 (DT alias hsuart0, qup_uart@c88000; gcc-niobe.c for its clocks). That Bluetooth sits on
+// it is an inference: it is the only four-wire UART, with the wake-up byte of the controller's protocol. Step 2 settles it: it moves a
+// few bytes through the engine's FIFO, without DMA or interrupts. Step 3's glue follows UniXNU-sheng's BluetoothProbe.cpp
+// (BSD-2-Clause-Patent, the UniXNU contributors).
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include "AxrpuckAdsp.h"
+#include "AxrpuckWireless.h"
+#if AXRPUCK_HAVE_QCABT
+extern "C" {
+#include "qbt.h"
+#include "qbt_geni.h"
+}
+#endif
+
+extern "C" volatile int32_t native_adsp_stats[16];
+extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
+extern "C" int armcpu_spi_mask(uint32_t intid, bool masked);
+extern volatile uint32_t axrpuck_wifi_settled;
+
+namespace {
+unsigned gStage;
+AxrpuckWindow gUart, gWrapper;
+bool gClocked;   // the engine's registers may be touched
+constexpr uint64_t kUart = 0xc88000, kWrapper = 0xcc0000;
+// GCC, from 0x100000 (gcc-niobe.c: gcc_qupv3_wrap3_core_clk, _core_2x_clk, gcc_qupv3_wrap_3_m_ahb_clk, _s_ahb_clk, gcc_qupv3_wrap3_s2_clk).
+constexpr uint32_t kVoteCore = 0x52018, kVoteAhb = 0x52010, kVoteEngine = 0x52008, kRoot = 0x19158;
+constexpr uint32_t kHalts[] = {0x233dc, 0x233e0, 0x233e4, 0x233f4, 0x1914c}, kClkOff = 1u << 31;
+// The engine (public GENI register names: qcom_geni_serial.c, geni-se.h).
+constexpr uint32_t kForceDefault = 0x20, kOutput = 0x24, kStatus = 0x40, kMClk = 0x48, kSClk = 0x4c, kFwRevision = 0x68, kClkSel = 0x7c,
+                   kLoopback = 0x22c, kByteGran = 0x254, kDmaMode = 0x258, kTxCfg = 0x25c, kTxPack0 = 0x260, kTxPack1 = 0x264, kTxWord = 0x268,
+                   kTxStop = 0x26c, kTxLen = 0x270, kRxCfg = 0x280, kRxPack0 = 0x284, kRxPack1 = 0x288, kRxWord = 0x28c, kRxStale = 0x294,
+                   kTxParity = 0x2a4, kRxParity = 0x2a8, kManualRfr = 0x2ac, kMCmd = 0x600, kMCtrl = 0x604, kMIrq = 0x610, kMIrqClear = 0x618,
+                   kSCmd = 0x630, kSCtrl = 0x634, kSIrq = 0x640, kSIrqClear = 0x648, kTxFifo = 0x700, kRxFifo = 0x780, kRxFifoStatus = 0x804,
+                   kIrqEnable = 0xe1c, kHwParam1 = 0xe28;
+constexpr uint32_t kMActive = 1u, kSActive = 1u << 12, kStart = 1u << 27, kReceive = kStart | 1u << 7 /* RTS under the engine's control */, kAbort = 1u << 1, kDone = 1u;
+
+void lines(bool uart) {   // DT qupv3_se14: active, or plain pins while the controller is off
+    axrpuck_pin(AXRPUCK_PIN_BT_CTS, axrpuck_pin_cfg(AXRPUCK_PULL_NONE, uart, 2, false), -1);
+    axrpuck_pin(AXRPUCK_PIN_BT_RTS, axrpuck_pin_cfg(AXRPUCK_PULL_DOWN, uart, 2, false), -1);
+    axrpuck_pin(AXRPUCK_PIN_BT_TX, axrpuck_pin_cfg(AXRPUCK_PULL_UP, uart, 2, false), -1);
+    axrpuck_pin(AXRPUCK_PIN_BT_RX, axrpuck_pin_cfg(uart ? AXRPUCK_PULL_NONE : AXRPUCK_PULL_DOWN, uart, 2, false), -1);
+}
+void enable(bool on) {   // bt_en_active / bt_en_sleep
+    axrpuck_pin(AXRPUCK_PIN_BT_EN, on ? axrpuck_pin_cfg(AXRPUCK_PULL_UP, 0, 16, true) : axrpuck_pin_cfg(AXRPUCK_PULL_DOWN, 0, 2, true), on);
+}
+
+bool clocks() {
+    if (!axrpuck_gcc_vote(kVoteAhb, 1u << 30 | 1u << 31, true) || !axrpuck_gcc_vote(kVoteCore, 3, true) ||
+        !axrpuck_gcc_vote(kVoteEngine, 1u << 27, true)) return false;
+    for (const uint32_t halt : kHalts)
+        if (!gAxrpuckGcc.wait(halt, kClkOff, 0, 5)) {
+            printf("axrpuck bt: clock %#x stays off (%#x)\n", halt, gAxrpuckGcc.rd(halt));
+            return false;
+        }
+    return gClocked = gUart.map(kUart, 0x4000) && gWrapper.map(kWrapper, 0x2000);
+}
+// The engine's own root clock, by hand instead of through the hardware's table of rates. Only while the engine is idle.
+bool sourceRate(const struct axrpuck_uart_rate *r) {
+    const AxrpuckWindow &g = gAxrpuckGcc;
+    g.update(kRoot + 0x14, 1, 0);
+    g.update(kRoot + 0x08, 0xffff, r->m);
+    g.update(kRoot + 0x0c, 0xffff, ~(uint32_t(r->n) - r->m) & 0xffff);
+    g.update(kRoot + 0x10, 0xffff, ~uint32_t(r->n) & 0xffff);
+    g.update(kRoot + 0x04, 0x10371f, 2u << 12 | 6u << 8 | 1u);   // dual edge, GPLL0's half, undivided
+    g.update(kRoot, 0, 1);
+    return g.wait(kRoot, 1, 0, 5);
+}
+bool stopEngine() {
+    gUart.wr(kIrqEnable, 0);
+    if (gUart.rd(kStatus) & (kMActive | kSActive)) {
+        gUart.wr(kMCtrl, kAbort);
+        gUart.wr(kSCtrl, kAbort);
+        if (!gUart.wait(kStatus, kMActive | kSActive, 0, 10)) return false;
+    }
+    gUart.wr(kMIrqClear, ~0u);
+    gUart.wr(kSIrqClear, ~0u);
+    return true;
+}
+
+// Off, both supplies' order and the times of btpower.c: BT_EN low for 50 ms, high, 50 ms to start. The rails were voted before.
+int powerOn() {
+    if (!axrpuck_wireless_windows()) return ENOMEM;
+    if (const int rc = axrpuck_wcn_rails()) return rc;
+    lines(false);
+    enable(false);
+    IOSleep(100);
+    if (!clocks()) return EIO;
+    const uint32_t firmware = gUart.rd(kFwRevision);
+    printf("axrpuck bt: engine firmware %#x, wrapper %#x, status %#x, parameters %#x, SW_CTRL %d\n", firmware, gWrapper.rd(4), gUart.rd(kStatus),
+           gUart.rd(kHwParam1), axrpuck_pin_level(AXRPUCK_PIN_SW_CTRL));
+    if ((firmware >> 8 & 0xff) != 2) return ENXIO;   // the boot firmware gave this engine no UART program
+    if (!stopEngine()) return ETIMEDOUT;
+    return 0;
+}
+void connect() {   // the controller out of reset, its lines connected
+    enable(true);
+    IOSleep(60);
+    lines(true);
+    printf("axrpuck bt: BT_EN 1, SW_CTRL %d, CTS %d RX %d\n", axrpuck_pin_level(AXRPUCK_PIN_SW_CTRL), axrpuck_pin_level(AXRPUCK_PIN_BT_CTS),
+           axrpuck_pin_level(AXRPUCK_PIN_BT_RX));
+}
+void powerOff() {   // the lines and BT_EN are already low when the clocks never ran
+    if (!gClocked) return;
+    (void)stopEngine();
+    lines(false);
+    enable(false);
+    gClocked = false;
+    axrpuck_gcc_vote(kVoteEngine, 1u << 27, false);
+}
+
+int version() {
+    const struct axrpuck_uart_rate *r = axrpuck_uart_rate(115200);
+    if (!sourceRate(r)) return EIO;
+    const uint32_t divider = axrpuck_uart_divider(r) << 4 | 1u;
+    const struct {uint32_t reg, value;} setup[] = {
+        {kOutput, 0x7f}, {kForceDefault, 1}, {kDmaMode, 0}, {kByteGran, 0}, {kLoopback, 0},
+        {kTxPack0, 0x4380e}, {kTxPack1, 0xc3e0e}, {kRxPack0, 0x4380e}, {kRxPack1, 0xc3e0e},   // four bytes a word, low byte first
+        {kTxWord, 8}, {kRxWord, 8}, {kTxStop, 0}, {kTxParity, 0}, {kRxParity, 0}, {kTxCfg, 0}, {kRxCfg, 0}, {kRxStale, 160},
+        {kMClk, divider}, {kSClk, divider}, {kClkSel, 0}, {kManualRfr, 0}};
+    for (const auto &s : setup) gUart.wr(s.reg, s.value);
+    connect();
+    gUart.wr(kMIrqClear, ~0u);
+    gUart.wr(kSIrqClear, ~0u);
+    gUart.wr(kSCmd, kReceive);
+    uint8_t in[256];
+    size_t have = 0;
+    axrpuck_bt_version v = {};
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        uint32_t words[2] = {};
+        memcpy(words, kAxrpuckBtVersion, sizeof kAxrpuckBtVersion);
+        gUart.wr(kTxLen, sizeof kAxrpuckBtVersion);
+        gUart.wr(kMCmd, kStart);
+        for (const uint32_t w : words) gUart.wr(kTxFifo, w);
+        const bool sent = gUart.wait(kMIrq, kDone, kDone, 50);
+        gUart.wr(kMIrqClear, ~0u);
+        for (unsigned ms = 0; ms < 1000; ++ms) {
+            const uint32_t status = gUart.rd(kRxFifoStatus);
+            const unsigned count = status & 0x1ffffff, last = status >> 28 & 7;
+            for (unsigned i = 0; i < count && i < 64; ++i) {
+                const uint32_t w = gUart.rd(kRxFifo);
+                const unsigned bytes = i + 1 == count && (status >> 31) && last ? last : 4;
+                for (unsigned b = 0; b < bytes && b < 4 && have < sizeof in; ++b) in[have++] = uint8_t(w >> 8 * b);
+            }
+            if (axrpuck_bt_version_find(in, have, &v)) {
+                printf("axrpuck bt: controller product %#x SoC %#x ROM %#x patch %#x\n", v.product, v.soc, v.rom, v.patch);
+                return 0;
+            }
+            IOSleep(1);
+        }
+        char hex[3 * 24 + 1] = "";
+        for (size_t i = 0; i < have && i < 24; ++i) snprintf(hex + 3 * i, 4, "%02x ", in[i]);
+        printf("axrpuck bt: no answer, try %u: sent %d, %zu bytes back: %s; irq %#x/%#x status %#x\n", attempt + 1, sent, have, hex,
+               gUart.rd(kMIrq), gUart.rd(kSIrq), gUart.rd(kStatus));
+        if (sent) continue;
+        if (!stopEngine()) break;   // CTS holds the command back: the controller is not there or not awake
+        gUart.wr(kSCmd, kReceive);
+    }
+    return ETIMEDOUT;
+}
+
+#if AXRPUCK_HAVE_QCABT
+constexpr uint32_t kInterrupt = 32 + 73, kDmaBase = 0x40000000;   // DT: SPI 0x49; qcom,iommu-dma-addr-pool
+constexpr uint16_t kStream = 0x123;                               // qupv3_3 iommus
+AxrpuckDma gDma;
+struct qbt *gCore;
+struct qbt_geni gGeni;
+uint32_t gPending;
+bool gAttached;
+
+uint64_t nowNs(void *) {uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns;}
+void wake(void *) {
+    __atomic_store_n(&gPending, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(&gPending));
+}
+void waitUntil(void *, uint64_t deadline) {
+    const uint64_t now = nowNs(nullptr), latest = now + 20000000;   // the interrupt may be missed: look at least every 20 ms
+    if (deadline > latest) deadline = latest;
+    if (deadline <= now || __atomic_exchange_n(&gPending, 0u, __ATOMIC_ACQ_REL)) return;
+    uint64_t absolute = 0;
+    nanoseconds_to_absolutetime(deadline, &absolute);
+    assert_wait_deadline(reinterpret_cast<event_t>(&gPending), THREAD_UNINT, absolute);
+    if (__atomic_exchange_n(&gPending, 0u, __ATOMIC_ACQ_REL)) clear_wait(current_thread(), THREAD_AWAKENED);
+    else thread_block(THREAD_CONTINUE_NULL);
+}
+uint32_t engineRead(void *, uint32_t reg) {return gUart.rd(reg);}
+void engineWrite(void *, uint32_t reg, uint32_t value) {gUart.wr(reg, value);}
+void barrier(void *) {__asm__ volatile("dsb sy" ::: "memory");}
+void sync(void *, const struct qbt_dma_buffer *, size_t, bool, bool) {barrier(nullptr);}   // the wrapper is coherent (DT dma-coherent)
+void irqMask(void *, bool masked) {if (gAttached) (void)armcpu_spi_mask(kInterrupt, masked);}
+void interrupt(void *) {qbt_geni_irq(&gGeni);}
+size_t uartReceived(void *, const uint8_t *p, size_t n) {return qbt_receive(gCore, p, n);}
+size_t uartWrite(void *, const uint8_t *p, size_t n) {return qbt_geni_write(&gGeni, p, n);}
+bool uartDrained(void *) {return qbt_geni_drained(&gGeni);}
+int uartFlow(void *, bool on) {qbt_geni_set_flow(&gGeni, on); return 0;}
+int uartClock(void *, bool on) {return on ? 0 : -EBUSY;}   // no wake-up through the RX pin yet: the clock stays on
+void pump(void *) {
+    if (qbt_geni_service(&gGeni)) wake(nullptr);
+    if (gGeni.state == QBT_GENI_FAILED) qbt_fail(gCore, gGeni.error);
+}
+int quiesce() {
+    const uint64_t end = nowNs(nullptr) + 40000000;
+    for (;;) {
+        const int e = qbt_geni_quiesce(&gGeni);
+        if (!e || (e != -EINPROGRESS && e != -EBUSY)) return e;
+        pump(nullptr);
+        if (gGeni.state == QBT_GENI_STOPPED) return 0;
+        if (nowNs(nullptr) >= end) return -ETIMEDOUT;
+        waitUntil(nullptr, qbt_geni_deadline(&gGeni) < end ? qbt_geni_deadline(&gGeni) : end);
+    }
+}
+int uartSpeed(void *, uint32_t baud) {
+    const struct axrpuck_uart_rate *r = axrpuck_uart_rate(baud);
+    if (!r) return -EINVAL;
+    int e = quiesce();
+    if (!e && !sourceRate(r)) e = -EIO;
+    if (!e) e = qbt_geni_set_rate(&gGeni, baud, r->hz, 16);
+    if (!e) e = qbt_geni_resume(&gGeni);
+    return e;
+}
+void *allocate(void *, size_t n) {return IOMallocData(n);}
+void release(void *, void *p, size_t n) {IOFreeData(p, n);}
+size_t toHost(void *, const uint8_t *, size_t n) {return n;}   // nobody listens yet
+int firmwareGet(void *, const char *path, const uint8_t **data, size_t *size) {
+    const char *name = axrpuck_bt_file(path);
+    if (!name) return -ENOENT;
+    char full[96];
+    snprintf(full, sizeof full, "/private/var/ngpu/fw/bt/%s", name);
+    uint8_t *bytes = nullptr;
+    uint64_t n = 0;
+    const int rc = axrpuck_fw_load(full, &bytes, &n);
+    printf("axrpuck bt: file %s: %s, %llu bytes\n", name, rc ? "missing" : "read", n);
+    if (rc) return -ENOENT;
+    *data = bytes;
+    *size = static_cast<size_t>(n);
+    return 0;
+}
+void firmwarePut(void *, const uint8_t *data, size_t n) {axrpuck_fw_free(const_cast<uint8_t *>(data), n);}
+void logLine(void *, int level, const char *line) {
+    char text[160];
+    strlcpy(text, line, sizeof text);
+    axrpuck_hide_addresses(text);
+    if (level <= 6) printf("axrpuck bt: %s\n", text);
+}
+
+int patch() {
+    if (!axrpuck_dma_create("bluetooth", kStream, kDmaBase, 2u << 20, &gDma)) return ENOMEM;
+    if (!gAttached) {
+        const int rc = armcpu_spi_attach(kInterrupt, false, interrupt, nullptr, nullptr, nullptr);
+        printf("axrpuck bt: interrupt %u: %d\n", kInterrupt, rc);
+        gAttached = rc == 0;
+        irqMask(nullptr, true);
+    }
+    struct qbt_dma_buffer tx = {gDma.va, gDma.base, QBT_GENI_TX_SIZE}, rx[QBT_GENI_RX_COUNT];
+    for (unsigned i = 0; i < QBT_GENI_RX_COUNT; ++i) {
+        const uint32_t at = 0x2000 + i * 0x1000;
+        rx[i] = {gDma.va + at, uint64_t(gDma.base) + at, QBT_GENI_RX_SIZE};
+    }
+    const struct qbt_geni_ops engine = {nullptr, engineRead, engineWrite, barrier, sync, nowNs, irqMask, wake, uartReceived};
+    static const struct qbt_platform platform = {nullptr, allocate, release, nowNs, uartWrite, uartDrained, uartSpeed, uartFlow, uartClock, pump,
+                                                 waitUntil, toHost, firmwareGet, firmwarePut, logLine, nullptr};
+    uint8_t address[6];
+    if (axrpuck_wireless_chip_id("unixnu-bluetooth", address)) return ENOENT;
+    if (!gCore) gCore = qbt_create(&platform);
+    if (!gCore) return ENOMEM;
+    const struct axrpuck_uart_rate *r = axrpuck_uart_rate(115200);
+    if (!stopEngine() || !sourceRate(r)) return EIO;
+    int e = qbt_geni_prepare(&gGeni, &engine, &tx, rx);
+    if (!e) e = qbt_geni_set_rate(&gGeni, 115200, r->hz, 16);
+    if (e) return -e;
+    connect();
+    e = qbt_geni_start(&gGeni);
+    if (!e) e = qbt_boot(gCore, 3200000, address);
+    struct qbt_info info;
+    struct qbt_stats stats;
+    qbt_get_info(gCore, &info);
+    qbt_get_stats(gCore, &stats);
+    const AxrpuckSmmuFault fault = axrpuck_smmu_fault(&gDma.domain);
+    printf("axrpuck bt: start %d, state %u error %d, %u baud, product %#x SoC %#x ROM %#x patch %#x, file %s\n", e, info.state, info.error,
+           info.baud, info.product, info.soc, info.rom, info.patch, info.firmware);
+    printf("axrpuck bt: sent %llu received %llu bytes, %llu commands, %llu timeouts, %llu interrupts; engine error %d irq %#x/%#x/%#x/%#x; smmu %#x at %#llx\n",
+           stats.tx_bytes, stats.rx_bytes, stats.commands, stats.timeouts, gGeni.stats.interrupts, gGeni.error, gGeni.fault_irq[0],
+           gGeni.fault_irq[1], gGeni.fault_irq[2], gGeni.fault_irq[3], fault.fsr, fault.address);
+    if (!e) {
+        for (const uint64_t end = nowNs(nullptr) + 10000000000ull; nowNs(nullptr) < end;) {
+            pump(nullptr);
+            qbt_step(gCore);
+            waitUntil(nullptr, qbt_deadline(gCore));
+        }
+        printf("axrpuck bt: shut down: %d\n", qbt_shutdown(gCore));
+    }
+    irqMask(nullptr, true);
+    return e < 0 ? -e : e;
+}
+#else
+int patch() {
+    printf("axrpuck bt: this kernel has no Bluetooth driver linked\n");
+    return ENOSYS;
+}
+#endif
+
+void worker(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "axrpuck-bt");
+    if (axrpuck_wireless_windows()) {
+        static const uint8_t pins[] = {AXRPUCK_PIN_BT_EN, AXRPUCK_PIN_SW_CTRL, AXRPUCK_PIN_BT_CTS, AXRPUCK_PIN_BT_RTS, AXRPUCK_PIN_BT_TX, AXRPUCK_PIN_BT_RX};
+        for (const uint8_t p : pins) printf("axrpuck bt: gpio %u cfg %#x io %#x\n", p, gAxrpuckPins.rd(p * 0x1000u), gAxrpuckPins.rd(p * 0x1000u + 4));
+        printf("axrpuck bt: clock votes %#x %#x %#x, root %#x %#x, engine clock %#x\n", gAxrpuckGcc.rd(kVoteEngine), gAxrpuckGcc.rd(kVoteAhb),
+               gAxrpuckGcc.rd(kVoteCore), gAxrpuckGcc.rd(kRoot + 4), gAxrpuckGcc.rd(kRoot + 0x14), gAxrpuckGcc.rd(kHalts[4]));
+    }
+    if (gStage >= 2) {
+        for (unsigned i = 0; native_adsp_stats[0] < 1 && i < 100; ++i) IOSleep(100);          // the DSP thread maps what the votes go through
+        for (unsigned i = 0; !axrpuck_wifi_settled && i < 600; ++i) IOSleep(100);             // one change of the chip's enables at a time
+        int rc = powerOn();
+        if (!rc) rc = version();
+        printf("axrpuck bt: version read %s (%d)\n", rc ? "failed" : "done", rc);
+        powerOff();
+        if (!rc && gStage >= 3) {
+            uint8_t *probe = nullptr;
+            uint64_t n = 0;
+            for (unsigned i = 0; i < 24; ++i) {   // the add-on with the files is unpacked some time after the kernel starts
+                if (!axrpuck_fw_load("/private/var/ngpu/fw/bt/hmtbtfw20.tlv", &probe, &n)) {axrpuck_fw_free(probe, n); break;}
+                IOSleep(5000);
+            }
+            rc = powerOn();
+            if (!rc) rc = patch();
+            printf("axrpuck bt: patch and NVM %s (%d)\n", rc ? "failed" : "loaded", rc);
+            powerOff();
+        }
+    }
+    thread_terminate(current_thread());
+}
+}  // namespace
+
+void axrpuck_bluetooth_start(void) {
+    if (!PE_parse_boot_argn("bt", &gStage, sizeof gStage) || !gStage) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

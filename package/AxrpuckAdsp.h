@@ -49,6 +49,9 @@ extern volatile int32_t axrpuck_usb3_phy;     /* AxrpuckDp.cpp: 1 port 0 has USB
 extern volatile uint32_t axrpuck_dp_drops;   /* reports without HPD: the sink left, even if it is back by now */
 /* One RPMh active vote by cmd-db name (AxrpuckAdsp.cpp): arc 0 = VRM {value mV, mode, enable}, arc 1 = ARC level >= value (vlvl). */
 int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);
+/* The same for one of the radio chip's rails: mode 0 sends no mode. A BCM's unit and width from the command database, no vote. */
+int axrpuck_rpmh_rail(const char *name, uint32_t mv, uint32_t mode);
+int axrpuck_cmd_db_bcm(const char *name, uint32_t *unit, uint32_t *width);
 int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable);
 /* What the display (who 0) and the CPUs (who 1) need of DDR (MC0) and the LLCC (SH0), in kBps; the larger of the two is voted. */
 int axrpuck_memory_vote(unsigned who, uint32_t ddr, uint32_t llcc);
@@ -64,6 +67,8 @@ void axrpuck_dp_audio_report(const char *when);
 void axrpuck_dp_audio_start(void);
 /* AxrpuckUsbHost.cpp: USB host on the DP-out port (boot-arg usbh); its own thread. */
 void axrpuck_usb_host_start(void);
+/* AxrpuckWcnPower.cpp: the WCN7850, Wi-Fi (boot-arg wifi) and Bluetooth (boot-arg bt); their own threads. */
+void axrpuck_wireless_start(void);
 /* Prints the altmode state when it changed since the last call (DSP thread). */
 void axrpuck_altmode_report(void);
 /* AxrpuckUsbRepeater.cpp: the data port's eUSB2 repeater for the USB debug gadget's link recovery. Thread context. */

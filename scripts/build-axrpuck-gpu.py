@@ -36,6 +36,7 @@ sys.path.insert(0, str(DEVICE / 'scripts'))
 import axrpuck_aes  # noqa: E402
 import axrpuck_hid  # noqa: E402
 import axrpuck_glasses  # noqa: E402
+import axrpuck_wireless  # noqa: E402
 import axrpuck_xhci  # noqa: E402
 WORKSPACE = DEVICE.parents[1]
 DRIVER = Path(os.environ.get('AXRPUCK_ADRENO830', WORKSPACE / 'ports/UniXNU-niobe-common/drivers/Adreno830'))
@@ -145,7 +146,7 @@ def compile_board(record, source, obj, extra=()):
         fail(f'{source}:\n{output[-4000:]}')
 
 
-def compile_c(source, obj, recipe=C_RECORD):
+def compile_c(source, obj, recipe=C_RECORD, extra=()):
     """A C board core with the flags of one kernel C file (osfmk startup.c; bsd kern_exec.c for the VFS reader), as sheng builds
     its ADSP cores."""
     record = json.loads(recipe.read_text().strip().rstrip(','))
@@ -165,7 +166,7 @@ def compile_c(source, obj, recipe=C_RECORD):
             command.append(value)
         i += 1
     command += ['-Wall', '-Wextra', '-Werror', '-mgeneral-regs-only', '-I', str(DEVICE / 'package'),
-                '-I', str(ROOT / '.cache/xnu-work/osfmk')]
+                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *extra]
     obj.unlink(missing_ok=True)
     result = subprocess.run(command, cwd=record['directory'], capture_output=True, text=True)
     output = (result.stdout + result.stderr).strip()
@@ -270,6 +271,8 @@ def main():
     objects += axrpuck_xhci.build(compile_board, record, DEVICE / 'package/AxrpuckUsbHost.cpp', OUT / 'usb-host', target)
     # The glasses' time sync and IMU over that port.
     objects += axrpuck_glasses.build(compile_board, record, DEVICE / 'package/AxrpuckGlassesUsb.cpp', OUT / 'glasses')
+    # wifi=<n>, bt=<n>: the WCN7850 on PCIe 0 and its UART (package/AxrpuckWcn*.cpp, AxrpuckPcie.cpp, AxrpuckWifi.cpp, AxrpuckBluetooth.cpp).
+    objects += axrpuck_wireless.build(compile_board, lambda s, o, f: compile_c(s, o, BSD_RECORD, f), record, OUT / 'wireless', target)
     # The software AES provider AppleImage4 needs (component SoftwareAES, started by package/AxrpuckAes.cpp), bound to the collection's
     # IOAESAccelerator.
     compile_board(record, DEVICE / 'package/AxrpuckAes.cpp', OUT / 'AxrpuckAes.o')

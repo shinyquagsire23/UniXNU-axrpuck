@@ -290,6 +290,42 @@ extern "C" int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint
     return rc;
 }
 
+// One regulator's active-set vote by cmd-db name for the radio chip (AxrpuckWcnPower.cpp): voltage, the mode only if there is one (not 0),
+// then enable. Regulators to which the DT gives no modes must not get a mode command (rpmh-regulator.c sends none for them).
+extern "C" int axrpuck_rpmh_rail(const char *name, uint32_t mv, uint32_t mode) {
+    if (!gDb.va || !gRsc.va) return -19;
+    Sm8750CmdDb *db = static_cast<Sm8750CmdDb *>(IOMallocData(sizeof(Sm8750CmdDb)));
+    if (!db) return -12;
+    uint32_t addr = 0;
+    int rc = Sm8750CmdDbCopy(&gDbIo, db);
+    if (!rc) rc = Sm8750CmdDbVrm(db, name, &addr);
+    IOFreeData(db, sizeof(Sm8750CmdDb));
+    Sm8750RpmhCmd cmds[3] = {};
+    unsigned n = 0;
+    cmds[n++] = {addr + 0, mv};
+    if (mode) cmds[n++] = {addr + 8, mode};
+    cmds[n++] = {addr + 4, 1};
+    Sm8750RpmhResult result = {};
+    if (!rc) rc = Sm8750RpmhWriteActive(&gDrv2Io, cmds, n, (1u << n) - 1, &result);
+    printf("axrpuck rpmh: %s mV %u mode %u addr %#x rc %d tcs %d step %u\n", name, mv, mode, addr, rc, (int)result.tcs, result.step);
+    return rc;
+}
+
+// A BCM's scale from the command database (its unit and width), for votes that go through the PCIe resource manager; nothing is sent.
+extern "C" int axrpuck_cmd_db_bcm(const char *name, uint32_t *unit, uint32_t *width) {
+    if (!gDb.va) return -19;
+    Sm8750CmdDb *db = static_cast<Sm8750CmdDb *>(IOMallocData(sizeof(Sm8750CmdDb)));
+    if (!db) return -12;
+    uint32_t addr = 0;
+    uint16_t w = 0;
+    uint8_t vcd = 0;
+    int rc = Sm8750CmdDbCopy(&gDbIo, db);
+    if (!rc) rc = Sm8750CmdDbBcm(db, name, &addr, unit, &w, &vcd);
+    IOFreeData(db, sizeof(Sm8750CmdDb));
+    *width = w;
+    return rc;
+}
+
 // One active-set BCM vote on apps DRV-2 (display bandwidth; AxrpuckDp.cpp, thread context). `enable` != 0: an on/off BCM
 // (ACV, SH1: Linux sm8750.c enable_mask), sent as x 0, y enable. Otherwise x = y = Linux bcm-voter's peak vote:
 // kBps * aux width / node buswidth * 1000 / aux unit, clamped to the 14-bit field. Released by reset.
@@ -740,6 +776,7 @@ extern "C" void axrpuck_adsp_start(void) {
         axrpuck_dp_start();
         axrpuck_dp_audio_start();
         axrpuck_usb_host_start();
+        axrpuck_wireless_start();
     }
     thread_t thread = nullptr;
     if (!gClientLock || kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
