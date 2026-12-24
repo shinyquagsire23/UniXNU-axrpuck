@@ -14,7 +14,7 @@ paths = ["board.toml", "feeds.toml", "unixnu.lock", "local.toml.example", "confi
 inputs = ["niobe SoC from UniXNU-niobe-common (sibling checkout).", "OS profile visionos-27.2.1-24N124: visionOS 27.2.1 userspace; the kernel links Apple's kexts from the iPadOS 27.0.1 (24A446) kernel collection.", "The visionOS IPSW for RealityDevice14,1, supplied by the builder."]
 configuration = ["board.toml selects the components, kernel archives, prelink roots, the xnu-12377 patch series and the N301 identity in the ADT; axrpuck_defconfig sets the kernel options."]
 procedure = ["./unixnu defconfig axrpuck_defconfig -D ../UniXNU-axrpuck; ./unixnu status --json -D ../UniXNU-axrpuck"]
-findings = ["No prelink bindings exist for a RealityDevice kernelcache, so the kernel side stays on 24A446 while userspace is 24N124.", "visionOS daemons need visionOS's own sandbox collections: scripts/patch-sandbox-collections.py puts them in the payload's kernel.", "visionOS offers environments on a board it takes for a virtual device only with the feature flag RealityEnvironment/ShowEnvironmentsOnSimulator; niobe-feature-flags.patch writes it into Data before launchd starts (niobe-feature-flags=0 leaves it out).", "locationd crash-looped until the feature flag CoreLocation/CLAutoCohort was switched off; the same patch writes it.", "Kernel flags in axrpuck_defconfig may not point at files an archive builder stages: the first pass of a new output tree compiles before those builders run."]
+findings = ["No prelink bindings exist for a RealityDevice kernelcache, so the kernel side stays on 24A446 while userspace is 24N124.", "visionOS daemons need visionOS's own sandbox collections: scripts/patch-sandbox-collections.py puts them in the payload's kernel.", "visionOS offers environments on a board it takes for a virtual device only with the feature flag RealityEnvironment/ShowEnvironmentsOnSimulator; niobe-feature-flags.patch writes it into Data before launchd starts (niobe-feature-flags=0 leaves it out).", "locationd crash-looped until the feature flag CoreLocation/CLAutoCohort was switched off; the same patch writes it.", "Kernel flags in axrpuck_defconfig may not point at files an archive builder stages: the first pass of a new output tree compiles before those builders run.", "The kernel command line holds 1000 bytes; settings every run uses belong in the code as defaults, not in board.toml."]
 completion = ["Sources resolve, every selected component has an area, and status shows the intended patch order."]
 limits = ["The visionOS profile is not in upstream UniXNU yet.", "feeds.toml resolves the SoC repository from a sibling checkout, not a pinned commit."]
 next_action = ["Submit the visionOS profile upstream and pin UniXNU-niobe-common by commit."]
@@ -46,14 +46,15 @@ status = "implemented"
 components = []
 paths = ["dts/axrpuck.dts", "package/AxrpuckCpuFreq.cpp", "package/NiobeCpuFreq.h", "scripts/check-cpufreq-host.py"]
 inputs = ["Six Cortex-A78C r0p2 (MPIDR 0x000-0x500), PSCI over SMC through Gunyah, arch timer at 19.2 MHz."]
-configuration = ["smp=1 cpus=5: five cores run XNU, the sixth is kept for the RAM-log escape; cpu0-1 are tagged E, cpu2-5 P."]
+configuration = ["smp=1 cpus=5: five cores run XNU, the sixth is kept for the RAM-log escape; cpu0-1 are tagged E, cpu2-5 P.", "cf=2 raises the CPU clocks (up to 2707 MHz) and ddr=4224 votes for the memory speed Android pairs with them; both are the defaults."]
 procedure = ["Boot with smp=1 cpus=5 and check that work is scheduled on all five cores."]
-findings = ["PAC (APA=3, GPA=1) works at EL1 under Gunyah, which meets the arm64e requirement.", "Secondary start needed an MPIDR mask, cache cleaning of what the cores read uncached, and recovery of a lost start-up IPI (UniXNU-niobe-common)."]
+findings = ["PAC (APA=3, GPA=1) works at EL1 under Gunyah, which meets the arm64e requirement.", "Secondary start needed an MPIDR mask, cache cleaning of what the cores read uncached, and recovery of a lost start-up IPI (UniXNU-niobe-common).", "Without a memory vote from the CPUs, DDR stays at the display's request, about 750 MHz. With windows open on the glasses, 4224 MHz gives 42 to 44 pictures a second instead of 29 to 30."]
 completion = ["Every enabled CPU reaches its entry checkpoint and handles timer interrupts and IPIs."]
 limits = ["The sixth core is not used by XNU."]
-next_action = ["Measure sustained clocks and scheduling under UI load."]
+next_action = ["Find why visionOS's start keeps all cores so busy that its watchdog kills some system apps."]
 evidence = [
   { kind = "source", reference = "dts/axrpuck.dts", result = "CPU topology and PSCI enable method." },
+  { kind = "source", reference = "package/AxrpuckCpuFreq.cpp", result = "CPU, L3 and memory votes with a temperature limit." },
 ]
 
 [[area]]
@@ -62,15 +63,16 @@ status = "implemented"
 components = []
 paths = ["dts/**", "package/AxrpuckSmmu.cpp", "package/AxrpuckSmmu.h"]
 inputs = ["16 GiB DRAM; low window at 0x80000000 with firmware carve-outs; UEFI map generated from xbl_config and ABL's FDT."]
-configuration = ["owned_memory_size 0x170000000 (5.75 GiB), placed by DarwinBoot in the largest conventional run.", "Private apps SMMU domains for the display and USB masters."]
+configuration = ["owned_memory_size 0x280000000 (10 GiB), placed by DarwinBoot in the largest conventional run.", "The GPU's buffer pool comes from the largest free run outside that window (owned_memory_outside_ranges; gpu-pool-outside=0 turns it off).", "Private apps SMMU domains for the display and USB masters."]
 procedure = ["Compare DarwinBoot's memory map with the UEFI map before the first kernel entry."]
-findings = ["Reading some no-map carve-outs resets the SoC, so XNU must not touch unlisted regions.", "4 GiB ran out while backboardd compiled its shaders again after a Turnip change; with 5.75 GiB no process is killed for memory.", "A larger window shrinks the kernel's three equal address ranges, and every GPU buffer is mapped in the shared data range; niobe-kmem-shared-range.patch gives that range 5 GiB."]
+findings = ["Reading some no-map carve-outs resets the SoC, so XNU must not touch unlisted regions.", "4 GiB ran out while backboardd compiled its shaders again after a Turnip change; with 5.75 GiB a second environment did not load; with 10 GiB 2.7 GiB are free at the Home View.", "A larger window shrinks the kernel's three equal address ranges, and every GPU buffer is mapped in the shared data range; niobe-kmem-shared-range.patch gives that range 5 GiB.", "The bootstrap tables were sized for 6 GiB; niobe-memory-window.patch makes room for 10."]
 completion = ["All hand-off regions are accounted for and XNU allocates only from usable ranges."]
-limits = ["XNU owns 5.75 GiB of the 16 GiB; with 4 KiB pages its bootstrap tables map 6 GiB at most."]
-next_action = ["Let XNU adopt memory outside its window."]
+limits = ["Memory outside the 10 GiB window serves only the GPU, 1 GiB of it: mapping 2 GiB is refused."]
+next_action = ["Let XNU adopt the rest of the memory outside its window."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckSmmu.cpp", result = "Board SMMU domains." },
   { kind = "source", reference = "patches/xnu-12377/niobe-kmem-shared-range.patch", result = "Kernel map split that leaves room for GPU buffers." },
+  { kind = "source", reference = "patches/xnu-12377/niobe-memory-window.patch", result = "Bootstrap tables and address space for a 10 GiB window." },
 ]
 
 [[area]]
@@ -93,14 +95,14 @@ evidence = [
 id = "display"
 status = "implemented"
 components = ["GopFramebuffer"]
-paths = ["package/AxrpuckDp.cpp", "package/AxrpuckDisplay*.cpp", "package/AxrpuckDispfw.cpp", "package/AxrpuckAltmode.c", "package/AxrpuckI2c.cpp", "package/AxrpuckDashboard.cpp", "package/AxrpuckPst.cpp", "package/AxrpuckMsg.cpp", "package/AxrpuckScodec.cpp", "package/AxrpuckCcdrm.cpp", "scripts/build-axrpuck-legacy-display.py", "scripts/legacy-display-24A446.json", "scripts/inject-dylib.py", "xr/**"]
+paths = ["package/AxrpuckDp.cpp", "package/AxrpuckDpMode.h", "package/AxrpuckLegacyCopy.h", "scripts/check-dpmode-host.py", "package/AxrpuckDisplay*.cpp", "package/AxrpuckDispfw.cpp", "package/AxrpuckAltmode.c", "package/AxrpuckI2c.cpp", "package/AxrpuckDashboard.cpp", "package/AxrpuckPst.cpp", "package/AxrpuckMsg.cpp", "package/AxrpuckScodec.cpp", "package/AxrpuckCcdrm.cpp", "scripts/build-axrpuck-legacy-display.py", "scripts/legacy-display-24A446.json", "scripts/inject-dylib.py", "xr/**"]
 inputs = ["No panel. DisplayPort alt mode on USB-C port 0 (MDSS0, 2 lanes), HPD and pin assignment from the ADSP."]
-configuration = ["adsp=2 ucsi=1 dp=4: the DPU scans a 60 Hz RGB framebuffer out over DisplayPort, 1920x1080 for a monitor or 3840x1200 side by side for the glasses (chosen from the EDID at start-up); compositor swaps are copied into it by the CPU."]
+configuration = ["adsp=2 ucsi=1 dp=4: the DPU scans out over DisplayPort, 1920x1080 for a monitor or 3840x1200 side by side for the glasses (chosen from the EDID at start-up).", "dp-hz=72 or 90 drives the glasses faster than 60 Hz, in YCbCr 4:2:2.", "On the glasses the DPU reads the compositor's surfaces itself (dp-direct=0 copies); on a monitor the CPU copies them."]
 procedure = ["Boot with adsp=2 ucsi=1 dp=4 and a DisplayPort sink on port 0."]
-findings = ["Full-frame scanout needs RPMh bandwidth votes; without them the DPU underflows and CPU memory throughput collapses.", "The bootloader leaves UBWC and CDP state in DMA0 that must be cleared for a linear framebuffer.", "The compositor starts only with stand-ins for the headset's display services and the virtual RealityDevice product ID.", "RealityKit fills the second eye's slice only through vertex amplification.", "backboardd's sandbox maps no library from /usr/libexec, so the stereo library lives in the Metal driver's bundle."]
+findings = ["Full-frame scanout needs RPMh bandwidth votes; without them the DPU underflows and CPU memory throughput collapses.", "The bootloader leaves UBWC and CDP state in DMA0 that must be cleared for a linear framebuffer.", "The compositor starts only with stand-ins for the headset's display services and the virtual RealityDevice product ID.", "RealityKit fills the second eye's slice only through vertex amplification.", "backboardd's sandbox maps no library from /usr/libexec, so the stereo library lives in the Metal driver's bundle.", "The glasses turn each picture for the head's motion since it was drawn, from the pose in its header; they correct turns only, not a change of place."]
 completion = ["The visionOS Home View is visible on a DisplayPort sink."]
-limits = ["60 Hz only on the glasses.", "What is plugged in at start-up decides the mode; changing it needs a restart.", "The monitor has not been rechecked since pictures are flipped instead of copied."]
-next_action = ["Drive the glasses at 72 and 90 Hz (YUV 4:2:2)."]
+limits = ["At 90 Hz the glasses get about 43 new pictures a second; the glasses' reprojection covers the rest.", "What is plugged in at start-up decides the mode; changing it needs a restart.", "On the first start at 72 Hz the glasses restart twice."]
+next_action = ["Pace the pictures evenly."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
 ]
@@ -109,17 +111,18 @@ evidence = [
 id = "input"
 status = "implemented"
 components = []
-paths = ["package/AxrpuckTouch*", "package/AxrpuckButton*", "package/tests/**", "scripts/axrpuck_hid.py", "scripts/hid-device-24A446.json"]
-inputs = ["Azoteq IQS9150 trackpad on I2C (address 0x56) and three buttons read through the PMICs: home/power, volume up, volume down."]
-configuration = ["touch (default 3) publishes a pointer with scrolling; buttons (default 2) maps home to a Digital Crown press and the volume pair to Crown turns."]
+paths = ["package/AxrpuckTouch*", "package/AxrpuckButton*", "package/AxrpuckHead*", "package/AxrpuckCamera*", "package/AxrpuckGlassesUsb.cpp", "scripts/axrpuck_glasses.py", "scripts/check-headtrack-host.py", "package/tests/**", "scripts/axrpuck_hid.py", "scripts/hid-device-24A446.json"]
+inputs = ["Azoteq IQS9150 trackpad on I2C (address 0x56) and three buttons read through the PMICs: home/power, volume up, volume down.", "The glasses' motion sensor, two tracking cameras and buttons, over their USB connection."]
+configuration = ["touch (default 3) publishes a pointer with scrolling; buttons (default 2) maps home to a Digital Crown press and the volume pair to Crown turns.", "kern.axrpuck_camera hands the tracking pictures and motion samples to a tracker in userspace; kern.axrpuck_place takes the head's place back."]
 procedure = ["Move the pointer and open an app from the Home View; press home to return."]
-findings = ["visionOS takes the board for a virtual device and drops pointer events until its trackpad support flag is set.", "The Crown service needs an inner physical HID collection, or no event leaves the kernel."]
+findings = ["visionOS takes the board for a virtual device and drops pointer events until its trackpad support flag is set.", "The Crown service needs an inner physical HID collection, or no event leaves the kernel.", "The head's place has to be carried on with the accelerometer and foretold for when the picture is on the panel. Without the accelerometer's history every result overshot when the head slowed down; with it 0.7 cm of error are left at 60 ms, in a replay of recorded turns."]
 completion = ["The pointer, scrolling, home and Crown turns work in visionOS."]
-limits = ["Head tracking on the glasses is rotation only; no eye or hand tracking.", "The top button has no equivalent."]
-next_action = ["Add head position (6DoF)."]
+limits = ["No eye or hand tracking.", "The tracker is not in this repository.", "The pointer can stay hidden after it was idle, until a restart."]
+next_action = ["Find why the pointer stays hidden."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckTouchHid.cpp", result = "HID pointer service." },
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
+  { kind = "source", reference = "package/AxrpuckHeadPlace.h", result = "Head position between the tracker's results; worn with 6DoF on 2026-12-23, without visible overshoot." },
 ]
 
 [[area]]
@@ -130,26 +133,27 @@ paths = ["package/AxrpuckGpu*", "scripts/build-axrpuck-gpu.py", "scripts/build-a
 inputs = ["Adreno 831 (gen8_4_0, chip ID 0x44050100) with the device's own gen80000 SQE, GMU, AQE and zap firmware."]
 configuration = ["Adreno830 kernel driver from UniXNU-niobe-common with this board's glue; AdrenoMetal and Turnip in userspace, loaded from the GPU add-on."]
 procedure = ["Build with scripts/build-axrpuck-gpu.py and scripts/build-axrpuck-gpu-userspace.py, then boot with the GPU add-on."]
-findings = ["Pages returned to the default cacheable attribute left stale command words in memory; write-combine is re-asserted before each submission.", "visionOS's sandbox refuses the driver's user client to apps unless the grant also covers mapping its memory.", "RealityKit builds materials with argument buffers only if the Metal device answers supportsArgumentBuffers.", "The White Sands environment draws completely since 2026-12-22. It needed a 1 GiB GPU window for RealityEnvironment, VK_KHR_fragment_shader_barycentric in Turnip, and constant samplers merged by branches in the shader translator."]
+findings = ["Pages returned to the default cacheable attribute left stale command words in memory; write-combine is re-asserted before each submission.", "visionOS's sandbox refuses the driver's user client to apps unless the grant also covers mapping its memory.", "RealityKit builds materials with argument buffers only if the Metal device answers supportsArgumentBuffers.", "The White Sands environment draws completely since 2026-12-22. It needed a 1 GiB GPU window for RealityEnvironment, VK_KHR_fragment_shader_barycentric in Turnip, and constant samplers merged by branches in the shader translator.", "Mesa's ir3 let a mad read its last source too early when that is half of a full register, and looked at one word only of a 128-wide wave's vote. scripts/data/mesa corrects both; measured on the device before and after.", "NativeMetal, ported to this GPU outside this repository, has drawn the boot logo, the Home View and environments since 2026-12-23. Apps still use AdrenoMetal and Turnip."]
 completion = ["RealityKit renders the Home View and apps through Metal."]
-limits = ["Occasional command-processor hangs are recovered, not eliminated.", "AdrenoMetal is deprecated upstream; NativeMetal does not support this GPU."]
-next_action = ["Port NativeMetal to the Adreno 831."]
+limits = ["Occasional command-processor hangs are recovered, not eliminated.", "AdrenoMetal is deprecated upstream, and the NativeMetal port is not published.", "The GPU runs at a fixed level of 607 MHz or less, because its driver has no temperature readings."]
+next_action = ["Move the apps to NativeMetal and try it on the glasses."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "Board glue of the Adreno830 driver." },
+  { kind = "source", reference = "scripts/data/mesa/ir3-mad-mixed-size-delay.patch", result = "The mad timing rule, with the measurement it comes from." },
 ]
 
 [[area]]
 id = "network"
 status = "implemented"
 components = []
-paths = ["package/AxrpuckUsb*", "scripts/axrpuck_xhci.py", "scripts/usb-xhci-24A446.json"]
+paths = ["package/AxrpuckUsb*", "scripts/axrpuck_xhci.py", "scripts/usb-xhci-24A446.json", "scripts/usb-host-24A446.json"]
 inputs = ["USB host on port 0 (DWC3 at 0xa600000); Wi-Fi and Bluetooth on the puck."]
 configuration = ["usbh=1 runs Apple's xHCI driver on port 0 with its own SMMU domain; USB Ethernet uses Apple's CDC NCM and ECM drivers."]
 procedure = ["Boot with usbh=1 and a USB Ethernet adapter on port 0; check en0 for a DHCP address."]
-findings = ["Only event ring 0 has an interrupt line, so rings 1 and 2 are polled."]
+findings = ["Only event ring 0 has an interrupt line, so rings 1 and 2 are polled.", "With two DisplayPort lanes the PHY runs in combined mode, so the glasses have SuperSpeed next to the picture (dp-usb3=0: DisplayPort only). They attach before the host controller runs, so their connector is reset once it does."]
 completion = ["visionOS is online over USB Ethernet."]
-limits = ["High speed only, no SuperSpeed.", "No Wi-Fi or Bluetooth."]
-next_action = ["Bring up SuperSpeed on the combo PHY."]
+limits = ["Ethernet was only tested at high speed.", "No Wi-Fi or Bluetooth."]
+next_action = ["Bring SuperSpeed back when the glasses restart."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "USB host bring-up on port 0." },
 ]
@@ -175,11 +179,11 @@ evidence = [
 id = "power"
 status = "planned"
 components = []
-paths = ["package/AxrpuckThermal.cpp", "package/AxrpuckAdsp*", "package/AxrpuckQrtr.c", "package/Qcom*", "scripts/add-adsp-firmware.py"]
+paths = ["package/AxrpuckThermal.cpp", "package/AxrpuckFanCurve.h", "package/AxrpuckAdsp*", "package/AxrpuckQrtr.c", "package/Qcom*", "scripts/add-adsp-firmware.py"]
 inputs = ["Battery and charging under PMIC and ADSP firmware; Gunyah owns reset and the watchdog."]
-configuration = ["thermal=2 reads the temperature sensors and drives the fan; cf=1 enables CPU frequency control; reset goes through PSCI."]
+configuration = ["thermal=2 reads the temperature sensors and drives the fan; reset goes through PSCI."]
 procedure = ["Boot with thermal=2 and watch the temperature and fan log."]
-findings = ["The fan and temperature sensors work.", "Long runs drain the battery even on wall power."]
+findings = ["The fan follows the hottest sensor. Its controller was left looking for two fans and ran the one there is at full speed; it now gets the vendor's setup.", "The SPMI arbiter drops commands while it is busy, which left the fan off on about half of the boots until the start retried them.", "The display and the CPUs share one RPMh vote for memory speed, so the driver sends the larger of the two needs.", "Long runs drain the battery even on wall power."]
 completion = ["Charging, thermal control, reset and shutdown work under visionOS."]
 limits = ["No battery reporting, charge control or sleep."]
 next_action = ["Find why the battery drains on wall power."]
