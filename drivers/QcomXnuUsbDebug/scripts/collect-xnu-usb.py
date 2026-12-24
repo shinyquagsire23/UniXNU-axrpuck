@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Capture a future native XNU CDC console directly. No ADB or device writes."""
-import argparse,datetime,hashlib,importlib.util,json,os,plistlib,select,signal,socket,subprocess,sys,termios,time,tty
+import argparse,datetime,hashlib,importlib.util,json,os,plistlib,re,select,signal,socket,subprocess,sys,termios,time,tty,xml.parsers.expat
 from pathlib import Path
 
 def load_control_codec():
@@ -24,8 +24,9 @@ def find(serial,wait,observations=None,should_stop=None):
   if should_stop and should_stop():raise CaptureStopped()
   q=subprocess.run(['ioreg','-a','-l','-r','-c','IOUSBHostDevice'],capture_output=True,timeout=10);devices=[]
   if q.returncode==0 and q.stdout.strip():
-   try:devices=plistlib.loads(q.stdout)
-   except plistlib.InvalidFileException:pass
+   # ioreg writes control characters of a device's strings as they are (an SSK disk's serial number), which XML does not allow.
+   try:devices=plistlib.loads(re.sub(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]',b'',q.stdout))
+   except (plistlib.InvalidFileException,xml.parsers.expat.ExpatError):pass
   for n in walk(devices):
    if n.get('USB Serial Number')==serial or (n.get('idVendor')==0x1209 and n.get('idProduct')==0x316d):
     state={k:n.get(k) for k in ['USB Product Name','USB Serial Number','idVendor','idProduct','IORegistryEntryName']}
