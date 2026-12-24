@@ -1,0 +1,161 @@
+# Wi-Fi and Bluetooth: preliminary port
+
+State of 2026-12-24: the code compiles and its computations are tested on the Mac. **Nothing here has run on the puck.** Without the boot
+arguments below the kernel does nothing new. There is no network interface and no connection to `bluetoothd` yet.
+
+Marks: **read** = taken from the source named; **inferred** = follows from it, not stated there; **unknown** = only a device boot (or the
+user) can tell. "DT" is the puck's live Android device tree, `captures/platform/niobe_live.dts` in the workspace (not in Git), with its
+line. C files without a path are Qualcomm's public kernel sources for niobe: `pci-msm.c`, `crm.c`, `cnss_pci.c`, `btpower.c`,
+`gcc-niobe.c`, `pinctrl-niobe.c`, `niobe.c` (interconnect), `msm-arm-smmu-niobe.dtsi`. They are GPL and were read for behaviour, not copied.
+
+## 1. The chip and its wiring
+
+One chip carries both radios: Qualcomm WCN7850 hw2.0 ("kiwi_v2", "Hamilton"), PCI ID 17cb:1107.
+
+| What | Value | Source | Mark |
+| --- | --- | --- | --- |
+| Chip | `qcom,cnss-kiwi`, supported ID 0x1107; Android's log says `kiwi_v2` | DT 27535-27573; `puck_dmesg_2026-12-12.txt`:105 | read |
+| hw2.0 | the only revision cnss2 accepts for this name | `cnss_pci.c` 3927 | read |
+| PCIe | root complex 0: PARF 0x1c00000, PHY 0x1c06000, DBI 0x60000000, iATU 0x60001000, configuration 0x60100000, memory 0x60300000 + 0x1d00000 | DT 18586-18660 | read |
+| Cold at start | `qcom,boot-option` 1: the WLAN driver starts the link; our UEFI has no PCIe driver | DT 18586-18660 | inferred |
+| PERST, WAKE, CLKREQ | GPIO 0, 1, 126 (function 1) | DT 18599-18600; `pinctrl-niobe.c` 2415 | read |
+| WLAN_EN | GPIO 31, high, pull-up, 16 mA; off: low, pull-down, 2 mA | DT 9672-9704, 27566 | read |
+| BT_EN | GPIO 33; off: low, pull-down, 2 mA | DT 9656-9670, 27430 | read |
+| SW_CTRL | GPIO 32 (input), WLAN SW_CTRL GPIO 34 | DT 27428, 27565-27568 | read |
+| Reference clock | no clock or enable pin in the DT for either radio | DT 27411-27435, 27535-27573 | read; its source is unknown |
+| Interrupts | legacy SPI 140, 149-152; MSI: SPI 768-799 through the doorbell 0x17210040, **not** SM8550's SPI 141 | DT 18586-18670 | read |
+| Stream IDs | BDF 0:0.0 = 0x1480, 1:0.0 = 0x1481; `dma-coherent` | DT 18586-18660 | read |
+| Bluetooth UART | `hsuart0` = QUP 3 engine 2, 0xc88000, SPI 73; wrapper 0xcc0000, stream 0x123, bus addresses 0x40000000 + 0x10000000 | DT 408, 12807, 12903 | read |
+| that Bluetooth is on it | only four-wire UART, wake-up byte 0xfd (the controller's protocol) | DT 12903-12920 | inferred |
+| UART pins | CTS 44, RTS 45, TX 46, RX 47, function 1 | DT 6302-6420 | read |
+
+Rails (RPMh, `package/AxrpuckWcn.h`; the larger minimum of the two radios). All are shared with other parts of the board, so the code never
+votes them off:
+
+| Rail | mV | Wi-Fi / Bluetooth use (DT 27540-27551 / 27413-27426) | Regulator, DT line |
+| --- | --- | --- | --- |
+| `ldob3` | 1200, HPM | io12 / 12-io | 1786 |
+| `smpd5` | 852 | vdd-wlan / - | 2176 |
+| `smpd6` | 976 | aon / aon, dig, rfaOp8 | 2190 |
+| `ldob7` | 1800, HPM | dig / 18-aon | 1858 |
+| `smpb1` | 1864 | rfa1 / rfa2 | 1736 |
+| `smpb2` | 1350 | rfa2 / rfa1 | 1750 |
+
+Order: Wi-Fi: rails, WLAN_EN high, 1 ms, PCIe. Bluetooth (`btpower.c` 646-770): rails, BT_EN low 50 ms, 100 ms more when WLAN_EN is low,
+BT_EN high, 50 ms. Two things of the DT are unused because public cnss2 does not use them either: `wcal-pbs-supply` and `xo_calib_reg`.
+
+**PCIe differs from SM8550.** The PCIe resource manager ("CESTA": CRM 0x1d01000, state manager 0x1d07000) owns the controller's clocks,
+core power domain and votes. Software loads the state manager's program (DT `qcom,pcie-sm-seq`), asks the CRM for a level and waits
+(`pci-msm.c` 3791, 3977, 6271; `crm.c` 473-541, 728). Software keeps the PHY's power domain (vote 0x15214c bit 3) and one bus clock.
+
+## 2. What was there, what this adds
+
+There before: RPMh and command-database access (`AxrpuckAdsp.cpp`), private SMMU domains (`AxrpuckSmmu`), SPI interrupts, file loading from the
+add-on. Missing: everything of PCIe, the UART, and the radio drivers.
+
+| File | Does |
+| --- | --- |
+| `package/AxrpuckWcn.h` | all computations, without hardware access; host-tested |
+| `package/AxrpuckWcnPower.cpp` | rails, pins, clock votes, DMA domains |
+| `package/AxrpuckPcie.cpp` | CRM, state manager, PHY, link, stream table, configuration space, BAR 0 |
+| `package/AxrpuckPcieTables.h` | PHY and state-manager tables, generated from the DT by `scripts/make-axrpuck-pcie-tables.py` |
+| `package/AxrpuckWifi.cpp`, `package/AxrpuckBluetooth.cpp` | the steps below, and the glue to the two drivers |
+| `scripts/axrpuck_wireless.py` | builds these; links the drivers only if `AXRPUCK_ATH12K` / `AXRPUCK_QCABT` name their checkouts |
+| `scripts/stage-wireless-firmware.py` | collects the user's firmware files under the right names |
+
+## 3. Do the upstream drivers fit?
+
+- **[Ath12kWifi](https://github.com/UniXNU/Ath12kWifi)** (61c3fac): Linux 7.0.14's ath12k, mac80211 and cfg80211. Supports WCN7850 hw2.0. It has no
+  LICENSE file; ath12k itself is BSD-3-Clause-Clear, mac80211 GPL-2.0-only,
+  wpa_supplicant BSD. Settle the licence before publishing a binary.
+- **[QcaBluetooth](https://github.com/UniXNU/QcaBluetooth)** (a474093): Linux's btqca (GPL-2.0-only) with a GENI UART. Supports WCN7850.
+- A kernel with either linked in contains GPL-2.0 code next to Apple's: build it for yourself, do not pass it on.
+- Both are kernel libraries behind a small interface, so the kext profile hardly matters to them. The **userspace** side does: upstream's
+  Wi-Fi interface (UniXNU-sheng `WifiNet.cpp`) and its `bluetoothd` adapter are made for iPadOS 24A446, and the adapter is bound to the hash of
+  that build's `bluetoothd`. visionOS 27.2.1 has another one, so its patch sites must be found again. What visionOS's `wifid` expects is
+  unknown. `bluetoothd` crash-looped here in early boots, without a controller.
+- Firmware: upstream runs linux-firmware's amss (c7-00108) and saw c2-00259 hang. Whether ath12k accepts the puck's own (Android) amss is
+  unknown.
+
+## 4. Files the user has to supply
+
+None is in the captures or in this repository. They come from **the user's own puck under Android** (root shell); they are proprietary and
+stay out of Git.
+
+| Name for us | On the puck | |
+| --- | --- | --- |
+| `wlan/amss.bin`, `wlan/m3.bin`, `wlan/regdb.bin` | `amss20.bin`, `m3.bin`, `regdb.bin`, in a `kiwi/` folder of the vendor firmware (`cnss_pci.c` 44-54) | folder inferred |
+| `wlan/board.bin` | the `bdwlan*` file Android loads (its log names it) | several exist; which one is unknown |
+| `bt/hmtbtfw20.tlv`, `bt/hmtnv20.*` | the Bluetooth firmware partition's `image` folder | names from btqca, folder inferred |
+
+`board-2.bin` from linux-firmware is refused by the code on purpose: it holds other makers' boards, and this puck's transmit limits must be
+its own. Without all four Wi-Fi files the radio firmware is not started.
+
+    find /vendor/firmware_mnt /vendor/firmware /vendor/bt_firmware -name 'amss20*' -o -name 'm3.bin' -o -name 'regdb*' -o -name 'bdwlan*' -o -name 'hmt*'
+    dmesg | grep -i bdwlan
+
+Then `scripts/stage-wireless-firmware.py`, and `scripts/add-addon-dir.py` for `fw/wlan` and `fw/bt`. The add-on's limit is 64 MiB.
+
+## 5. Boot arguments and state of each step
+
+All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
+
+| Argument | Step | State |
+| --- | --- | --- |
+| `wifi=1` | prints clock, power and pin state; reads always-on registers, writes nothing | compiles |
+| `wifi=2` | (a) power, link, endpoint ID; needs `wcn-allow=3` | compiles |
+| `wifi=3` | BAR 0, DMA domain, MHI registers | compiles |
+| `wifi=4` | (b), (c) driver: MHI boot, firmware, QMI, until "registered" (stage 4) | compiles and links by name with the driver; firmware missing |
+| `wifi=5` | one ordinary scan; prints only the number of networks | same |
+| `bt=1` | prints pins and clocks, writes nothing | compiles |
+| `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | compiles |
+| `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | compiles and links by name with the driver; firmware missing |
+| `wcn-allow` | 1 = rail votes, 2 = PCIe resource manager; without them the step prints the votes it would make and stops | |
+
+Left out, because the next step would be a guess: the network interface for `wifid`, HCI for `bluetoothd` (c'), MSI interrupts (the driver
+polls every millisecond), the link's low-power states, suspend.
+
+Tested on the Mac: `scripts/check-wireless-host.py --dts niobe_live.dts` (computations under ASan and UBSan; tables, addresses, pins and
+streams against the DT) and `scripts/axrpuck_wireless.py --tree ... --out ...` (all files compile with the kernel's flags, and the built kernel
+has every outside name). No kernel was linked with them.
+
+## 6. For review before the first boot
+
+Nothing here writes flash, fuses, NV, PMIC registers (SPMI) or calibration, and there are no SCM calls. "Reset" = gone after any SoC reset.
+
+| Action | Gate | Android source | Lasts |
+| --- | --- | --- | --- |
+| RPMh votes: the six rails of section 1 on, at those voltages; HPM for `ldob3` and `ldob7`. RPMh takes the highest vote of all users, so nobody's voltage falls; S1B, S2B, S5D and S6D may rise to the values shown | `wcn-allow=1` | `cnss_power.c`, `btpower.c`; DT as in section 1 | until reset |
+| CRM votes for PCIe 0: performance level 4 and bandwidth for MC0, SH0, SH1, SN4, ACV; on failure level 0 | `wcn-allow=2` | `pci-msm.c` 3977, `crm.c` 728, `niobe.c` 2222 | until reset or taken back |
+| State manager program and start bit | `wcn-allow=2` | `pci-msm.c` 3791; DT; kernel argument `pcie_sm_regs`, DT 28 | until reset |
+| PHY power domain: collapse vote off (0x15214c bit 3) | `wcn-allow=2` | DT 11787-11831 | taken back on failure |
+| Clock votes in GCC 0x152008, 0x152010, 0x152018 (shared registers, changed with preemption off and read back) | `wifi=2`, `bt=2` | `gcc-niobe.c` | until reset |
+| Block resets of PCIe 0 and its PHY | `wcn-allow=2` | `pci-msm.c` 6271 | - |
+
+Not voted: the UART's "qup-core" bandwidth. If the engine reads as zero or stays silent, that is the first suspect. Not done either: an explicit RPMh
+mode for S1B, S5D and S6D. UniXNU-sheng needed one on SM8550, and here the DT gives none. It is the next experiment if the link does
+not train, after a review.
+
+## 7. The first device boots
+
+One new step per boot, with the log collected. Check the battery first. Reset by the usual way after an abort; there is no EDL.
+
+1. **`wifi=1 bt=1`** (writes nothing). Look for `axrpuck pcie: found:` and `axrpuck bt: clock votes`. Expect the core and PHY power domains off
+   (bit 31 clear). If they are on, something started the port: stop and compare with the sequence.
+2. **`wifi=2 bt=2`** without `wcn-allow`: prints the plan. Expect `step 1 failed` and six `would vote` lines; compare them with section 1.
+3. **`bt=2 wcn-allow=1`**. First sign: `engine firmware` with 02 in bits 15:8. Success: `controller product ... SoC 0x4017....`.
+   `engine firmware` anything else (-> ENXIO): the boot firmware gave this engine no UART program; loading one needs its own review.
+   `sent 0`: CTS holds, so the chip is not awake (rails, BT_EN). `sent 1, 0 bytes`: wrong UART, or no reference clock.
+4. **`wifi=2 wcn-allow=3`**. Success: `endpoint 0x110717cb`. It stops at the first failed step: 3 CRM off or unknown (then our boot
+   chain has to enable it; do not force it), 4 PHY power, 5-6 votes or clocks, 8 PHY not ready (reference clock), 9 no link
+   (print has the LTSSM state), 10 wrong ID.
+5. **`wifi=3 wcn-allow=3`**. Expect a sane MHI length and version, and an execution environment number.
+6. With the drivers linked and the firmware in the add-on: **`bt=3 wcn-allow=1`**, then **`wifi=4 wcn-allow=3`**, then `wifi=5`.
+
+Abort and do not repeat unchanged: any reset or hang right after an `axrpuck pcie:` or `axrpuck bt:` line; the picture, USB or the disk
+connection failing after the rail votes; `NOT switched`; an SMMU fault (`smmu` not 0) or fault address outside the domain; `clock vote ... does
+not stay`. The last line before a hang names the step. Fall back to the same kernel without the arguments.
+
+Risks, largest first: a register read behind a stopped clock resets the SoC (each block is checked in GCC first, but the CRM's own state
+can only be judged by reading it after its bus clock runs); the shared rails; GCC's vote registers being changed by another driver at the
+same moment; the 1 ms polling costing CPU time.
