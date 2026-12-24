@@ -63,6 +63,16 @@ static int glassesHead SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_head, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesHead, "S", "");
 
+// kern.axrpuck_refresh, for the stereo library in wakeboardd (xr/AxrpuckFrames.h): when the last refresh started, how long one is in
+// 1/65536, and how long before a refresh the compositor's deadline is, in units of mach_absolute_time.
+static int glassesRefresh SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    struct {uint64_t start, length, early;} out;
+    if (!axrpuck_dp_refresh(&out.start, &out.length, &out.early)) return ENOENT;
+    return SYSCTL_OUT(req, &out, sizeof out);
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_refresh, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesRefresh, "S", "");
+
 namespace {
 constexpr uint32_t kVendor = 0x3318, kProduct = 0x043a, kPacket = 1024, kTypeSync = 10000, kTypeImu = 11002, kSample = 128, kSyncBytes = 41;
 constexpr unsigned kImuReads = 16, kSyncReads = 2;

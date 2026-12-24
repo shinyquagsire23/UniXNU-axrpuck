@@ -1130,6 +1130,7 @@ static void vp_write_stamp_to_iosurface_cpu(void *iosurface,
 static float s_cur_left_tangents[4] = VPHONE_OPENXR_DEFAULT_LEFT_TANGENTS;
 static float s_cur_right_tangents[4] = VPHONE_OPENXR_DEFAULT_RIGHT_TANGENTS;
 #include "AxrpuckLayerTurn.h"
+#include "AxrpuckFrames.h"
 
 static void vp_stamp_rendered_pose(const uint8_t *desc,
                                    void *metal_ctx,
@@ -1332,6 +1333,39 @@ static void vp_refresh_wakeboard_optics(void *rthmd) {
                   s_cur_right_tangents[0], s_cur_right_tangents[1],
                   s_cur_right_tangents[2], s_cur_right_tangents[3]);
     }
+}
+
+/* _rt_v201_vsync_queue_dequeue: the next frame and the one after it, from the panel's refreshes instead of wakeboardd's own timer
+ * (AxrpuckFrames.h). Its own until the kernel knows the refreshes; from then on never again, because the count must not go back. Called by
+ * the compositor's thread only. */
+typedef void (*vp_fn_vsync_dequeue_t)(void *rthmd, axr_vsync_t *next, axr_vsync_t *after);
+static vp_fn_vsync_dequeue_t s_orig_vsync_dequeue = NULL;
+static axr_frames_t s_frames;
+
+static void vp_v201_vsync_dequeue(void *rthmd, axr_vsync_t *next, axr_vsync_t *after) {
+    uint8_t *hmd = rthmd;
+    axr_refresh_t refresh;
+    size_t size = sizeof(refresh);
+    if (sysctlbyname("kern.axrpuck_refresh", &refresh, &size, NULL, 0) == 0 && size == sizeof(refresh)) {
+        axr_frames_heard(&s_frames, &refresh);
+    }
+    if (s_frames.at.start == 0) {
+        s_orig_vsync_dequeue(rthmd, next, after);
+        return;
+    }
+    axr_vsync_t *seen = (axr_vsync_t *)(hmd + 0x3848u);
+    if (s_frames.number == 0) {
+        mach_timebase_info_data_t base;
+        mach_timebase_info(&base);
+        const double ns = (double)s_frames.at.length / 65536.0 * base.numer / base.denom;
+        *(uint32_t *)(hmd + 0x3a8u) = (uint32_t)(1e9 / ns + 0.5);   /* hmd.compositor.fps, for its statistics */
+        vp_xr_log("frames begin with the panel's refreshes, one in %.3f ms, after frame %llu", ns / 1e6, seen->frame);
+    }
+    const uint64_t continuous = *(uint64_t *)(hmd + 0x3d58u) - *(uint64_t *)(hmd + 0x3d50u);
+    for (uint64_t until; (until = axr_frames_next(&s_frames, mach_absolute_time(), seen->frame, continuous, next, after)) != 0;) {
+        mach_wait_until(until);
+    }
+    *seen = *next;
 }
 
 static void vp_transition_config_to_ready(void *rthmd) {
@@ -1864,6 +1898,11 @@ static void vp_init_wakeboardd(void) {
     void **vtable = (void **)addr_vtable;
     uintptr_t addr_comp = (uintptr_t)vp_strip_code_ptr(vtable[3]);
     uintptr_t addr_ready = (uintptr_t)vp_strip_code_ptr(vtable[27]);
+    uintptr_t addr_vsync = (uintptr_t)vp_strip_code_ptr(vtable[7]);
+    const bool own_frames = vp_image_has_symbol_at_addr(main_hdr, main_slide, "_rt_v201_vsync_queue_dequeue", addr_vsync);
+    if (!own_frames) {
+        vp_xr_log("wakeboardd keeps its own frame timer: V201HMD vtable slot 7 is 0x%lx", (unsigned long)addr_vsync);
+    }
     if (!vp_image_has_symbol_at_addr(main_hdr, main_slide, "_rt_v201_hmd_composite", addr_comp) ||
         !vp_image_has_symbol_at_addr(main_hdr, main_slide, "_transition_config_to_ready", addr_ready)) {
         vp_xr_log("inert in wakeboardd: V201HMD vtable slot verification failed (slot3=0x%lx slot27=0x%lx)",
@@ -1901,11 +1940,14 @@ static void vp_init_wakeboardd(void) {
             target_fn = (void *)vp_rt_v201_hmd_composite;
         } else if (i == 27u) {
             target_fn = (void *)vp_transition_config_to_ready;
+        } else if (i == 7u && own_frames) {
+            target_fn = (void *)vp_v201_vsync_dequeue;
         }
         s_custom_v201_vtable[i] = vp_sign_vtable_slot(target_fn, &s_custom_v201_vtable[i], div);
     }
 
     s_orig_v201_composite = (vp_fn_v201_composite_t)vp_sign_c_fn(addr_comp);
+    s_orig_vsync_dequeue = (vp_fn_vsync_dequeue_t)vp_sign_c_fn(addr_vsync);
     s_orig_transition_ready = (vp_fn_transition_config_to_ready_t)vp_sign_c_fn(addr_ready);
     s_process_channels_messages = (vp_fn_process_channels_messages_t)vp_sign_c_fn(addr_proc_msg);
     s_fill_descriptor_dest = (vp_fn_fill_descriptor_dest_t)vp_sign_c_fn(addr_fill_dst);

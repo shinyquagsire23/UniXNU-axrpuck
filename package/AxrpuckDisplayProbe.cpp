@@ -285,7 +285,9 @@ extern "C" void native_legacy_source_observed(const void *source,uint64_t length
 // and retired. Times are microseconds since boot; the last 64 are kept.
 struct SwapEvent {uint64_t submitted,offered,done;uint32_t number;};
 static SwapEvent swapEvents[64];static uint32_t swapEventCount;
+extern "C" void axrpuck_dp_into(unsigned what);     // AxrpuckDp.cpp
 extern "C" void native_legacy_swap_stage(unsigned stage) {
+    if(stage==0)axrpuck_dp_into(0);
     const uint64_t now=probeNowUs();
     uint32_t total=swapEventCount;
     if(stage==0) {
