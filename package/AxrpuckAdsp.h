@@ -58,6 +58,8 @@ int axrpuck_cmd_db_bcm(const char *name, uint32_t *unit, uint32_t *width);
 int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable);
 /* What the display (who 0) and the CPUs (who 1) need of DDR (MC0) and the LLCC (SH0), in kBps; the larger of the two is voted. */
 int axrpuck_memory_vote(unsigned who, uint32_t ddr, uint32_t llcc);
+// AxrpuckLlcc.cpp: the GPU's system cache slices; its slice id, 0 for none.
+uint32_t axrpuck_llcc_gpu(void);
 /* AxrpuckDp.cpp: the DisplayPort output (boot-arg dp); started with the DSP. */
 void axrpuck_dp_start(void);
 /* Whether the video stream runs; the audio packets and clock recovery of the controller, switched on for a PCM stream (0, or -1 with

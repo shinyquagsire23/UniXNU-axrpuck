@@ -90,7 +90,8 @@ void fillBoard(Adreno830Board *b)
     b->qfprom=AXRPUCK_GPU_WINDOW_QFPROM;b->rsc_drv2=AXRPUCK_GPU_WINDOW_RSC_DRV2;
     b->aoss_msgram=AXRPUCK_GPU_WINDOW_AOSS_MSGRAM;b->ipcc=AXRPUCK_GPU_WINDOW_IPCC;
     // tsens_tm and llcc stay empty (see scripts/prepare-axrpuck-gpu-inputs.py): no thermal readout (the driver's unreadable-
-    // sensor cap applies) and no LLCC slices.
+    // sensor cap applies), and the driver's own LLCC code is for another version. AxrpuckLlcc.cpp has niobe's.
+    b->activate_cache=axrpuck_llcc_gpu;
     b->chip_id=AXRPUCK_GPU_CHIP_ID;
     b->soc_id=AXRPUCK_GPU_SOC_ID;   // S0 compares it with the SMEM socinfo of the running SoC
     b->irq_gpu=AXRPUCK_GPU_IRQ_GPU;b->irq_cx_host=AXRPUCK_GPU_IRQ_CX_HOST;b->irq_hfi=AXRPUCK_GPU_IRQ_HFI;b->irq_gmu=AXRPUCK_GPU_IRQ_GMU;
