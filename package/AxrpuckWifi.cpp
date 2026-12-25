@@ -5,8 +5,10 @@
 //   3 maps the chip's registers and gives it a DMA domain
 //   4 runs the driver (UniXNU's Ath12kWifi: MHI boot, firmware, QMI) until it reports its state
 //   5 asks it for one ordinary scan and prints how many networks it sees, not which
+//   6 instead of that scan: the network interface (AxrpuckWlan.cpp, AxrpuckWifiNet.cpp) for visionOS's wifid, and the kernel control
+//     org.unixnu.wifi.control, through which the supplicant (tools/wifi-supplicant) owns joining
 // Step 4 needs a kernel with the driver linked (scripts/axrpuck_wireless.py, AXRPUCK_ATH12K) and the files amss.bin, m3.bin, board.bin and
-// regdb.bin in /private/var/ngpu/fw/wlan. There is no network interface yet: that depends on what visionOS's wifid asks of one.
+// regdb.bin in /private/var/ngpu/fw/wlan. Step 6 also needs the supplicant in the add-on.
 //
 // The driver's glue (clock, memory, files, configuration space) follows UniXNU-sheng's WifiProbe.cpp (BSD-2-Clause-Patent, the UniXNU
 // contributors). The chip's interrupts are message SPIs of the GIC on this SoC; until those are tried the driver polls every millisecond.
@@ -17,6 +19,9 @@
 #include "AxrpuckAdsp.h"
 #include "AxrpuckWireless.h"
 #if AXRPUCK_HAVE_ATH12K
+#include <sys/kern_control.h>
+#include <sys/kpi_mbuf.h>
+#include "AxrpuckWlan.h"
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
 extern "C" void _disable_preemption(void);
@@ -166,8 +171,8 @@ void linkLost(int) {}
 void received(const uint8_t *, size_t) {}
 void flushed() {}
 
-// The driver leaves scanning and joining to a client outside it: on other boards wpa_supplicant in userspace. There is none here yet, so this
-// is the smallest one: it opens the interface and asks for ordinary scans. All of it runs on the driver's own thread.
+// The driver leaves scanning and joining to one client outside it. For wifi=5 this is the smallest one: it opens the interface and asks for
+// ordinary scans. All of it runs on the driver's own thread.
 uint64_t gSession, gGeneration;
 bool gOpen, gScanning;
 int controlSend(void *, uint64_t, const void *bytes, size_t length) {
@@ -194,6 +199,107 @@ int ask(unsigned operation) {
     return rc ? rc : nw_wifi_control_receive(gSession, b.length, copyRequest, bytes);
 }
 
+// For wifi=6 the client is the supplicant, over a kernel control socket; what follows, up to endpointStart, is UniXNU-sheng's
+// package/WifiProbe.cpp. One client at a time: the driver refuses a second one (EWOULDBLOCK).
+struct Client {uint64_t session; uint32_t unit;};
+kern_ctl_ref gEndpoint;
+IOLock *gClientLock;
+Client *gClient;
+errno_t endpointError(int status) {
+    switch (status) {
+        case NW_CONTROL_OK: return 0;
+        case NW_CONTROL_INVALID: return EINVAL;
+        case NW_CONTROL_BUSY: return EWOULDBLOCK;
+        case NW_CONTROL_NOT_READY: return ENXIO;
+        case NW_CONTROL_AUTH_FAILED: return EACCES;
+        case NW_CONTROL_TIMED_OUT: return ETIMEDOUT;
+        case NW_CONTROL_UNSUPPORTED: return EOPNOTSUPP;
+        case NW_CONTROL_NO_MEMORY: return ENOBUFS;
+        case NW_CONTROL_NOT_FOUND: return ENOENT;
+        case NW_CONTROL_STALE: return ESTALE;
+        default: return EIO;
+    }
+}
+errno_t endpointConnect(kern_ctl_ref, sockaddr_ctl *address, void **information) {
+    Client *client = static_cast<Client *>(IOMallocData(sizeof(Client)));
+    if (!client) return ENOMEM;
+    const int status = nw_wifi_control_attach(&client->session);
+    printf("axrpuck wifi: supplicant connects: %d\n", status);
+    if (status) {IOFreeData(client, sizeof *client); return endpointError(status);}
+    client->unit = address->sc_unit;
+    IOLockLock(gClientLock);
+    gClient = client;
+    IOLockUnlock(gClientLock);
+    *information = client;
+    return 0;
+}
+errno_t endpointDisconnect(kern_ctl_ref, uint32_t, void *information) {
+    if (!information) return 0;   // XNU calls this after a refused connect too
+    Client *client = static_cast<Client *>(information);
+    printf("axrpuck wifi: supplicant left\n");
+    nw_wifi_control_detach(client->session);
+    IOLockLock(gClientLock);
+    if (gClient == client) gClient = nullptr;
+    IOLockUnlock(gClientLock);
+    IOFreeData(client, sizeof *client);
+    return 0;
+}
+int endpointRead(void *source, void *to, size_t length) {return mbuf_copydata(static_cast<mbuf_t>(source), 0, length, to);}
+errno_t endpointReceive(kern_ctl_ref, uint32_t, void *information, mbuf_t packet, int) {
+    const int status = nw_wifi_control_receive(static_cast<Client *>(information)->session, mbuf_pkthdr_len(packet), endpointRead, packet);
+    mbuf_freem(packet);
+    return endpointError(status);
+}
+void endpointReceived(kern_ctl_ref, uint32_t, void *information, int) {nw_wifi_control_writable(static_cast<Client *>(information)->session);}
+errno_t endpointOption(kern_ctl_ref, uint32_t, void *information, int option, void *bytes, size_t *length) {
+    if (option != NW_CONTROL_GET_SESSION) return ENOPROTOOPT;
+    if (!length) return EINVAL;
+    if (!bytes || *length < sizeof(uint64_t)) {*length = sizeof(uint64_t); return EMSGSIZE;}
+    memcpy(bytes, &static_cast<Client *>(information)->session, sizeof(uint64_t));
+    *length = sizeof(uint64_t);
+    return 0;
+}
+int endpointSend(void *, uint64_t session, const void *bytes, size_t length) {
+    IOLockLock(gClientLock);
+    const bool active = gClient && gClient->session == session;
+    const uint32_t unit = active ? gClient->unit : 0;
+    IOLockUnlock(gClientLock);
+    if (!active) return NW_CONTROL_SEND_CLOSED;
+    const errno_t error = ctl_enqueuedata(gEndpoint, unit, const_cast<void *>(bytes), length, CTL_DATA_EOR);
+    return !error ? NW_CONTROL_SEND_OK : error == ENOBUFS || error == EWOULDBLOCK ? NW_CONTROL_SEND_AGAIN : NW_CONTROL_SEND_CLOSED;
+}
+void endpointWake(void *) {axrpuck_wifi_wake();}
+int endpointStart() {
+    gClientLock = IOLockAlloc();
+    if (!gClientLock) return ENOMEM;
+    kern_ctl_reg registration = {};
+    strlcpy(registration.ctl_name, NW_CONTROL_NAME, sizeof registration.ctl_name);
+    registration.ctl_flags = CTL_FLAG_PRIVILEGED | CTL_FLAG_REG_EXTENDED;   // root only
+    registration.ctl_sendsize = 256 * 1024;
+    registration.ctl_recvsize = 512 * 1024;
+    registration.ctl_connect = endpointConnect; registration.ctl_disconnect = endpointDisconnect;
+    registration.ctl_send = endpointReceive; registration.ctl_getopt = endpointOption; registration.ctl_rcvd = endpointReceived;
+    if (const errno_t error = ctl_register(&registration, &gEndpoint)) return error;
+    static const nw_control_transport supplicant = {nullptr, endpointSend, endpointWake};
+    if (const int status = nw_wifi_control_transport_set(&supplicant)) {
+        ctl_deregister(gEndpoint);
+        gEndpoint = nullptr;
+        return endpointError(status);
+    }
+    return 0;
+}
+
+// The driver's thread sleeps a millisecond at a time (it polls the chip), or until a frame or a request wants it.
+volatile uint32_t gWake;
+void rest() {
+    if (!__atomic_exchange_n(&gWake, 0u, __ATOMIC_ACQ_REL)) {
+        assert_wait_timeout(event_t(&gWake), THREAD_UNINT, 1, kMillisecondScale);
+        if (__atomic_load_n(&gWake, __ATOMIC_ACQUIRE)) clear_wait(current_thread(), THREAD_AWAKENED);
+        thread_block(THREAD_CONTINUE_NULL);
+        __atomic_store_n(&gWake, 0u, __ATOMIC_RELEASE);
+    }
+}
+
 void runDriver() {
     if (!arenaStart()) return;
     // The add-on with the files is unpacked some time after the kernel starts.
@@ -217,13 +323,15 @@ void runDriver() {
     nw_wifi_set_platform(&platform);
     nw_wifi_set_events(&events);
     PE_parse_boot_argn("wifi-log", &nwk_ath12k_debug_mask, sizeof nwk_ath12k_debug_mask);
+    const bool network = gStage >= 6;
     static const nw_control_transport client = {nullptr, controlSend, controlWake};
-    if (const int rc = nw_wifi_control_transport_set(&client)) {printf("axrpuck wifi: control transport %d\n", rc); return;}
+    if (const int rc = network ? endpointStart() : nw_wifi_control_transport_set(&client)) {printf("axrpuck wifi: control transport %d\n", rc); return;}
     const int rc = nw_wifi_start(&platform, &board);
     printf("axrpuck wifi: driver start %d\n", rc);
     if (rc) return;
     uint32_t stage = ~0u;
-    unsigned scans = gStage < 5 ? 0 : 3;   // a single pass can miss a beacon
+    unsigned scans = gStage == 5 ? 3 : 0;   // a single pass can miss a beacon
+    bool published = !network;
     uint64_t scanAt = 0;
     for (uint64_t next = 0;;) {
         const int busy = nw_wifi_step();
@@ -236,6 +344,12 @@ void runDriver() {
                    nw_wifi_stats.last_err, gArena.used >> 10, gLink.dma.bytes >> 10,
                    gArena.peak >> 10, gArena.failures, fault.fsr, fault.address);
         }
+        if (!published && stage >= 4) {
+            published = true;
+            nw_wifi_status status;
+            nw_wifi_status_get(&status);
+            if (axrpuck_wifi_net_start(status.mac)) printf("axrpuck wifi: supplicant asked for: %s\n", axrpuck_wlan_want_supplicant() ? "yes" : "no service");
+        }
         if (scans && stage >= 4 && now >= scanAt) {
             scanAt = now + (gOpen ? 25000 : 3000);   // all bands take the WCN7850 about 16 s
             int asked = 0;
@@ -244,7 +358,7 @@ void runDriver() {
             else if (!asked && !gScanning) {--scans; asked = ask(NW_CONTROL_SCAN);}
             if (asked) {printf("axrpuck wifi: request refused: %d\n", asked); scans = 0;}
         }
-        if (!busy) IOSleep(1);
+        if (!busy) rest();
     }
 }
 #else
@@ -267,6 +381,13 @@ void worker(void *, wait_result_t) {
     thread_terminate(current_thread());
 }
 }  // namespace
+
+#if AXRPUCK_HAVE_ATH12K
+extern "C" void axrpuck_wifi_wake(void) {
+    __atomic_store_n(&gWake, 1u, __ATOMIC_RELEASE);
+    thread_wakeup(event_t(&gWake));
+}
+#endif
 
 void axrpuck_wifi_start(void) {
     thread_t thread = nullptr;

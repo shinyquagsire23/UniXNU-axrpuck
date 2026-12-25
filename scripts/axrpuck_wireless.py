@@ -5,6 +5,7 @@ The board's own files (package/AxrpuckWcnPower, AxrpuckPcie, AxrpuckWifi, Axrpuc
 the boot arguments wifi and bt. The two radio drivers are linked only when their checkouts are named, at the revisions below:
   AXRPUCK_ATH12K   https://github.com/UniXNU/Ath12kWifi     Linux ath12k, mac80211, cfg80211, MHI. Run its tools/fetch-sources.sh and
                    tools/prepare.sh first; this script fetches nothing.
+                   It also needs AXRPUCK_IONETWORKING, Apple's published IONetworkingFamily (axrpuck_net.py).
   AXRPUCK_QCABT    https://github.com/UniXNU/QcaBluetooth   GPL-2.0-only parts (btqca, GENI, H4). Run its tools/prepare-linux.py first.
 
 Alone, as a check that writes nothing into the tree:
@@ -24,13 +25,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DEVICE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEVICE / 'scripts'))
+import axrpuck_net  # noqa: E402
 SOURCES = ('AxrpuckWcnPower', 'AxrpuckPcie', 'AxrpuckWifi', 'AxrpuckBluetooth')
 ATH12K_REVISION = '61c3fac122ccfdc54c4adc70eae93c545918928c'
 QCABT_REVISION = 'a47409377c4f150fa8a92e5c6199a1c9bb376e2b'
-# What AxrpuckWifi.cpp calls; every other global name of the module (many are common in a kernel) gets the prefix nwk_.
+# What AxrpuckWifi.cpp and AxrpuckWifiNet.cpp call; every other global name of the module (many are common in a kernel) gets the prefix nwk_.
 KEEP = {'_nw_wifi_stats', '_nw_wifi_set_platform', '_nw_wifi_set_events', '_nw_wifi_start', '_nw_wifi_step', '_nw_wifi_scan',
         '_nw_wifi_bss_count', '_nw_wifi_irq_mode', '_nw_wifi_poll', '_nw_wifi_control_transport_set', '_nw_wifi_control_attach',
-        '_nw_wifi_control_receive', '_nw_control_begin', '_nw_control_put'}
+        '_nw_wifi_control_receive', '_nw_control_begin', '_nw_control_put', '_nw_wifi_control_detach', '_nw_wifi_control_writable',
+        '_nw_wifi_status_get', '_nw_wifi_scan_frequencies', '_nw_wifi_bss_get', '_nw_wifi_connect', '_nw_wifi_disconnect', '_nw_wifi_power',
+        '_nw_wifi_tx_packet', '_nw_wifi_buffer_pool_trim'}
 
 
 def fail(message):
@@ -55,10 +60,24 @@ def checkout(variable, revision):
     return path
 
 
+def scan_limit(module, out):
+    """nw_abi.h with room for 64 channels in a scan request, as in later revisions of the module (the pinned one: 32). Settings names every
+    2.4 and 5 GHz channel, about 40; past the limit a scan covers 6 GHz too and takes 16 s, longer than wifid waits."""
+    text = (module / 'include/nw_abi.h').read_text()
+    old = '#define NW_WIFI_SCAN_FREQUENCIES_MAX 32\n'
+    if text.count(old) != 1:
+        fail('nw_abi.h: the scan limit is not the pinned revision\'s')
+    folder = out / 'limits'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'nw_abi.h').write_text(text.replace(old, old.replace('32', '64')))
+    return folder
+
+
 def build_ath12k(module, triple, out, jobs):
     if not (module / 'out/cfg80211-native-protocol.c').is_file():
         fail(f'{module}: run tools/fetch-sources.sh and tools/prepare.sh first')
     out.mkdir(parents=True, exist_ok=True)
+    limits = scan_limit(module, out)
     clang = output('xcrun', '-f', 'clang')
     # -Oz: the collection has about 1 MiB between the kernel's code and its data; at -O2 the driver alone is larger than that.
     flags = ['-target', triple, '-mkernel', '-Oz', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing',
@@ -67,7 +86,7 @@ def build_ath12k(module, triple, out, jobs):
              '-DCONFIG_ATH12K_DEBUG', '-DCONFIG_CFG80211=1', '-DCONFIG_MAC80211=1', '-DCONFIG_MAC80211_STA_HASH_MAX_SIZE=0',
              '-DCONFIG_MAC80211_RC_DEFAULT=""', '-nostdinc', '-isystem', module / 'shim/libc', '-isystem',
              output(clang, '-print-resource-dir') + '/include', '-include', 'lx_pci.h', '-I', module / 'shim/include',
-             '-I', module / 'include', '-I', module / 'out/pinned', '-I', module / 'src', '-I', module / 'out']
+             '-I', limits, '-I', module / 'include', '-I', module / 'out/pinned', '-I', module / 'src', '-I', module / 'out']
     generated = module / 'out'
     folders = {'ath12k': 'ath12k-src', 'mhi': 'mhi-src', 'qmi': 'os-src', 'mac80211': 'mac80211', 'cfg80211': 'cfg80211', 'crypto': 'crypto'}
     include = {name: ['-I', generated / folder] for name, folder in folders.items()}
@@ -121,11 +140,19 @@ def build(compile_board, compile_c, record, out, triple, jobs=4):
     objects = []
     for module in (ath12k, qcabt):
         if module:
+            if module == ath12k:
+                extra += ['-I', str(scan_limit(module, out))]
             extra += ['-I', str(module / 'include')]
     for stem in SOURCES:
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), out / (stem + '.o'), extra)
         objects.append(out / (stem + '.o'))
     if ath12k:
+        headers = checkout('AXRPUCK_IONETWORKING', axrpuck_net.REVISION)
+        if not headers:
+            fail('AXRPUCK_ATH12K needs AXRPUCK_IONETWORKING for the network interface')
+        compile_board(record, DEVICE / 'package/AxrpuckWifiNet.cpp', out / 'AxrpuckWifiNet.o', extra)
+        objects.append(out / 'AxrpuckWifiNet.o')
+        objects += axrpuck_net.build(compile_board, record, DEVICE / 'package/AxrpuckWlan.cpp', out / 'net', triple, headers)
         objects += build_ath12k(ath12k, triple, out, jobs)
     if qcabt:
         if not (qcabt / 'out/linux/btqca.c').is_file():
