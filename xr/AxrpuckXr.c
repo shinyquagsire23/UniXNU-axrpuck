@@ -2462,17 +2462,88 @@ static void vp_try_swizzle_simulated_headset(void) {
               (size_t)s_hmd_pose_ivar_offset, m_get != NULL);
 }
 
+/* MARK: - backboardd's own rate */
+
+/* backboardd (RealitySimulation) draws at the panel's full rate or at half of it, by what it expects a picture to take: from the start of its
+ * work to the GPU's end, plus some of the scatter, against one refresh. This only tells what it goes by; it changes nothing. */
+static id s_render_loop;
+static void (*s_orig_startWithDelegate)(id, SEL, id);
+static ptrdiff_t s_pace_offset[4]; /* _frameTimeEstimator, _pacingWaitTimeEstimator, _baseFrameDuration, _compositorTargetFrameDuration */
+
+static void *vp_pace_reporter(void *unused) {
+    (void)unused;
+    pthread_setname_np("axrpuck.pace");
+    const SEL describe = sel_registerName("currentPacingDescription"), utf8 = sel_registerName("UTF8String");
+    double sum[4] = {0};
+    char states[96] = "", last[32] = "";
+    unsigned samples = 0;
+    for (;;) {
+        sleep(1);
+        const uint8_t *loop = (const uint8_t *)s_render_loop;
+        const double *frame = *(const double *const *)(loop + s_pace_offset[0]), *slack = *(const double *const *)(loop + s_pace_offset[1]);
+        if (!frame || !slack) continue;
+        sum[0] += frame[0];             /* the filter's estimate, and at 0x18 its variance */
+        sum[1] += sqrt(fabs(frame[3]));
+        sum[2] += slack[0];
+        sum[3] += sqrt(fabs(slack[3]));
+        void *pool = objc_autoreleasePoolPush();
+        id text = ((id (*)(id, SEL))objc_msgSend)(s_render_loop, describe);
+        const char *state = text ? ((const char *(*)(id, SEL))objc_msgSend)(text, utf8) : NULL;
+        if (state && strncmp(state, last, sizeof last - 1) != 0) {
+            strlcpy(last, state, sizeof last);
+            if (states[0]) strlcat(states, " > ", sizeof states);
+            strlcat(states, last, sizeof states);
+        }
+        objc_autoreleasePoolPop(pool);
+        if (++samples < 10) continue;
+        os_log_error(OS_LOG_DEFAULT, "axrpuckxr: pace: picture %.2f ms +- %.2f, wait %.2f ms +- %.2f, refresh %.2f, target %.2f ms; %{public}s",
+                     sum[0] * 100.0, sum[1] * 100.0, sum[2] * 100.0, sum[3] * 100.0, *(const double *)(loop + s_pace_offset[2]) * 1e3,
+                     *(const double *)(loop + s_pace_offset[3]) * 1e3, states[0] ? states : last);
+        memset(sum, 0, sizeof sum);
+        samples = 0;
+        states[0] = 0;
+        last[0] = 0;
+    }
+    return NULL;
+}
+
+static void vp_hook_RSXRRenderLoop_start(id self, SEL _cmd, id delegate) {
+    s_orig_startWithDelegate(self, _cmd, delegate);
+    if (s_render_loop) return;
+    s_render_loop = objc_retain(self);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, vp_pace_reporter, NULL) == 0) pthread_detach(thread);
+}
+
+static void vp_try_watch_pace(void) {
+    static atomic_bool done;
+    Class cls = objc_getClass("RSXRRenderLoop");
+    if (!cls || atomic_exchange(&done, true)) return;
+    static const char *const names[4] = {"_frameTimeEstimator", "_pacingWaitTimeEstimator", "_baseFrameDuration", "_compositorTargetFrameDuration"};
+    for (size_t i = 0; i < 4; i++) {
+        Ivar ivar = class_getInstanceVariable(cls, names[i]);
+        if (!ivar) {vp_xr_log("pace: no %s", names[i]); return;}
+        s_pace_offset[i] = ivar_getOffset(ivar);
+    }
+    Method start = class_getInstanceMethod(cls, sel_registerName("startWithDelegate:"));
+    if (!start || !class_getInstanceMethod(cls, sel_registerName("currentPacingDescription"))) {vp_xr_log("pace: no methods"); return;}
+    s_orig_startWithDelegate = (void (*)(id, SEL, id))method_getImplementation(start);
+    method_setImplementation(start, (IMP)vp_hook_RSXRRenderLoop_start);
+}
+
 static void vp_backboard_image_added(const struct mach_header *mh, intptr_t vmaddr_slide) {
     (void)mh;
     (void)vmaddr_slide;
     vp_try_swizzle_simulated_headset();
     vp_try_swizzle_natural_input_driver();
+    vp_try_watch_pace();
 }
 
 static void vp_init_backboardd(void) {
     /* Always: without a live head pose in the shared memory (tools/puck_glassesd clears it when it starts) the hooks change nothing. */
     vp_try_swizzle_simulated_headset();
     vp_try_swizzle_natural_input_driver();
+    vp_try_watch_pace();
     if (!atomic_load_explicit(&s_backboard_swizzled, memory_order_acquire) ||
         !atomic_load_explicit(&s_driver_swizzled, memory_order_acquire)) {
         _dyld_register_func_for_add_image(vp_backboard_image_added);
