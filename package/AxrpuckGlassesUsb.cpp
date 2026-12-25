@@ -53,12 +53,13 @@ SYSCTL_PROC(_kern, OID_AUTO, axrpuck_glasses, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG
 
 static int glassesHeadNow(double q[4], uint64_t *ns, double p[3], double v[3], double ahead[3]);
 // kern.axrpuck_head, for the same program: the head's orientation (x, y, z, w; +Y up, -Z forward), when it was measured, in ns of
-// mach_absolute_time, and its place in metres. Nothing before the first sample.
+// mach_absolute_time, and its place in metres when the picture drawn for it is lit; then where it is at ns and its speed (m/s). Nothing
+// before the first sample.
 static int glassesHead SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-    struct {double q[4]; uint64_t ns; double p[3];} head;
-    static_assert(sizeof head == 64);
-    if (!glassesHeadNow(head.q, &head.ns, nullptr, nullptr, head.p)) return ENOENT;
+    struct {double q[4]; uint64_t ns; double p[3], now[3], speed[3];} head;
+    static_assert(sizeof head == 112);
+    if (!glassesHeadNow(head.q, &head.ns, head.now, head.speed, head.p)) return ENOENT;
     return SYSCTL_OUT(req, &head, sizeof head);
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_head, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesHead, "S", "");

@@ -58,4 +58,18 @@ static inline uint64_t axr_frames_next(axr_frames_t *f, uint64_t now, uint64_t l
     f->last = next->frame;
     return 0;
 }
+
+/* When a picture begun at `now` is lit, halfway down the panel: it is done about 4 ms later, on screen from the next refresh if that is
+ * before the kernel sends the buffers for it (AxrpuckDp.cpp: 1.7 ms before the refresh), else from the one after. milli: a millisecond's
+ * 1/1000 (ns for a million ticks). Without a refresh: 20 ms on. */
+static inline uint64_t axr_frames_light(const axr_refresh_t *at, uint64_t now, uint64_t ns_per_million) {
+    const uint64_t ms = (1000000ull * 1000000 + ns_per_million / 2) / ns_per_million;
+    const uint64_t done = now + 4 * ms;
+    if (!at->start || done < at->start) return now + 20 * ms;
+    const uint64_t length = at->length >> 16, cut = 17 * ms / 10;
+    const uint64_t gone = (uint64_t)(((unsigned __int128)(done - at->start) << 16) / at->length);
+    uint64_t start = at->start + (uint64_t)(((unsigned __int128)gone * at->length) >> 16);
+    if (done - start > length - cut) start += length;
+    return start + length + length / 2;
+}
 #endif

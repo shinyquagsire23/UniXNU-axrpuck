@@ -1243,6 +1243,69 @@ static void test_layer_turn(void) {
     assert(fabsf(-p.matrix[9] / -p.matrix[11] - (2 * -tanf(2 * half) - (t - b)) / (t + b)) < 1e-5f);
 }
 
+static void seen(const axrpuck_view *v, float side, const float point[3], const float tangents[4], float uv[2]) {
+    float m[3][3], c[3] = {-side, 0, 0};
+    axrpuck_view_matrix(v->q, m);
+    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) c[i] += m[k][i] * (point[k] - v->p[k]);
+    uv[0] = (c[0] / -c[2] + tangents[0]) / (tangents[0] + tangents[1]);
+    uv[1] = (tangents[2] - c[1] / -c[2]) / (tangents[2] + tangents[3]);
+}
+/* A point in the plane that the drawn eye faced is looked up in the drawn picture where that eye saw it, wherever the new eye is; so is a
+ * very far one with no plane. */
+static void test_layer_move(void) {
+    const float tangents[4] = {0.5645f, 0.5575f, 0.3245f, 0.3226f};
+    axrpuck_view drawn = {{0.1f, -0.2f, 0.05f, 0.97f}, {0.3f, 1.4f, -0.2f}}, shown = {{0.11f, -0.17f, 0.04f, 0.97f}, {0.34f, 1.38f, -0.17f}};
+    assert(vphone_openxr_quat_normalize(drawn.q, drawn.q) && vphone_openxr_quat_normalize(shown.q, shown.q));
+    float axes[3][3];
+    axrpuck_view_matrix(drawn.q, axes);
+    for (int round = 0; round < 72; round++) {
+        const float side = round & 1 ? 0.0315f : -0.0315f, near = round & 2 ? 1.2f : 0;
+        const int inverted = (round & 4) != 0;
+        const float far = near > 0 ? near : 1e5f, x = ((round >> 3) % 3 - 1) * 0.2f, y = ((round >> 3) / 3 - 1) * 0.15f;
+        const float at[3] = {side + x * far, y * far, -far};      /* in the drawn head's axes */
+        float point[3], old[2], new[2], h[2];
+        for (int i = 0; i < 3; i++) point[i] = drawn.p[i] + axes[i][0] * at[0] + axes[i][1] * at[1] + axes[i][2] * at[2];
+        seen(&drawn, side, point, tangents, old);
+        seen(&shown, side, point, tangents, new);
+        axrpuck_layer m;
+        axrpuck_layer_move(&drawn, &shown, side, tangents, inverted, &m);
+        axrpuck_layer_seen(&m, new, near, h);
+        if (inverted) old[1] = 1 - old[1];
+        assert(fabsf(h[0] - old[0]) < 2e-4f && fabsf(h[1] - old[1]) < 2e-4f);
+        assert(near == 0 || fabsf(old[0] - new[0]) > 1e-3f);
+    }
+    axrpuck_layer m;
+    axrpuck_layer_move(&drawn, &drawn, 0.03f, tangents, 0, &m);
+    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) assert(fabsf(m.at[i][k] - (i == k)) < 1e-5f && fabsf(m.shift[i]) < 1e-6f);
+}
+static void test_places(void) {
+    static axrpuck_places_t s;
+    float p[3];
+    assert(!axrpuck_places_at(&s, 1, p) && !axrpuck_places_told(&s, 1, p));
+    s.magic = AXRPUCK_PLACES_MAGIC;
+    assert(!axrpuck_places_at(&s, 1, p));
+    for (uint64_t n = 1; n <= 200; n++) {
+        const float told[3] = {(float)n, 0, 1};
+        const double place[3] = {n * 0.01, 0, 0}, speed[3] = {2, 0, -1};
+        axrpuck_places_write(&s, n * 2000000, told, place, speed);
+    }
+    assert(axrpuck_places_told(&s, 400000000, p) && p[0] == 200 && axrpuck_places_told(&s, 146000000, p) && p[0] == 73);
+    assert(!axrpuck_places_told(&s, 144000000, p) && !axrpuck_places_told(&s, 400000001, p) && !axrpuck_places_told(&s, 0, p));
+    assert(axrpuck_places_at(&s, 420000000, p) && fabsf(p[0] - 2.04f) < 1e-5f && fabsf(p[2] + 0.02f) < 1e-5f);
+    assert(!axrpuck_places_at(&s, 700000000, p));
+}
+/* A picture is lit halfway down the first refresh that it can still make. */
+static void test_light(void) {
+    const uint64_t ms = 24000, length = 333360;         /* 13.89 ms at 24 MHz */
+    const axr_refresh_t at = {1000000, length << 16, 0};
+    const uint64_t milli = 41666667;                    /* ns for a million ticks */
+    assert(axr_frames_light(&at, 1000000 + 2 * ms, milli) == 1000000 + length + length / 2);
+    assert(axr_frames_light(&at, 1000000 + 9 * ms, milli) == 1000000 + 2 * length + length / 2);       /* done at 13 ms: too late */
+    const uint64_t light = axr_frames_light(&at, 1000000 + 72 * length + 2 * ms, milli);
+    assert(light >= 1000000 + 73 * length + length / 2 - 80 && light <= 1000000 + 73 * length + length / 2 + 80);
+    assert(axr_frames_light(&(axr_refresh_t){0, 0, 0}, 5 * ms, milli) - 25 * ms < 10);
+}
+
 /* wakeboardd's loop against a panel: a frame a refresh, in step with it, and never the same number twice. */
 static void test_frames(void) {
     const uint64_t length = 13981157652ull;             /* 11.1112258 ms at 19.2 MHz: 213335.54, times 65536 */
@@ -1297,6 +1360,9 @@ int main(void) {
     test_simulated_headset_swizzle();
     test_hand_entity_poses();
     test_layer_turn();
+    test_layer_move();
+    test_places();
+    test_light();
     test_frames();
     printf("VisionOSXRTests passed\n");
     return 0;

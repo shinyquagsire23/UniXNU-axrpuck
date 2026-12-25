@@ -1023,7 +1023,8 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
 
 static bool vp_stamp_texture_via_metal_blit(void *metal_ctx,
                                             id dst_tex,
-                                            const vphone_openxr_frame_stamp_t *stamp) {
+                                            const vphone_openxr_frame_stamp_t *stamp,
+                                            id given) {     /* a command buffer to put it into, which the caller commits */
     if (!metal_ctx || !dst_tex || !stamp ||
         !s_sel_width || !s_sel_height || !s_sel_device || !s_sel_newBufferWithLength ||
         !s_sel_contents || !s_sel_commandBuffer || !s_sel_blitCommandEncoder ||
@@ -1066,7 +1067,7 @@ static bool vp_stamp_texture_via_metal_blit(void *metal_ctx,
                 uintptr_t slot_off = (uintptr_t)((s_stamp_mtl_ring_idx++) & (VP_STAMP_MTL_RING_SLOTS - 1u)) *
                                      (uintptr_t)VPHONE_OPENXR_FRAME_STAMP_BARCODE_BYTES;
                 vphone_openxr_frame_stamp_encode_barcode_bgra(stamp, buf_ptr + slot_off);
-                id cb = ((id (*)(id, SEL))objc_msgSend)(cmd_queue, s_sel_commandBuffer);
+                id cb = given ? given : ((id (*)(id, SEL))objc_msgSend)(cmd_queue, s_sel_commandBuffer);
                 if (cb) {
                     id blit = ((id (*)(id, SEL))objc_msgSend)(cb, s_sel_blitCommandEncoder);
                     if (blit) {
@@ -1085,14 +1086,14 @@ static bool vp_stamp_texture_via_metal_blit(void *metal_ctx,
                             (uintptr_t)0u,
                             dst_origin);
                         ((void (*)(id, SEL))objc_msgSend)(blit, s_sel_endEncoding);
-                        ((void (*)(id, SEL))objc_msgSend)(cb, s_sel_commit);
+                        if (!given) ((void (*)(id, SEL))objc_msgSend)(cb, s_sel_commit);
                         /* _rt_monocular_composite_encode_and_commit already waited for the
                          * main stereo render pass to complete, and _rt_v201_display_submit_surface
                          * notifies host Virtualization.framework immediately without waiting on
                          * later Metal command buffers. Wait for this tiny 1,280-byte blit (~0.15 ms
                          * on the idle queue, still avoiding the 18.4 MB CPU IOSurfaceLock stall) so
                          * 100% of host FrameUpdate deliveries carry the stamped rendered pose. */
-                        ((void (*)(id, SEL))objc_msgSend)(cb, s_sel_waitUntilCompleted);
+                        if (!given) ((void (*)(id, SEL))objc_msgSend)(cb, s_sel_waitUntilCompleted);
                         ok = true;
                     }
                 }
@@ -1151,7 +1152,7 @@ static void vp_stamp_rendered_pose(const uint8_t *desc,
      * waiting only on the 1,280-byte blit while skipping CPU IOSurfaceLock
      * (locking an active paravirt IOSurface on CPU forces a full 18.4 MB
      * guest-to-host dirty-page flush stall every frame). */
-    bool gpu_ok = vp_stamp_texture_via_metal_blit(metal_ctx, dst_tex, &stamp);
+    bool gpu_ok = vp_stamp_texture_via_metal_blit(metal_ctx, dst_tex, &stamp, nil);
     if (!gpu_ok) {
         vp_write_stamp_to_iosurface_cpu(iosurface, &stamp);
     }
@@ -1487,6 +1488,8 @@ static void vp_report_slices(const uint8_t *desc) {
     }
 }
 
+#include "AxrpuckMove.h"
+
 static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
     static mach_timebase_info_data_t s_tb = { 0, 0 };
     if (s_tb.denom == 0) {
@@ -1552,7 +1555,9 @@ static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
 
     vp_report_slices(desc);
     vphone_openxr_frame_stamp_t aligned_stamp;
-    const bool aligned = vp_align_layers(desc, hmd + 0x36d0, &aligned_stamp);
+    vp_move_plan_t plan;
+    vp_move_plan(desc, &plan);
+    const bool aligned = !plan.ready && vp_align_layers(desc, hmd + 0x36d0, &aligned_stamp);
     id temp_views[10];
     size_t temp_count = vp_rebind_stereo_layer_slice_views(desc, temp_views);
 
@@ -1631,12 +1636,14 @@ static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
     objc_autoreleasePoolPop(arp);
 
     *(id *)(desc + 0x300) = dst_tex;
-    vp_rt_pair_t res = s_monocular_encode_commit(hmd + 0x3d10, desc, hmd + 0x36d0, arg3_22);
+    vp_rt_pair_t res;
+    const bool moved = arg3_22 == 0 && vp_move_composite(desc, hmd + 0x36d0, dst_tex, &plan, &res);     /* arg3_22: protected pictures */
+    if (!moved) res = s_monocular_encode_commit(hmd + 0x3d10, desc, hmd + 0x36d0, arg3_22);
     *(uint64_t *)(hmd + 0x32d8) = res.a;
     *(uint64_t *)(hmd + 0x32e0) = res.b;
 
     s_metal_end_capture_scope(hmd + 0x36d0);
-    vp_stamp_rendered_pose(desc, hmd + 0x36d0, dst_tex, iosurface, aligned ? &aligned_stamp : NULL);
+    if (!moved) vp_stamp_rendered_pose(desc, hmd + 0x36d0, dst_tex, iosurface, aligned ? &aligned_stamp : NULL);
     s_v201_submit_surface(hmd + 0x3770, iosurface, present_ticks);
 
     uint64_t t_end = mach_absolute_time();
@@ -2113,6 +2120,8 @@ static bool vp_hook_RSSimulatedHeadset_getPose_update(id self,
                                                       id pose_obj,
                                                       double at_time,
                                                       bool update_state) {
+    const axrpuck_places_t *places = vp_places();
+    if (places && places->mode) vp_depth_install();
     pthread_mutex_lock(&s_headset_pose_lock);
     vp_capture_base_pos_if_needed(self);
 
