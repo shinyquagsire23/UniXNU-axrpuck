@@ -218,13 +218,21 @@ Device steps, all in one boot with `adsp=2 wcn-allow=3 wifi=6`, firmware and sup
 | 9 | `joined for n s: an IPv4 address`; `dhcp discover/offer/request/ack` in the counters | discover without offer: sending or group keys; offer without ack: receiving |
 | 10 | a page loads with the USB adapter unplugged; `frames to the stack` grows, `refused 0` | routing prefers Ethernet while it is plugged in |
 
+Results on the device (2026-12-25): steps 1 to 7 passed, Settings lists the networks around. Steps 8 to 10 have not been tried: they need
+a network's password.
+
 Start with an open or WPA2 network, then WPA3. A crash inside the family's code at step 2 or 3 means a wrong binding: boot without `wifi=6`.
 
 ## 9. Settings: visionOS's bluetoothd on this controller (`bt=5`)
 
 Settings shows "Unavailable" when `BluetoothManager` reports no controller, that is when bluetoothd found none. bluetoothd looks for an
 IOService named `marconi-bt`, then `bluetooth`, and reads `transport-encoding`, `transport-speed` and `local-mac-address` from it. `bt=5`
-publishes that service in place of the listener of `bt=3` and `bt=4`; no device-tree node is needed.
+publishes that service in place of the listener of `bt=3` and `bt=4`.
+
+Settings also asks MobileGestalt for `bluetooth`, which is the device tree's node `/arm-io/bluetooth`: without it the switch stays grey.
+bluetoothd then takes that node and refuses it without `local-mac-address`, so the driver writes the address there too (and hides the node
+below `bt=5`). MobileGestalt keeps old answers in a file until the system's version changes. On a data volume from before the node that file
+has to go once; the glasses' service does it when the two contradict each other.
 
 | Part | What it does | Made by |
 | --- | --- | --- |
@@ -260,6 +268,9 @@ Test, one boot each, with the log collected:
 | bluetoothd crashes at start, "code signature" | a CDHash is missing in the trust cache |
 | `controller ready` missing or `failed (N)` | power, UART or firmware: go back to `bt=3` |
 | connect, but no channel; bluetoothd restarts | HCI setup; the last `service:` counts tell how far it came |
+
+Results on the device (2026-12-25): steps 1, 2 and 4 passed, with Wi-Fi and sound in the same boot: the switch works, off and on again. In
+step 3 the LE scans hear advertisements; no device in pairing mode was near, so the list stayed empty and nothing has been paired.
 
 Fallback for all: the same image without `bt=5`; nothing is mounted and nothing is published. Not done: the chip's in-band sleep (its clock stays
 on), audio over Bluetooth, link keys across boots (not looked into).
