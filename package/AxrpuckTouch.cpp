@@ -223,20 +223,20 @@ extern "C" IOService *axrpuck_hid_publish(int kind) {
 
 namespace {
 // Points a scroll goes per 100 pad counts (4 mm); boot-arg touch-scroll.
-uint32_t gScrollPercent = 40;
+uint32_t gScrollPercent = 60;
 void send(const touch_report &r) {
     static int32_t restX, restY;
     int8_t wheel = r.wheel, pan = r.pan;
     if (r.phase) {
         // The content follows the fingers: up for a positive vertical value, right for a negative horizontal one.
-        const int64_t scale = int64_t(gScrollPercent << 8);   // Q8 counts to 16.16 points
-        const int rc = axrpuck_hid_scroll(gPad, int32_t(-r.scrollY * scale / 100), int32_t(-r.scrollX * scale / 100), r.phase);
+        const int32_t scale = int32_t(gScrollPercent << 16) / 100;
+        const int rc = axrpuck_hid_scroll(gPad, -r.scrollY * scale, -r.scrollX * scale, r.phase);
         static int last = -1;
         if (rc != last) printf("axrpuck touch: scroll with phases rc %#x\n", last = rc);
         if (rc) {   // no driver found: wheel steps of 60 counts, as before
             restX += r.scrollX; restY += r.scrollY;
-            wheel = int8_t(-restY / (60 * 256)); pan = int8_t(restX / (60 * 256));
-            restY += wheel * 60 * 256; restX -= pan * 60 * 256;
+            wheel = int8_t(-restY / 60); pan = int8_t(restX / 60);
+            restY += wheel * 60; restX -= pan * 60;
         }
     }
     uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(wheel), uint8_t(pan)};
@@ -343,7 +343,10 @@ void touchThread(void *, wait_result_t) {
         __atomic_store_n(&gPad, axrpuck_hid_publish(AXRPUCK_HID_POINTER), __ATOMIC_RELEASE);
         if (gPad) printf("axrpuck touch: pointer from the USB console %s\n", qcom_usb_debug_register_pointer(inject) ? "ready" : "refused");
     }
+    bool sized = false;
     while (failures < 20 && resets < 20) {
+        if (gPad && !sized && (sized = axrpuck_hid_surface(gPad, kMaxX * 40, kMaxY * 40)))   // 25 counts/mm
+            printf("axrpuck touch: surface %u x %u mm told\n", kMaxX / 25, kMaxY / 25);
         sendInjected();
         if (!configured) {
             configured = configure();

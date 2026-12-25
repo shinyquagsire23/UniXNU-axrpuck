@@ -11,6 +11,7 @@
 #include <IOKit/IOCommandGate.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/hid/IOHIDDevice.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include "AxrpuckAdsp.h"
@@ -27,11 +28,7 @@ public:
     PAD8(0) PAD8(1) PAD8(2) PAD8(3) PAD8(4) virtual void pad50(); virtual void pad51(); virtual void pad52(); virtual void pad53();   // 168 + 44
     virtual void dispatchScrollWheelEventWithFixed(AbsoluteTime, IOFixed vertical, IOFixed horizontal, IOFixed, IOOptionBits options);
 };
-// kHIDDispatchOptionScrollNoAcceleration, kHIDDispatchOptionPhase* (a phase shifted by 4) and kHIDDispatchOptionScrollMomentum*.
-static IOOptionBits scrollOptions(uint32_t phase) {
-    return 1 | (phase & 0xff) << 4 | (phase & TOUCH_MOMENTUM_CONTINUE ? 1 << 1 : 0) | (phase & TOUCH_MOMENTUM_START ? 1 << 2 : 0) |
-           (phase & TOUCH_MOMENTUM_END ? 1 << 3 : 0);
-}
+constexpr IOOptionBits kNoAcceleration = 1;   // kHIDDispatchOptionScrollNoAcceleration; a phase is shifted by 4 (kHIDDispatchOptionPhase*)
 
 namespace {
 const uint8_t kPointer[] = {
@@ -100,8 +97,8 @@ class AxrpuckHidDevice : public IOHIDDevice {
         if (!self->scroller) self->scroller = findEventService(self, 3);
         if (!self->scroller) return kIOReturnNoDevice;
         self->scroller->dispatchScrollWheelEventWithFixed(mach_absolute_time(), IOFixed(intptr_t(vertical)), IOFixed(intptr_t(horizontal)), 0,
-                                                          scrollOptions(bits));
-        if (bits & (TOUCH_PHASE_ENDED | TOUCH_PHASE_CANCELLED | TOUCH_MOMENTUM_END)) OSSafeReleaseNULL(self->scroller);
+                                                          kNoAcceleration | bits << 4);
+        if (bits & (TOUCH_PHASE_ENDED | TOUCH_PHASE_CANCELLED)) OSSafeReleaseNULL(self->scroller);
         return kIOReturnSuccess;
     }
 
@@ -164,6 +161,21 @@ extern "C" int axrpuck_hid_submit(IOService *service, uint8_t *report) {
     AxrpuckHidDevice *device = OSDynamicCast(AxrpuckHidDevice, service);
     axrpuck_dp_wake();
     return device ? device->submit(report) : kIOReturnBadArgument;
+}
+// Tells the system's driver on the pointer device the size of its touch surface in micrometers. backboardd copies it into every scroll event,
+// and UIKit takes scrolls of a pointer without one for a wheel's: their speed is zero, so nothing glides and no page turns. False until
+// that driver is there.
+extern "C" bool axrpuck_hid_surface(IOService *service, uint32_t width, uint32_t height) {
+    IOHIDEventService *driver = service ? findEventService(service, 3) : nullptr;
+    if (!driver) return false;
+    OSDictionary *size = OSDictionary::withCapacity(2);
+    OSNumber *w = OSNumber::withNumber((uint64_t(width) << 16) / 1000, 32), *h = OSNumber::withNumber((uint64_t(height) << 16) / 1000, 32);
+    const bool set = size && w && h && size->setObject("Width", w) && size->setObject("Height", h) && driver->setProperty("SurfaceDimensions", size);
+    OSSafeReleaseNULL(h);
+    OSSafeReleaseNULL(w);
+    OSSafeReleaseNULL(size);
+    driver->release();
+    return set;
 }
 // A scroll of the pointer device in 16.16 points with its phase (AxrpuckTouchGesture.h).
 extern "C" int axrpuck_hid_scroll(IOService *service, int32_t vertical, int32_t horizontal, uint32_t phase) {

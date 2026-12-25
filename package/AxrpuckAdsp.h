@@ -99,6 +99,7 @@ class IOService;
 IOService *axrpuck_hid_publish(int kind);
 int axrpuck_hid_submit(IOService *device, uint8_t *report);
 int axrpuck_hid_scroll(IOService *device, int32_t vertical, int32_t horizontal, uint32_t phase);   // 16.16 points, AxrpuckTouchGesture.h
+bool axrpuck_hid_surface(IOService *service, uint32_t width, uint32_t height);   // the pad's size in micrometers; false: no driver yet
 }
 #endif
 #endif
