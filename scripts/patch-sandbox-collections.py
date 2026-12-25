@@ -21,9 +21,10 @@ board's framebuffer is UniXNU's NativeLegacyDisplay, a subclass of iPadOS's IOMo
 identity, wakeboardd presents through the framebuffer, and Protobox refused it `iokit-open-service NativeLegacyDisplay` (its
 IOMobileFramebuffer rule does not match the class either). The board has no paravirtual display.
 
-One profile loses its name: Protobox confines a program by the name of its file, and the service that talks to the board's glasses
+Two profiles lose their names: Protobox confines a program by the name of its file, and the service that talks to the board's glasses
 (tools/puck_glassesd in the bring-up repository) runs under the name of mtmergeprops, which only serves Apple's touch hardware and
-whose profile allows neither the network nor a timed wait.
+whose profile allows neither the network nor a timed wait. wifiFirmwareLoader loses its name for the same reason: the Wi-Fi supplicant
+(scripts/build-wifi-supplicant.sh) runs under it.
 
 Every input is pinned by SHA-256. The visionOS collections are found in the visionOS kernelcache by their pinned hashes.
 Everything written lies in com.apple.security.sandbox's own ranges, outside the kernel's __text (the source corecrypto POST
@@ -50,7 +51,8 @@ LC_SEGMENT_64, LC_FILESET_ENTRY = 0x19, 0x80000035
 # name: [(offset in the visionOS collection, literal there, literal written)]
 LITERALS = {
     'autobox': [(0xa0a5a, b'SAppleParavirtDisplay\x0f', b'ENativeLLegacyDisplay\x0f'),
-                (0xc9669, b'\0mtmergeprops\0', b'\0mtmergepropz\0')],
+                (0xc9669, b'\0mtmergeprops\0', b'\0mtmergepropz\0'),
+                (0xdc499, b'\0wifiFirmwareLoader\0', b'\0wifiFirmwareLoadez\0')],
 }
 
 
