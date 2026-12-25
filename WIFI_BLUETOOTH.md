@@ -1,8 +1,8 @@
 # Wi-Fi and Bluetooth: preliminary port
 
-State of 2026-12-25: both radios work on the puck up to a scan (`wifi=5`, `bt=4`). The network interface and the supplicant for visionOS's
-Settings (`wifi=6`, section 8) compile and pass host tests but **have not run on the puck**. Without the boot arguments below the drivers do
-nothing. There is no connection to `bluetoothd` yet.
+State of 2026-12-25: both radios work from visionOS's Settings on the puck (`wifi=6`, section 8; `bt=5`, section 9). Settings lists the
+Wi-Fi networks around, and its Bluetooth switch goes off and on again and scans. **Joining a network and pairing a device have not been
+tried.** Without the boot arguments below the drivers do nothing.
 
 Marks: **read** = taken from the source named; **inferred** = follows from it, not stated there; **unknown** = only a device boot (or the
 user) can tell. "DT" is the puck's live Android device tree, `captures/platform/niobe_live.dts` in the workspace (not in Git), with its
@@ -107,13 +107,13 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 | `wifi=3` | BAR 0, DMA domain, MHI registers | works |
 | `wifi=4` | (b), (c) driver: MHI boot, firmware, QMI, until "registered" (stage 4) | works: WLAN.HMT.2.0.c4-00594, about 50 MB of DMA memory |
 | `wifi=5` | three ordinary scans; prints only the number of networks | works: 13, 17, 19 networks, 12.3 s each (Android saw 17) |
-| `wifi=6` | instead of the scans: network interface for `wifid`, kernel control for the supplicant (section 8) | not run yet |
+| `wifi=6` | instead of the scans: network interface for `wifid`, kernel control for the supplicant (section 8) | works on the puck up to the list of networks; joining not tried |
 | `wifi-log` | ath12k's debug mask (decimal saves bytes of the 1000-byte command line) | printed nothing so far, not looked into |
 | `bt=1` | prints pins and clocks, writes nothing | works |
 | `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | works: SoC 0x40170200, ROM 0x200 |
 | `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | works: BTFW.HAMILTON.2.0.0-00827, no timeouts |
 | `bt=4` | listens for LE advertisements in those ten seconds (passive, sends nothing); prints how many | works: 30 heard |
-| `bt=5` | (c') the service for visionOS's own bluetoothd (section 9); needs `wcn-allow=1`, the firmware and the `bluetooth` add-on directory | built and tested on the Mac, not run |
+| `bt=5` | (c') the service for visionOS's own bluetoothd (section 9); needs `wcn-allow=1`, the firmware and the `bluetooth` add-on directory | works on the puck: switch off, on, scan; pairing not tried |
 | `wcn-wait` | seconds the radio threads wait before anything, 5 by default; more shows the first steps in the log over USB, which starts late | |
 | `wcn-allow` | 1 = rail votes, 2 = PCIe resource manager; without them the step prints the votes it would make and stops | |
 
