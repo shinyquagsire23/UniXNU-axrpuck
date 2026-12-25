@@ -1286,16 +1286,19 @@ extern "C" void axrpuck_dp_into(unsigned what) {
 uint32_t gCutUs, gLeast = ~0u;      // dp-cut: the flush comes so long after a refresh starts; the least time left before the next one
 // The compositor's deadline comes so long before a refresh. wakeboardd starts a picture 5 ms before it (hmd.compositor.overhead) and
 // needs 3 to 4: handed in after the flush above, a picture is a refresh late and the next one is not started at all. Measured at 90 Hz:
-// the menu has every refresh from 3.5 ms on, 45 a second below 1; Joshua Tree about 75 from 3 on. wb-early=<us>; wb-sweep=1 tries 0 to
-// 6 ms, 8 seconds each, and tells what they give.
-uint32_t gEarlyUs = 5000;
+// the menu has every refresh from 3.5 ms on, 45 a second below 1; Joshua Tree about 75 from 3 on. At 72 Hz (2026-12-25) the menu over a
+// window: 91 % of the refreshes with 5 ms, 98 % with 6, all of them from 7 on, and the time from pose to light stays the same. 0 stands
+// for 7.5 ms at refreshes of 13 ms and more, 5 ms at shorter ones. wb-early=<us>; wb-sweep=1 tries 3 to
+// 9 ms, 10 seconds each at 72 Hz, and tells what they give.
+uint32_t gEarlyUs = 0;
 void earlySweep() {
     static uint32_t on, refreshes, flips, step;
     static bool read;
     if (!read) {
         PE_parse_boot_argn("wb-early", &gEarlyUs, sizeof gEarlyUs);
         PE_parse_boot_argn("wb-sweep", &on, sizeof on);
-        if (on) gEarlyUs = 0;
+        if (on) gEarlyUs = 3000;
+        else if (!gEarlyUs) gEarlyUs = axrpuck_dp_period(gPicture) >= 13000000 ? 7500 : 5000;
         read = true;
     }
     if (!on) return;
@@ -1308,7 +1311,7 @@ void earlySweep() {
            gEarlyUs, gFlips - flips, axrpuck_glasses_lag_us(), gInto[0].us / (gInto[0].count ? gInto[0].count : 1), gLeast);
     refreshes = 0;
     step = (step + 1) % 13;
-    __atomic_store_n(&gEarlyUs, step * 500, __ATOMIC_RELEASE);
+    __atomic_store_n(&gEarlyUs, 3000 + step * 500, __ATOMIC_RELEASE);
 }
 void poseThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dp-pose");
