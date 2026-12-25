@@ -3,8 +3,8 @@
 //
 //   llcc=0        off: nothing is mapped or read
 //   llcc=1        read only: the state the firmware left, each slice
-//   llcc=2        (default) sets up and activates the slices the vendor's driver activates at its start (CPUs, SMMU walks, write cache)
-//   llcc=3        also the GPU's two when the GPU starts (Adreno830 calls axrpuck_llcc_gpu); no pass got faster by it (2026-12-25)
+//   llcc=2        sets up and activates the slices the vendor's driver activates at its start (CPUs, SMMU walks, write cache)
+//   llcc=3        (default) also the GPU's two, as Android has them, when the GPU starts (Adreno830 calls axrpuck_llcc_gpu); no pass got faster by it (2026-12-25)
 //   llcc-ab=<s>   switches the GPU's slices off and on every so many seconds, to compare; off in odd periods of the uptime (llcc=3)
 //   llcc-tell=1   after 75 s, nanoseconds a dependent load takes for growing amounts of memory
 //
@@ -26,7 +26,7 @@ using namespace niobe_llcc;
 
 volatile uint8_t *gBase;
 IOLock *gLock;
-unsigned gMode = 2, gSwitch, gTell;
+unsigned gMode = 3, gSwitch, gTell;
 struct State {uint32_t status, attr0, attr1, attr2;} gStart[sizeof kSlices / sizeof kSlices[0]];
 bool gGpuOn;
 
