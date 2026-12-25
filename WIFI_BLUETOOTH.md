@@ -112,6 +112,7 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 | `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | works: SoC 0x40170200, ROM 0x200 |
 | `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | works: BTFW.HAMILTON.2.0.0-00827, no timeouts |
 | `bt=4` | listens for LE advertisements in those ten seconds (passive, sends nothing); prints how many | works: 30 heard |
+| `bt=5` | (c') the service for visionOS's own bluetoothd (section 8); needs `wcn-allow=1`, the firmware and the `bluetooth` add-on directory | built and tested on the Mac, not run |
 | `wcn-wait` | seconds the radio threads wait before anything, 40 by default: the log over USB starts late | |
 | `wcn-allow` | 1 = rail votes, 2 = PCIe resource manager; without them the step prints the votes it would make and stops | |
 
@@ -119,7 +120,7 @@ Device results of 2026-12-24. The Wi-Fi driver leaves scanning and joining to a 
 one it refuses to start (-16), and a scan request ends in its own 12 s timeout with 0 networks. The glue has a minimal client that only scans.
 Joining a network needs the real one, or its equivalent.
 
-Left out, because the next step would be a guess: the network interface for `wifid`, HCI for `bluetoothd` (c'), MSI interrupts (the driver
+Left out, because the next step would be a guess: the network interface for `wifid`, MSI interrupts (the driver
 polls every millisecond), the link's low-power states, suspend.
 
 Tested on the Mac: `scripts/check-wireless-host.py --dts niobe_live.dts` (computations under ASan and UBSan; tables, addresses, pins and
@@ -167,3 +168,47 @@ not stay`. The last line before a hang names the step. Fall back to the same ker
 Risks, largest first: a register read behind a stopped clock resets the SoC (each block is checked in GCC first, but the CRM's own state
 can only be judged by reading it after its bus clock runs); the shared rails; GCC's vote registers being changed by another driver at the
 same moment; the 1 ms polling costing CPU time.
+
+## 8. Settings: visionOS's bluetoothd on this controller (`bt=5`)
+
+Settings shows "Unavailable" when `BluetoothManager` reports no controller, that is when bluetoothd found none. bluetoothd looks for an
+IOService named `marconi-bt`, then `bluetooth`, and reads `transport-encoding`, `transport-speed` and `local-mac-address` from it. `bt=5`
+publishes that service in place of the listener of `bt=3` and `bt=4`; no device-tree node is needed.
+
+| Part | What it does | Made by |
+| --- | --- | --- |
+| Kernel: `AxrpuckBluetooth.cpp`, QcaBluetooth's `qbt_transport.c` | service `bluetooth`, kernel control `com.apple.uart.sk.bluetooth` with its channel, `kern.qbt_power_on`; powers the chip and loads its firmware on request | `AXRPUCK_QCABT` |
+| `bluetoothd`, adapted | the OS volume's own with QcaBluetooth's changes for visionOS 27.2.1 (24N124); the kernel makes it from a delta at boot | `scripts/build-axrpuck-bluetooth.py` |
+| `QcaBTType0.dylib`, `BlueTool` | the controller's capabilities; replaces Apple's chip loader by the sysctl | the same |
+
+    scripts/build-axrpuck-bluetooth.py OS_ROOT QCABLUETOOTH OUTDIR
+    scripts/add-addon-dir.py IN.bin OUT.bin bluetooth OUTDIR/bluetooth     # and fw/bt as in section 4
+    # OUTDIR/trust.json: three --cdhash for make-ram-trust.py
+
+QCABLUETOOTH needs `tools/native_visionos27.py` (addresses and checks for this one binary, refused by hash otherwise). The output contains
+Apple data and stays out of Git. `niobe-bluetooth-addon.patch` mounts `bluetooth/lib` over `/usr/lib` and `bluetooth/bin` over `/usr/sbin`,
+read-only unions, only with `bt=5` and only if the daemon could be made; otherwise the system's own stays.
+
+The visionOS sandbox collections (which the payload kernel uses) allow what this needs, as far as reading them shows: `BTServer` has
+control sockets and the channel calls 510 to 512, `/usr/lib` may be mapped, and Protobox leaves BlueTool the sysctl. A `Sandbox:` line in the log for
+either program would disprove that.
+
+Test, one boot each, with the log collected:
+
+1. `bt=5 wcn-allow=1` without `wifi`. In this order: `niobe bridge: bluetoothd ready (0)`; `bluetooth mount /usr/lib stage 5 status 0` and the
+   same for `/usr/sbin`; `axrpuck bt: service: transport 0, registry entry published`; `[bluetooth sk] connect`; `service: controller ready (0)`;
+   `service: bluetoothd's channel is open`; `service: running: sent ...` with counts that grow.
+2. Settings, Bluetooth: a switch instead of "Unavailable". Off and on again: `service: off`, then `controller ready (0)`.
+3. Devices in pairing mode appear in the list; `running:` counts classic and LE scans. Then pair one.
+4. With `wifi=5 wcn-allow=3`: Bluetooth waits for the Wi-Fi thread's `wcn-wait`, and `kern.qbt_power_on` gives up after 30 s; use `wcn-wait=5`.
+
+| Sign | Meaning |
+| --- | --- |
+| `bluetoothd ... not made (N)` | the image lacks the directory, or the delta is for another bluetoothd; the stock daemon runs |
+| `/usr/lib` mount fails | dyld or the union; boot without `bt=5` |
+| bluetoothd crashes at start, "code signature" | a CDHash is missing in the trust cache |
+| `controller ready` missing or `failed (N)` | power, UART or firmware: go back to `bt=3` |
+| connect, but no channel; bluetoothd restarts | HCI setup; the last `service:` counts tell how far it came |
+
+Fallback for all: the same image without `bt=5`; nothing is mounted and nothing is published. Not done: the chip's in-band sleep (its clock stays
+on), audio over Bluetooth, link keys across boots (not looked into).

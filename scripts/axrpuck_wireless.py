@@ -133,7 +133,7 @@ def build(compile_board, compile_c, record, out, triple, jobs=4):
         flags = [f'-I{qcabt / d}' for d in ('include', 'src', 'shim', 'out/linux')]
         flags += ['-Wno-' + w for w in ('sign-compare', 'sign-conversion', 'implicit-int-conversion', 'shorten-64-to-32', 'shadow',
                                         'unused-parameter')]
-        for name in ('src/qbt_core.c', 'src/qbt_linux.c', 'src/qbt_geni.c', 'out/linux/btqca.c'):
+        for name in ('src/qbt_core.c', 'src/qbt_linux.c', 'src/qbt_geni.c', 'src/qbt_transport.c', 'out/linux/btqca.c'):
             obj = out / (Path(name).stem + '.o')
             compile_c(qcabt / name, obj, flags)
             objects.append(obj)

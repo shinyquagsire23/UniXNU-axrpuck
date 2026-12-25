@@ -167,14 +167,14 @@ evidence = [
 id = "wireless"
 status = "planned"
 components = []
-paths = ["package/AxrpuckWcn*", "package/AxrpuckWireless*", "package/AxrpuckPcie*", "package/AxrpuckWifi*", "package/AxrpuckBluetooth*", "package/tests/wireless_host.c", "scripts/axrpuck_wireless.py", "scripts/check-wireless-host.py", "scripts/make-axrpuck-pcie-tables.py", "scripts/stage-wireless-firmware.py", "WIFI_BLUETOOTH.md"]
+paths = ["package/AxrpuckWcn*", "package/AxrpuckWireless*", "package/AxrpuckPcie*", "package/AxrpuckWifi*", "package/AxrpuckBluetooth*", "package/tests/wireless_host.c", "scripts/axrpuck_wireless.py", "scripts/check-wireless-host.py", "scripts/make-axrpuck-pcie-tables.py", "scripts/stage-wireless-firmware.py", "scripts/build-axrpuck-bluetooth.py", "patches/xnu-12377/niobe-bluetooth-addon.patch", "WIFI_BLUETOOTH.md"]
 inputs = ["WCN7850 hw2.0 on PCIe root complex 0 (Wi-Fi) and QUP 3 serial engine 2 (Bluetooth), with six rails shared with the rest of the board.", "The puck's own firmware and board files, copied from Android by the user."]
-configuration = ["Off by default. wifi=1..5 and bt=1..3 each go one step further, with adsp=2; wcn-allow=1 permits the rail votes, 2 the PCIe resource manager's.", "AXRPUCK_ATH12K and AXRPUCK_QCABT name the checkouts of Ath12kWifi and QcaBluetooth to link."]
+configuration = ["Off by default. wifi=1..5 and bt=1..5 each go one step further, with adsp=2; wcn-allow=1 permits the rail votes, 2 the PCIe resource manager's.", "AXRPUCK_ATH12K and AXRPUCK_QCABT name the checkouts of Ath12kWifi and QcaBluetooth to link."]
 procedure = ["Run scripts/check-wireless-host.py and scripts/axrpuck_wireless.py, then the boots of WIFI_BLUETOOTH.md section 7 in their order."]
 findings = ["PCIe 0's clocks, core power domain and supplies belong to a hardware resource manager here, not to software as on SM8550.", "Its MSIs are message SPIs 768 to 799 of the interrupt controller; SM8550's interrupt number does not carry over.", "Upstream's Wi-Fi interface and bluetoothd adapter are made for iPadOS 24A446's userspace."]
 completion = ["visionOS joins a Wi-Fi network and pairs a Bluetooth device."]
-limits = ["Never run on the device.", "No network interface and no connection to bluetoothd.", "The driver polls instead of taking interrupts."]
-next_action = ["Review the votes in WIFI_BLUETOOTH.md, then boot with wifi=1 bt=1."]
+limits = ["No network interface.", "The connection to bluetoothd (bt=5) is tested on the Mac only.", "The driver polls instead of taking interrupts."]
+next_action = ["Boot with bt=5 as in WIFI_BLUETOOTH.md section 8."]
 evidence = [
   { kind = "source", reference = "WIFI_BLUETOOTH.md", result = "Wiring with sources, steps, review list and plan of the first boots." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Host tests of the computations: DMA tables, allocator, resource-manager registers, UART rates, file names." },

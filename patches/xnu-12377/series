@@ -69,3 +69,5 @@ niobe-memory-window.patch
 niobe-tools-addon.patch
 # niobe-prof=1: what those threads do, as counted user stacks.
 niobe-thread-top-profile.patch
+# bt=5: the adapted bluetoothd, its library and BlueTool from the add-on, over /usr/sbin and /usr/lib.
+niobe-bluetooth-addon.patch
