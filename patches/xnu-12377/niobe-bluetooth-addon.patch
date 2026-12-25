@@ -1,0 +1,93 @@
+niobe-bluetooth-addon.patch: bt=5 on a bridge boot shows the add-on's Bluetooth directories over /usr/lib and /usr/sbin: the adapted
+bluetoothd (made here from the system volume's own and a delta, as the audio patch makes VirtualAudio), its library, and BlueTool.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9463,12 +9463,12 @@
+ 
+ /* The delta: "AXAUDLT1", source and target sizes, record count, SHA-256 of both; then offset, length and bytes (padded to 8). */
+ static int
+-niobe_audio_virtualaudio(vfs_context_t ctx)
++niobe_addon_delta(const char *delta_path, const char *source_path, const char *target_path, vfs_context_t ctx)
+ {
+ 	struct {char magic[8]; uint64_t source, target; uint32_t count, reserved; uint8_t source_sha[32], target_sha[32];} head;
+ 	uint8_t *delta = NULL, *source = NULL, *target = NULL;
+ 	uint64_t delta_size = 0, source_size = 0, at = sizeof(head);
+-	int error = niobe_audio_read(NIOBE_AUDIO "/VirtualAudio.delta", &delta, &delta_size, ctx);
++	int error = niobe_audio_read(delta_path, &delta, &delta_size, ctx);
+ 	if (error) {
+ 		return error;
+ 	}
+@@ -9481,7 +9481,7 @@
+ 		error = EINVAL;
+ 	}
+ 	if (!error) {
+-		error = niobe_audio_read(NIOBE_VIRTUAL_AUDIO "/VirtualAudio", &source, &source_size, ctx);
++		error = niobe_audio_read(source_path, &source, &source_size, ctx);
+ 	}
+ 	if (!error && (source_size != head.source || !niobe_audio_digest_is(source, source_size, head.source_sha))) {
+ 		error = EFTYPE;
+@@ -9513,7 +9513,7 @@
+ 		error = EBADMSG;
+ 	}
+ 	if (!error) {
+-		error = native_gpu_addon_write(NIOBE_AUDIO "/plugins/VirtualAudio.plugin/VirtualAudio", target, head.target, 0755, ctx);
++		error = native_gpu_addon_write(target_path, target, head.target, 0755, ctx);
+ 		if (error < 0) {
+ 			error = 0;      /* already there */
+ 		}
+@@ -9543,7 +9543,8 @@
+ 	if (!PE_parse_boot_argn("aud", &enabled, sizeof(enabled)) || enabled != 1) {
+ 		return;
+ 	}
+-	int error = niobe_audio_virtualaudio(vfs_context_current());
++	int error = niobe_addon_delta(NIOBE_AUDIO "/VirtualAudio.delta", NIOBE_VIRTUAL_AUDIO "/VirtualAudio",
++	    NIOBE_AUDIO "/plugins/VirtualAudio.plugin/VirtualAudio", vfs_context_current());
+ 	printf("niobe bridge: audio VirtualAudio %s (%d)\n", error ? "not made, nothing mounted" : "ready", error);
+ 	for (unsigned i = 0; !error && i < sizeof(mounts) / sizeof(mounts[0]); i++) {
+ 		volatile int stage = 0, status = 0;
+@@ -9641,6 +9642,36 @@
+ 	native_gpu_addon_mount(p, scratch, 0x600, source, sizeof(source), point, sizeof(point), "/usr/libexec/xpcproxy",
+ 	    "/usr/libexec/mtmergeprops", &stage, &status);
+ 	printf("niobe bridge: tools mount %s stage %d status %d\n", point, stage, status);
++}
++
++/*
++ * bt=5 on a bridge boot: visionOS's bluetoothd for the board's controller (scripts/build-axrpuck-bluetooth.py). The adapted daemon is
++ * made from the system volume's own and the add-on's delta, both checked by SHA-256. It loads a library, and its sandbox maps
++ * libraries only from system places, so the library's directory goes over /usr/lib first; without it the daemon must not be replaced.
++ */
++#define NIOBE_BLUETOOTH "/private/var/ngpu/bluetooth"
++
++static void
++niobe_bridge_bluetooth(proc_t p, user_addr_t scratch)
++{
++	static const struct {const char *source, *point, *visible, *own;} mounts[] = {
++		{NIOBE_BLUETOOTH "/lib", "/usr/lib", "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib"},
++		{NIOBE_BLUETOOTH "/bin", "/usr/sbin", "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime"},
++	};
++	uint32_t step = 0;
++	if (!PE_parse_boot_argn("bt", &step, sizeof(step)) || step < 5) {
++		return;
++	}
++	int error = niobe_addon_delta(NIOBE_BLUETOOTH "/bluetoothd.delta", "/usr/sbin/bluetoothd", NIOBE_BLUETOOTH "/bin/bluetoothd",
++	    vfs_context_current());
++	printf("niobe bridge: bluetoothd %s (%d)\n", error ? "not made, the system's own stays" : "ready", error);
++	for (unsigned i = 0; !error && i < sizeof(mounts) / sizeof(mounts[0]); i++) {
++		volatile int stage = 0, status = 0;
++		native_gpu_addon_mount(p, scratch, 0x600, mounts[i].source, strlen(mounts[i].source) + 1, mounts[i].point,
++		    strlen(mounts[i].point) + 1, mounts[i].visible, mounts[i].own, &stage, &status);
++		printf("niobe bridge: bluetooth mount %s stage %d status %d\n", mounts[i].point, stage, status);
++		error = status;
++	}
+ }
+ 
+ static int
+@@ -9661,6 +9692,7 @@
+ 		niobe_bridge_tools(p, scratch);
+ 		axrpuck_display_publish(); /* the DSP that finds the display has its firmware now */
+ 		niobe_bridge_audio(p, scratch);
++		niobe_bridge_bluetooth(p, scratch);
+ 		niobe_bridge_launchd_disable(p, scratch);
+ 		niobe_bridge_feature_flags(p, scratch);
+ 	}

@@ -71,3 +71,5 @@ niobe-tools-addon.patch
 niobe-thread-top-profile.patch
 # The result of a Wi-Fi join is a 548-byte event, more than kev_post_msg takes (UniXNU-sheng's patch, unchanged).
 sheng-wifi-association-event.patch
+# bt=5: the adapted bluetoothd, its library and BlueTool from the add-on, over /usr/sbin and /usr/lib.
+niobe-bluetooth-addon.patch
