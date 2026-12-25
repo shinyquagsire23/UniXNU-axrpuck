@@ -20,6 +20,7 @@
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
 extern "C" void _disable_preemption(void);
+extern "C" unsigned nwk_ath12k_debug_mask;   // ath12k's debug.h: which detailed messages it prints
 extern "C" void _enable_preemption(void);
 #endif
 
@@ -53,7 +54,7 @@ void logLine(int level, const char *line) {
     if (repeats) printf("axrpuck wifi: (%u times more)\n", repeats);
     repeats = 0;
     strlcpy(last, line, sizeof last);
-    if (level > 6 || ++lines > 4000) return;
+    if (level > (nwk_ath12k_debug_mask ? 7 : 6) || ++lines > 4000) return;
     char text[160];
     strlcpy(text, line, sizeof text);
     axrpuck_hide_addresses(text);
@@ -156,13 +157,42 @@ int cfgWrite(int offset, int size, uint32_t value) {
 }
 int msiTarget(uint32_t *lo, uint32_t *hi, uint32_t *data) {*lo = gLink.dma.base; *hi = 0; *data = 0; return 0;}
 
-void scanDone() {printf("axrpuck wifi: scan done, %d networks\n", nw_wifi_bss_count());}
+void scanDone() {
+    printf("axrpuck wifi: %llu ms: scan %u done, %d networks, error %d\n", nowMs(), nw_wifi_stats.scans, nw_wifi_bss_count(),
+           nw_wifi_stats.last_err);
+}
 void connectDone(int) {}
 void linkLost(int) {}
 void received(const uint8_t *, size_t) {}
 void flushed() {}
-int controlSend(void *, uint64_t, const void *, size_t) {return NW_CONTROL_SEND_CLOSED;}
+
+// The driver leaves scanning and joining to a client outside it: on other boards wpa_supplicant in userspace. There is none here yet, so this
+// is the smallest one: it opens the interface and asks for ordinary scans. All of it runs on the driver's own thread.
+uint64_t gSession, gGeneration;
+bool gOpen, gScanning;
+int controlSend(void *, uint64_t, const void *bytes, size_t length) {
+    nw_control_header h;
+    if (length < sizeof h) return NW_CONTROL_SEND_CLOSED;
+    memcpy(&h, bytes, sizeof h);
+    gGeneration = h.generation;   // every request after the first has to name the one it means
+    if (h.kind == NW_CONTROL_REPLY) {
+        printf("axrpuck wifi: %llu ms: %s: %d\n", nowMs(), h.operation == NW_CONTROL_INFO ? "interface opened" : "scan accepted", h.status);
+        if (h.operation == NW_CONTROL_INFO) gOpen = !h.status;
+        else gScanning = !h.status;
+    } else if (h.operation == NW_CONTROL_SCAN_DONE) gScanning = false;
+    return NW_CONTROL_SEND_OK;
+}
 void controlWake(void *) {}
+int copyRequest(void *from, void *to, size_t length) {memcpy(to, from, length); return 0;}
+int ask(unsigned operation) {
+    static uint32_t sequence;
+    uint8_t bytes[128];
+    nw_control_builder b;
+    int rc = nw_control_begin(&b, bytes, sizeof bytes, NW_CONTROL_REQUEST, operation, ++sequence, gSession, gGeneration, 0);
+    const uint8_t anyName[33] = {};   // one name of length 0: every network may answer
+    if (!rc && operation == NW_CONTROL_SCAN) rc = nw_control_put(&b, NW_CONTROL_ATTR_SCAN_SSIDS, anyName, sizeof anyName);
+    return rc ? rc : nw_wifi_control_receive(gSession, b.length, copyRequest, bytes);
+}
 
 void runDriver() {
     if (!arenaStart()) return;
@@ -186,14 +216,15 @@ void runDriver() {
     static const nw_wifi_events events = {scanDone, connectDone, linkLost, received, flushed, nullptr, nullptr};
     nw_wifi_set_platform(&platform);
     nw_wifi_set_events(&events);
-    // The driver does not start without a way to its userspace client. There is none here yet: nobody is connected.
-    static const nw_control_transport nobody = {nullptr, controlSend, controlWake};
-    if (const int rc = nw_wifi_control_transport_set(&nobody)) {printf("axrpuck wifi: control transport %d\n", rc); return;}
+    PE_parse_boot_argn("wifi-log", &nwk_ath12k_debug_mask, sizeof nwk_ath12k_debug_mask);
+    static const nw_control_transport client = {nullptr, controlSend, controlWake};
+    if (const int rc = nw_wifi_control_transport_set(&client)) {printf("axrpuck wifi: control transport %d\n", rc); return;}
     const int rc = nw_wifi_start(&platform, &board);
     printf("axrpuck wifi: driver start %d\n", rc);
     if (rc) return;
     uint32_t stage = ~0u;
-    bool scanned = gStage < 5;
+    unsigned scans = gStage < 5 ? 0 : 3;   // a single pass can miss a beacon
+    uint64_t scanAt = 0;
     for (uint64_t next = 0;;) {
         const int busy = nw_wifi_step();
         const uint64_t now = nowMs();
@@ -205,9 +236,13 @@ void runDriver() {
                    nw_wifi_stats.last_err, gArena.used >> 10, gLink.dma.bytes >> 10,
                    gArena.peak >> 10, gArena.failures, fault.fsr, fault.address);
         }
-        if (!scanned && stage >= 4) {   // Linux's cfg80211 picks the channels, by the regulatory rules the firmware reported
-            scanned = true;
-            printf("axrpuck wifi: scan asked for: %d\n", nw_wifi_scan(nullptr, 0));
+        if (scans && stage >= 4 && now >= scanAt) {
+            scanAt = now + (gOpen ? 25000 : 3000);   // all bands take the WCN7850 about 16 s
+            int asked = 0;
+            if (!gSession) asked = nw_wifi_control_attach(&gSession);
+            if (!asked && !gOpen) asked = ask(NW_CONTROL_INFO);
+            else if (!asked && !gScanning) {--scans; asked = ask(NW_CONTROL_SCAN);}
+            if (asked) {printf("axrpuck wifi: request refused: %d\n", asked); scans = 0;}
         }
         if (!busy) IOSleep(1);
     }

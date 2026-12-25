@@ -29,7 +29,8 @@ ATH12K_REVISION = '61c3fac122ccfdc54c4adc70eae93c545918928c'
 QCABT_REVISION = 'a47409377c4f150fa8a92e5c6199a1c9bb376e2b'
 # What AxrpuckWifi.cpp calls; every other global name of the module (many are common in a kernel) gets the prefix nwk_.
 KEEP = {'_nw_wifi_stats', '_nw_wifi_set_platform', '_nw_wifi_set_events', '_nw_wifi_start', '_nw_wifi_step', '_nw_wifi_scan',
-        '_nw_wifi_bss_count', '_nw_wifi_irq_mode', '_nw_wifi_poll', '_nw_wifi_control_transport_set'}
+        '_nw_wifi_bss_count', '_nw_wifi_irq_mode', '_nw_wifi_poll', '_nw_wifi_control_transport_set', '_nw_wifi_control_attach',
+        '_nw_wifi_control_receive', '_nw_control_begin', '_nw_control_put'}
 
 
 def fail(message):
