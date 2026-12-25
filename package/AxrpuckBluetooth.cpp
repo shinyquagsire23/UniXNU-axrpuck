@@ -3,6 +3,7 @@
 //   1 prints what the boot chain left (always-on registers only, writes nothing)
 //   2 powers the controller, asks for its version over the UART and switches it off again (needs wcn-allow=1)
 //   3 loads its patch and NVM with UniXNU's QcaBluetooth, reports the result, services it for ten seconds and switches it off
+//   4 listens for Bluetooth LE advertisements in those ten seconds (a passive scan: nothing is sent) and prints how many it heard, not whose
 // Step 3 needs a kernel with that driver linked (scripts/axrpuck_wireless.py, AXRPUCK_QCABT) and the puck's own files hmtbtfw20.tlv and
 // hmtnv20.* in /private/var/ngpu/fw/bt. Nothing is connected to visionOS's bluetoothd yet.
 //
@@ -292,10 +293,32 @@ int patch() {
            stats.tx_bytes, stats.rx_bytes, stats.commands, stats.timeouts, gGeni.stats.interrupts, gGeni.error, gGeni.fault_irq[0],
            gGeni.fault_irq[1], gGeni.fault_irq[2], gGeni.fault_irq[3], fault.fsr, fault.address);
     if (!e) {
-        for (const uint64_t end = nowNs(nullptr) + 10000000000ull; nowNs(nullptr) < end;) {
+        // H4 commands of the Core Specification, vol. 4 part E: Set_Event_Mask (7.3.1) with LE Meta events, LE_Set_Scan_Parameters (7.8.10)
+        // passive, 50 ms of every 100 ms, and LE_Set_Scan_Enable (7.8.11) on, duplicates filtered; at the end off.
+        static const struct {uint64_t at_ms; uint8_t length, bytes[12];} listen[] = {
+            {200, 12, {1, 0x01, 0x0c, 8, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0x00, 0x20}},
+            {400, 11, {1, 0x0b, 0x20, 7, 0, 0xa0, 0x00, 0x50, 0x00, 0, 0}},
+            {600, 6, {1, 0x0c, 0x20, 2, 1, 1}},
+            {9500, 6, {1, 0x0c, 0x20, 2, 0, 0}},
+        };
+        unsigned next = 0;
+        if (gStage >= 4) qbt_set_service(gCore, true);
+        for (const uint64_t start = nowNs(nullptr), end = start + 10000000000ull; nowNs(nullptr) < end;) {
+            if (gStage >= 4 && next < sizeof listen / sizeof *listen && nowNs(nullptr) - start >= listen[next].at_ms * 1000000) {
+                const int sent = qbt_transmit(gCore, listen[next].bytes, listen[next].length);
+                if (sent) printf("axrpuck bt: command %u refused: %d\n", next, sent);
+                ++next;
+            }
             pump(nullptr);
             qbt_step(gCore);
             waitUntil(nullptr, qbt_deadline(gCore));
+        }
+        if (gStage >= 4) {
+            qbt_get_stats(gCore, &stats);
+            const struct qbt_discovery_stats &d = stats.discovery;
+            printf("axrpuck bt: listened: %u advertisements; scan parameters sent %u answered %u status %#x, on/off sent %u answered %u status %#x\n",
+                   d.le_reports + d.le_extended_reports, d.sent[QBT_LE_SCAN_PARAMS], d.replied[QBT_LE_SCAN_PARAMS], d.status[QBT_LE_SCAN_PARAMS],
+                   d.sent[QBT_LE_SCAN_ENABLE], d.replied[QBT_LE_SCAN_ENABLE], d.status[QBT_LE_SCAN_ENABLE]);
         }
         printf("axrpuck bt: shut down: %d\n", qbt_shutdown(gCore));
     }

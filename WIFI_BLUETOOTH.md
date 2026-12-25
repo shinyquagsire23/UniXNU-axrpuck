@@ -85,7 +85,7 @@ stay out of Git.
 | Name for us | On the puck | |
 | --- | --- | --- |
 | `wlan/amss.bin`, `wlan/m3.bin`, `wlan/regdb.bin` | `kiwi/amss20.bin`, `kiwi/phy_ucode20.elf` (this chip's m3 file, `cnss_pci_load_m3`; name the copy `m3.bin`), `kiwi/regdb.bin` | found on the puck |
-| `wlan/board.bin` | the `bdwlan*` file Android loads (its log names it) | several exist; which one is unknown |
+| `wlan/board.bin` | the `bdwlan*` file Android loads (its log names it) | the chip reports board ID 0xff (chip_id 0x2), so `bdwlan.elf` by the rule of cnss2's `qmi.c`; Android's log names the same file |
 | `bt/hmtbtfw20.tlv`, `bt/hmtnv20.*` | the Bluetooth firmware partition's `image` folder | names from btqca, folder inferred |
 
 `board-2.bin` from linux-firmware is refused by the code on purpose: it holds other makers' boards, and this puck's transmit limits must be
@@ -102,16 +102,22 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 
 | Argument | Step | State |
 | --- | --- | --- |
-| `wifi=1` | prints clock, power and pin state; reads always-on registers, writes nothing | compiles |
-| `wifi=2` | (a) power, link, endpoint ID; needs `wcn-allow=3` | compiles |
-| `wifi=3` | BAR 0, DMA domain, MHI registers | compiles |
-| `wifi=4` | (b), (c) driver: MHI boot, firmware, QMI, until "registered" (stage 4) | compiles and links by name with the driver; firmware missing |
-| `wifi=5` | one ordinary scan; prints only the number of networks | same |
-| `bt=1` | prints pins and clocks, writes nothing | compiles |
-| `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | compiles |
-| `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | compiles and links by name with the driver; firmware missing |
+| `wifi=1` | prints clock, power and pin state; reads always-on registers, writes nothing | works |
+| `wifi=2` | (a) power, link, endpoint ID; needs `wcn-allow=3` | works: endpoint 0x110717cb |
+| `wifi=3` | BAR 0, DMA domain, MHI registers | works |
+| `wifi=4` | (b), (c) driver: MHI boot, firmware, QMI, until "registered" (stage 4) | works: WLAN.HMT.2.0.c4-00594, about 50 MB of DMA memory |
+| `wifi=5` | three ordinary scans; prints only the number of networks | works: 13, 17, 19 networks, 12.3 s each (Android saw 17) |
+| `wifi-log` | ath12k's debug mask (decimal saves bytes of the 1000-byte command line) | printed nothing so far, not looked into |
+| `bt=1` | prints pins and clocks, writes nothing | works |
+| `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | works: SoC 0x40170200, ROM 0x200 |
+| `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | works: BTFW.HAMILTON.2.0.0-00827, no timeouts |
+| `bt=4` | listens for LE advertisements in those ten seconds (passive, sends nothing); prints how many | works: 30 heard |
 | `wcn-wait` | seconds the radio threads wait before anything, 40 by default: the log over USB starts late | |
 | `wcn-allow` | 1 = rail votes, 2 = PCIe resource manager; without them the step prints the votes it would make and stops | |
+
+Device results of 2026-12-24. The Wi-Fi driver leaves scanning and joining to a client outside it (wpa_supplicant on UniXNU-sheng); without
+one it refuses to start (-16), and a scan request ends in its own 12 s timeout with 0 networks. The glue has a minimal client that only scans.
+Joining a network needs the real one, or its equivalent.
 
 Left out, because the next step would be a guess: the network interface for `wifid`, HCI for `bluetoothd` (c'), MSI interrupts (the driver
 polls every millisecond), the link's low-power states, suspend.
