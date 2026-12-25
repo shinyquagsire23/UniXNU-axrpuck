@@ -18,6 +18,7 @@
 #include "AxrpuckWireless.h"
 #if AXRPUCK_HAVE_ATH12K
 #include "nw_abi.h"
+#include "nw_control_endpoint.h"
 extern "C" void _disable_preemption(void);
 extern "C" void _enable_preemption(void);
 #endif
@@ -160,6 +161,8 @@ void connectDone(int) {}
 void linkLost(int) {}
 void received(const uint8_t *, size_t) {}
 void flushed() {}
+int controlSend(void *, uint64_t, const void *, size_t) {return NW_CONTROL_SEND_CLOSED;}
+void controlWake(void *) {}
 
 void runDriver() {
     if (!arenaStart()) return;
@@ -183,6 +186,9 @@ void runDriver() {
     static const nw_wifi_events events = {scanDone, connectDone, linkLost, received, flushed, nullptr, nullptr};
     nw_wifi_set_platform(&platform);
     nw_wifi_set_events(&events);
+    // The driver does not start without a way to its userspace client. There is none here yet: nobody is connected.
+    static const nw_control_transport nobody = {nullptr, controlSend, controlWake};
+    if (const int rc = nw_wifi_control_transport_set(&nobody)) {printf("axrpuck wifi: control transport %d\n", rc); return;}
     const int rc = nw_wifi_start(&platform, &board);
     printf("axrpuck wifi: driver start %d\n", rc);
     if (rc) return;
