@@ -114,7 +114,7 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 | `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | works: BTFW.HAMILTON.2.0.0-00827, no timeouts |
 | `bt=4` | listens for LE advertisements in those ten seconds (passive, sends nothing); prints how many | works: 30 heard |
 | `bt=5` | (c') the service for visionOS's own bluetoothd (section 9); needs `wcn-allow=1`, the firmware and the `bluetooth` add-on directory | built and tested on the Mac, not run |
-| `wcn-wait` | seconds the radio threads wait before anything, 40 by default: the log over USB starts late | |
+| `wcn-wait` | seconds the radio threads wait before anything, 5 by default; more shows the first steps in the log over USB, which starts late | |
 | `wcn-allow` | 1 = rail votes, 2 = PCIe resource manager; without them the step prints the votes it would make and stops | |
 
 Device results of 2026-12-24. The Wi-Fi driver leaves scanning and joining to a client outside it (wpa_supplicant on UniXNU-sheng); without
@@ -251,7 +251,7 @@ Test, one boot each, with the log collected:
    `service: bluetoothd's channel is open`; `service: running: sent ...` with counts that grow.
 2. Settings, Bluetooth: a switch instead of "Unavailable". Off and on again: `service: off`, then `controller ready (0)`.
 3. Devices in pairing mode appear in the list; `running:` counts classic and LE scans. Then pair one.
-4. With `wifi=5 wcn-allow=3`: Bluetooth waits for the Wi-Fi thread's `wcn-wait`, and `kern.qbt_power_on` gives up after 30 s; use `wcn-wait=5`.
+4. With `wifi=5 wcn-allow=3`: Bluetooth waits for the Wi-Fi thread's `wcn-wait`, and `kern.qbt_power_on` gives up after 30 s; keep that short (5 by default).
 
 | Sign | Meaning |
 | --- | --- |

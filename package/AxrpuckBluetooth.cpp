@@ -36,6 +36,7 @@ extern "C" int armcpu_spi_mask(uint32_t intid, bool masked);
 extern volatile uint32_t axrpuck_wifi_settled;
 
 namespace {
+IORegistryEntry *deviceTreeNode() {return IORegistryEntry::fromPath("/arm-io/bluetooth", gIODTPlane);}   // retained; dts/axrpuck.dts
 unsigned gStage;
 AxrpuckWindow gUart, gWrapper;
 bool gClocked;   // the engine's registers may be touched
@@ -49,6 +50,8 @@ constexpr uint32_t kForceDefault = 0x20, kOutput = 0x24, kStatus = 0x40, kMClk =
                    kTxStop = 0x26c, kTxLen = 0x270, kRxCfg = 0x280, kRxPack0 = 0x284, kRxPack1 = 0x288, kRxWord = 0x28c, kRxStale = 0x294,
                    kTxParity = 0x2a4, kRxParity = 0x2a8, kManualRfr = 0x2ac, kMCmd = 0x600, kMCtrl = 0x604, kMIrq = 0x610, kMIrqClear = 0x618,
                    kSCmd = 0x630, kSCtrl = 0x634, kSIrq = 0x640, kSIrqClear = 0x648, kTxFifo = 0x700, kRxFifo = 0x780, kRxFifoStatus = 0x804,
+                   kTxDmaIrq = 0xc40, kTxDmaIrqClear = 0xc44, kTxDmaIrqSet = 0xc4c, kTxDmaReset = 0xc58,
+                   kRxDmaIrq = 0xd40, kRxDmaIrqClear = 0xd44, kRxDmaIrqSet = 0xd4c, kRxDmaReset = 0xd58, kDmaResetDone = 1u << 3,
                    kIrqEnable = 0xe1c, kHwParam1 = 0xe28;
 constexpr uint32_t kMActive = 1u, kSActive = 1u << 12, kStart = 1u << 27, kReceive = kStart | 1u << 7 /* RTS under the engine's control */, kAbort = 1u << 1, kDone = 1u;
 
@@ -90,6 +93,15 @@ bool stopEngine() {
         gUart.wr(kSCtrl, kAbort);
         if (!gUart.wait(kStatus, kMActive | kSActive, 0, 10)) return false;
     }
+    // An aborted command leaves the DMA side with its old buffer: after a restart the first answer went there, unread.
+    gUart.wr(kTxDmaIrqSet, kDmaResetDone);
+    gUart.wr(kRxDmaIrqSet, kDmaResetDone);
+    gUart.wr(kTxDmaReset, 1);
+    gUart.wr(kRxDmaReset, 1);
+    if (!gUart.wait(kTxDmaIrq, kDmaResetDone, kDmaResetDone, 10) || !gUart.wait(kRxDmaIrq, kDmaResetDone, kDmaResetDone, 10))
+        printf("axrpuck bt: the engine's DMA does not report its reset (%#x %#x)\n", gUart.rd(kTxDmaIrq), gUart.rd(kRxDmaIrq));
+    gUart.wr(kTxDmaIrqClear, ~0u);
+    gUart.wr(kRxDmaIrqClear, ~0u);
     gUart.wr(kMIrqClear, ~0u);
     gUart.wr(kSIrqClear, ~0u);
     return true;
@@ -296,6 +308,7 @@ int boot() {   // after powerOn: the engine with DMA, the controller out of rese
     const AxrpuckSmmuFault fault = axrpuck_smmu_fault(&gDma.domain);
     printf("axrpuck bt: start %d, state %u error %d, %u baud, product %#x SoC %#x ROM %#x patch %#x, file %s\n", e, info.state, info.error,
            info.baud, info.product, info.soc, info.rom, info.patch, info.firmware);
+    if (stats.malformed || gGeni.stats.line_errors) printf("axrpuck bt: %llu malformed, %llu line errors\n", stats.malformed, uint64_t(gGeni.stats.line_errors));
     printf("axrpuck bt: sent %llu received %llu bytes, %llu commands, %llu timeouts, %llu interrupts; engine error %d irq %#x/%#x/%#x/%#x; smmu %#x at %#llx\n",
            stats.tx_bytes, stats.rx_bytes, stats.commands, stats.timeouts, gGeni.stats.interrupts, gGeni.error, gGeni.fault_irq[0],
            gGeni.fault_irq[1], gGeni.fault_irq[2], gGeni.fault_irq[3], fault.fsr, fault.address);
@@ -341,13 +354,17 @@ int patch() {
 
 // What bluetoothd looks for before it starts a controller: a service named "bluetooth" that says H4 at 3.2 Mbaud. The numbers are
 // little-endian words, as in Apple's device trees. BluetoothManager, and with it Settings, says "unavailable" while the daemon has no
-// controller. As in UniXNU-sheng's BluetoothProbe.cpp, without its device tree node, which this board's tree does not have.
+// controller. As in UniXNU-sheng's BluetoothProbe.cpp, also into the device tree's node (deviceTreeNode below): the daemon may find that first.
 bool publish() {
     uint8_t address[6];
     if (axrpuck_wireless_chip_id("unixnu-bluetooth", address)) return false;
     if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
         chosen->setProperty("mac-address-bluetooth0", address, sizeof address);   // MobileGestalt's BluetoothAddress
         chosen->release();
+    }
+    if (IORegistryEntry *node = deviceTreeNode()) {
+        node->setProperty("local-mac-address", address, sizeof address);
+        node->release();
     }
     uint32_t encoding = 1, speed = kBaud;
     IOService *platform = IOService::getPlatform(), *radio = new IOService;
@@ -376,6 +393,7 @@ int servicePower(bool on) {
     } else if (!on && gPowered) {
         e = qbt_shutdown(gCore);
         if (e < 0) e = -e;
+        if (const int stopped = quiesce()) printf("axrpuck bt: service: the engine stopped by force (%d)\n", stopped);
         gPowered = false;
     }
     if (!gPowered) {
@@ -518,7 +536,19 @@ void worker(void *, wait_result_t) {
 }  // namespace
 
 void axrpuck_bluetooth_start(void) {
-    if (!PE_parse_boot_argn("bt", &gStage, sizeof gStage) || !gStage) return;
+    if (!PE_parse_boot_argn("bt", &gStage, sizeof gStage)) gStage = 0;
+#if AXRPUCK_HAVE_QCABT
+    const bool served = gStage >= 5;
+#else
+    const bool served = false;
+#endif
+    if (IORegistryEntry *node = served ? nullptr : deviceTreeNode()) {   // bluetoothd restarts for ever on a controller without an address
+        node->setName("bluetooth-unused");
+        node->setName("bluetooth-unused", gIODTPlane);
+        node->removeProperty("device_type");
+        node->release();
+    }
+    if (!gStage) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

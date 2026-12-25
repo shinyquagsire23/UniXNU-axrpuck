@@ -14,6 +14,17 @@
         status = "okay";
     };
 
+    // MobileGestalt's capability "bluetooth" needs a node of this name: without it BluetoothManager never connects to bluetoothd, and
+    // the switch in Settings stays grey. The controller comes from package/AxrpuckBluetooth.cpp (boot argument bt=5).
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "qcom,wcn7850-bt";
+        unixnu,adt-name = "bluetooth";
+        transport-encoding = <1>;
+        transport-speed = <3200000>;
+        status = "okay";
+    };
+
     // The span of all the puck's DRAM (ABL FDT memory node: banks from 0x80000000 up to 0xa00000000 + 8 GiB), which XNU
     // takes as /chosen dram-base/dram-size. XNU's own window is wherever DarwinBoot finds owned_memory_size free (the low
     // 2 GiB holds the firmware carve-outs; the window has been in the 0x8c0000000 bank, e.g. the UXBK DMA pages at
