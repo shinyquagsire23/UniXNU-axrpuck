@@ -2478,8 +2478,8 @@ static void *vp_pace_reporter(void *unused) {
     double sum[4] = {0};
     char states[96] = "", last[32] = "";
     unsigned samples = 0;
-    /* The log stream costs enough to change the rate. So the last twelve reports are told with each new one: switch it off, wait, switch it on. */
-    char past[12][20] = {{0}}, told[sizeof past + 1];
+    /* The log stream costs enough to change the rate. So the last six minutes are told with each new one: switch it off, wait, switch it on. */
+    char past[36][20] = {{0}}, told[sizeof past + 1];
     unsigned full = 0, reports = 0;
     for (;;) {
         sleep(1);
@@ -2504,11 +2504,13 @@ static void *vp_pace_reporter(void *unused) {
         os_log_error(OS_LOG_DEFAULT, "axrpuckxr: pace: picture %.2f ms +- %.2f, wait %.2f ms +- %.2f, refresh %.2f, target %.2f ms; %{public}s",
                      sum[0] * 100.0, sum[1] * 100.0, sum[2] * 100.0, sum[3] * 100.0, *(const double *)(loop + s_pace_offset[2]) * 1e3,
                      *(const double *)(loop + s_pace_offset[3]) * 1e3, states[0] ? states : last);
-        snprintf(past[reports++ % 12], sizeof past[0], " %.1f/%.1f/%u", sum[0] * 100.0, sum[2] * 100.0, full);
-        told[0] = 0;
-        for (unsigned i = 0; i < 12; ++i) strlcat(told, past[(reports + i) % 12], sizeof told);
-        os_log_error(OS_LOG_DEFAULT, "axrpuckxr: pace of 2 minutes at %llu s, picture ms/wait ms/seconds of 10 at full rate:%{public}s",
-                     clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000000ull, told);
+        snprintf(past[reports++ % 36], sizeof past[0], " %.1f/%.1f/%u", sum[0] * 100.0, sum[2] * 100.0, full);
+        for (unsigned part = 0; part < 36; part += 12) {   /* the log cuts longer lines off */
+            told[0] = 0;
+            for (unsigned i = part; i < part + 12; ++i) strlcat(told, past[(reports + i) % 36], sizeof told);
+            os_log_error(OS_LOG_DEFAULT, "axrpuckxr: pace of 6 minutes at %llu s, part %u of 3, picture ms/wait ms/seconds of 10 at full rate:%{public}s",
+                         clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000000ull, part / 12 + 1, told);
+        }
         full = 0;
         memset(sum, 0, sizeof sum);
         samples = 0;
