@@ -1,5 +1,6 @@
 niobe: niobe-prof=1 with niobe-top: after each report, 100 samples of the user stacks of the three busiest user threads,
-counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 only.
+counted. Shows what a spinning or slow daemon does. niobe-prof=2 takes ten rounds of the second busiest instead, 3 of the third, with
+all stacks and the time of each round (behind a tracker that is always the busiest, these are backboardd's two). DEVELOPMENT/DEBUG, arm64 only.
 
 --- a/bsd/kern/kern_sig.c
 +++ b/bsd/kern/kern_sig.c
@@ -68,7 +69,7 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
  		printf("niobe top: %s[%d] t%llu %llu ms pri %d/%d st 0x%x\n", now[k].name, now[k].pid, now[k].tid,
  		    ns / NSEC_PER_MSEC, now[k].pri, now[k].base, now[k].state);
  	}
-@@ -11117,4 +11124,115 @@
+@@ -11117,4 +11124,120 @@
  	before_at = at;
  	niobe_top_memory(shown);
  }
@@ -81,14 +82,18 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +void
 +niobe_profile_hot(void)
 +{
-+	enum { NIOBE_STACKS = 100, NIOBE_FRAMES = 14 };
++	enum { NIOBE_STACKS = 100, NIOBE_FRAMES = 24 };
 +	struct niobe_stack { uint64_t pc[NIOBE_FRAMES]; uint32_t seen, running; } *stacks;
 +	const uint64_t user_mask = (1ULL << 47) - 1;
 +	const size_t bytes = sizeof(*stacks) * NIOBE_STACKS;
-+	char *line = kalloc_data(400, Z_WAITOK);
++	char *line = kalloc_data(480, Z_WAITOK);
++	uint32_t mode = 1;
++	uint64_t began_ns;
 +
 +	stacks = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
-+	for (unsigned int h = 0; stacks != NULL && line != NULL && h < sizeof(niobe_hot) / sizeof(niobe_hot[0]); h++) {
++	PE_parse_boot_argn("niobe-prof", &mode, sizeof(mode));
++	for (unsigned int turn = 0; stacks != NULL && line != NULL && turn < (mode >= 2 ? 10 : 3); turn++) {
++		const unsigned int h = mode >= 2 ? (mode - 1) % 3 : turn;
 +		thread_t thread, found = THREAD_NULL;
 +		vm_map_t map;
 +		task_t owner;
@@ -112,6 +117,7 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +		owner = get_threadtask(found);
 +		map = owner != TASK_NULL ? get_task_map_reference(owner) : VM_MAP_NULL;
 +		bzero(stacks, bytes);
++		absolutetime_to_nanoseconds(mach_absolute_time(), &began_ns);
 +		for (unsigned int sample = 0; map != VM_MAP_NULL && sample < NIOBE_STACKS; sample++) {
 +			struct arm_saved_state *state = get_user_regs(found);
 +			struct niobe_stack one = {};
@@ -151,9 +157,9 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +			stacks[i].running += (found->state & TH_RUN) && !(found->state & TH_WAIT);
 +			delay_for_interval(10, NSEC_PER_MSEC);
 +		}
-+		printf("niobe prof: t%llu %u different stacks slide 0x%x\n", niobe_hot[h], used,
-+		    map != VM_MAP_NULL ? owner->task_shared_region_slide : 0);
-+		for (unsigned int shown = 0; shown < (h == 0 ? NIOBE_STACKS : 10) && shown < used; shown++) {   /* the busiest: all */
++		printf("niobe prof: t%llu %u different stacks slide 0x%x at %llu ms\n", niobe_hot[h], used,
++		    map != VM_MAP_NULL ? owner->task_shared_region_slide : 0, began_ns / NSEC_PER_MSEC);
++		for (unsigned int shown = 0; shown < (turn == 0 || mode >= 2 ? NIOBE_STACKS : 10) && shown < used; shown++) {   /* the busiest: all */
 +			unsigned int best = shown;
 +			struct niobe_stack swap;
 +			int length;
@@ -164,10 +170,10 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +				}
 +			}
 +			swap = stacks[shown]; stacks[shown] = stacks[best]; stacks[best] = swap;
-+			length = snprintf(line, 400, "niobe prof: t%llu %u/%u (%u):", niobe_hot[h], stacks[shown].seen, NIOBE_STACKS,
++			length = snprintf(line, 480, "niobe prof: t%llu %u/%u (%u):", niobe_hot[h], stacks[shown].seen, NIOBE_STACKS,
 +			    stacks[shown].running);
-+			for (unsigned int depth = 0; depth < NIOBE_FRAMES && stacks[shown].pc[depth] != 0 && length < 380; depth++) {
-+				length += snprintf(line + length, 400 - length, " 0x%llx", stacks[shown].pc[depth]);
++			for (unsigned int depth = 0; depth < NIOBE_FRAMES && stacks[shown].pc[depth] != 0 && length < 460; depth++) {
++				length += snprintf(line + length, 480 - length, " 0x%llx", stacks[shown].pc[depth]);
 +			}
 +			printf("%s\n", line);
 +		}
@@ -177,7 +183,7 @@ counted. Shows what a spinning or slow daemon does. DEVELOPMENT/DEBUG, arm64 onl
 +		thread_deallocate(found);
 +	}
 +	if (line != NULL) {
-+		kfree_data(line, 400);
++		kfree_data(line, 480);
 +	}
 +	if (stacks != NULL) {
 +		kfree_data(stacks, bytes);
