@@ -38,7 +38,7 @@ uint32_t gCalls[2][16];
 // The send side's surface lists, by stream id (one byte).
 constexpr uint32_t kStreams = 256, kMaxSurfaces = 32, kIdsAt = 8, kCountAt = 0x88;
 IOLock *gSurfaceLock;
-uint32_t gSurfaces[kStreams][4];   // the mirror needs the first few slots only
+uint32_t (*gSurfaces)[4];          // by stream; the mirror needs the first few slots only. Not static, the prelinked __DATA has no room to spare
 uint8_t gSurfaceCount[kStreams];
 uint32_t gSurfaceUpdates;
 
@@ -231,6 +231,9 @@ extern "C" void axrpuck_scodec_start(void)
     uint32_t enabled = 1;
     PE_parse_boot_argn("niobe-scodec", &enabled, sizeof enabled);
     if (!enabled) return;
+    gSurfaces = static_cast<uint32_t (*)[4]>(IOMallocData(kStreams * sizeof *gSurfaces));
+    if (!gSurfaces) return;
+    bzero(gSurfaces, kStreams * sizeof *gSurfaces);
     gSurfaceLock = IOLockAlloc();
     AxrpuckSCodecService *services[] = {new SCodecHost, new SCodecRemote};
     const char *names[] = {"scodec-host", "scodec-remote"};

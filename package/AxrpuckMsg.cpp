@@ -59,7 +59,7 @@ static_assert(sizeof(SyncConfig) == 0x40, "sync_config_t");
 
 struct Sync {SyncConfig config; bool running;};
 struct Block {Sync syncs[kSyncs];};
-Block gLocal, gRemote;
+Block *gBlocks;          // kLocal and kRemote; not static, the prelinked __DATA has no room to spare
 uint64_t gT0;            // every pulse train's anchor (frame 0)
 uint64_t gFrequency;     // timebase ticks per second
 IOBufferMemoryDescriptor *gTimingRing, *gVirtualRing;
@@ -84,15 +84,15 @@ void slave(Block &block, unsigned sync, unsigned masterSel, uint64_t offset)
 void seed()
 {
     const uint64_t frame90 = periodHz(90, 1);
-    Block *const blocks[] = {&gLocal, &gRemote};
-    for (Block *block : blocks)
-        for (unsigned s = 0; s < kSyncs; ++s) {slave(*block, s, 0, 0); block->syncs[s].running = true;}
-    master(gLocal, 0, frame90);                           // the display frame, ~90 Hz
-    master(gLocal, 1, periodHz(60, 1));                   // ~60 Hz (makod's EyeSight panel master)
-    slave(gLocal, 0x1b, 1, 0);                            // makod
-    slave(gLocal, 0x20, 0, fromApple(335496));            // wakeboardd and polarisd: the render deadline
-    master(gRemote, 0, frame90);
-    slave(gRemote, 9, 0, fromApple(429096));              // wakeboardd's Bora pipeline offset
+    Block &local = gBlocks[kLocal], &remote = gBlocks[kRemote];
+    for (unsigned b = kLocal; b <= kRemote; ++b)
+        for (unsigned s = 0; s < kSyncs; ++s) {slave(gBlocks[b], s, 0, 0); gBlocks[b].syncs[s].running = true;}
+    master(local, 0, frame90);                           // the display frame, ~90 Hz
+    master(local, 1, periodHz(60, 1));                   // ~60 Hz (makod's EyeSight panel master)
+    slave(local, 0x1b, 1, 0);                            // makod
+    slave(local, 0x20, 0, fromApple(335496));            // wakeboardd and polarisd: the render deadline
+    master(remote, 0, frame90);
+    slave(remote, 9, 0, fromApple(429096));              // wakeboardd's Bora pipeline offset
 }
 uint64_t masterPeriod(const Block &block, unsigned sync)
 {
@@ -236,7 +236,7 @@ IOReturn AxrpuckMSGUserClient::mapRing(IOBufferMemoryDescriptor *ring, IOExterna
 
 IOReturn AxrpuckMSGUserClient::main(uint32_t selector, IOExternalMethodArguments *a)
 {
-    Block &block = kind_ == kRemote ? gRemote : gLocal;
+    Block &block = gBlocks[kind_ == kRemote ? kRemote : kLocal];
     const uint8_t *in = (const uint8_t *)a->structureInput;
     uint8_t *out = (uint8_t *)a->structureOutput;
     const uint32_t inSize = a->structureInputSize, outSize = a->structureOutputSize;
@@ -354,9 +354,12 @@ extern "C" void axrpuck_msg_start(void)
     nanoseconds_to_absolutetime(1000000000ull, &gFrequency);
     if (!gFrequency) gFrequency = 24000000ull;
     gT0 = mach_absolute_time();
+    gBlocks = static_cast<Block *>(IOMallocData(2 * sizeof(Block)));
+    if (!gBlocks) return;
+    bzero(gBlocks, 2 * sizeof(Block));
     seed();
     struct {uint8_t type, pad[7]; uint64_t ticks, packed, firstFrame, firstPulse; uint32_t timer, pad2;} timing = {};
-    timing.ticks = (uint64_t)gLocal.syncs[0].config.ticks;
+    timing.ticks = (uint64_t)gBlocks[kLocal].syncs[0].config.ticks;
     timing.packed = 1ull << 32;   // frac6 0, num 0, den 1
     timing.firstPulse = gT0;
     timing.timer = 4;
@@ -381,5 +384,5 @@ extern "C" void axrpuck_msg_start(void)
         service->release();
     }
     printf("axrpuck msg: AppleMSGKext AppleMSGKextEPIC MSGManager registered (frame %llu ticks at %llu Hz, rings %p %p)\n",
-           gLocal.syncs[0].config.ticks, gFrequency, gTimingRing, gVirtualRing);
+           gBlocks[kLocal].syncs[0].config.ticks, gFrequency, gTimingRing, gVirtualRing);
 }
