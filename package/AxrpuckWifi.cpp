@@ -212,6 +212,7 @@ void runDriver() {printf("axrpuck wifi: this kernel has no Wi-Fi driver linked\n
 
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "axrpuck-wifi");
+    axrpuck_wcn_settle();
     axrpuck_pcie_survey();
     if (gStage >= 2) {
         for (unsigned i = 0; native_adsp_stats[0] < 1 && i < 100; ++i) IOSleep(100);   // the DSP thread maps what the votes go through

@@ -12,6 +12,7 @@
 /* wcn-allow, for the two steps that ask the power system for something (WIFI_BLUETOOTH.md, "For review"): without its bit a step prints
  * what it would do and stops. */
 enum {AXRPUCK_WCN_ALLOW_RAILS = 1, AXRPUCK_WCN_ALLOW_CESTA = 2};
+void axrpuck_wcn_settle(void);   // the radio threads start with it: the log over USB begins late, and the last line names a hang (wcn-wait=SECONDS, 40)
 unsigned axrpuck_wcn_allow(void);
 
 struct AxrpuckWindow {

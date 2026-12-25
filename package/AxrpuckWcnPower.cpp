@@ -33,6 +33,12 @@ bool AxrpuckWindow::wait(uint32_t offset, uint32_t mask, uint32_t value, unsigne
     return (rd(offset) & mask) == value;
 }
 
+void axrpuck_wcn_settle(void) {
+    unsigned seconds = 40;
+    PE_parse_boot_argn("wcn-wait", &seconds, sizeof seconds);
+    IOSleep((seconds < 600 ? seconds : 600) * 1000);
+}
+
 unsigned axrpuck_wcn_allow(void) {
     unsigned allow = 0;
     PE_parse_boot_argn("wcn-allow", &allow, sizeof allow);

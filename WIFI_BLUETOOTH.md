@@ -84,7 +84,7 @@ stay out of Git.
 
 | Name for us | On the puck | |
 | --- | --- | --- |
-| `wlan/amss.bin`, `wlan/m3.bin`, `wlan/regdb.bin` | `amss20.bin`, `m3.bin`, `regdb.bin`, in a `kiwi/` folder of the vendor firmware (`cnss_pci.c` 44-54) | folder inferred |
+| `wlan/amss.bin`, `wlan/m3.bin`, `wlan/regdb.bin` | `kiwi/amss20.bin`, `kiwi/phy_ucode20.elf` (this chip's m3 file, `cnss_pci_load_m3`; name the copy `m3.bin`), `kiwi/regdb.bin` | found on the puck |
 | `wlan/board.bin` | the `bdwlan*` file Android loads (its log names it) | several exist; which one is unknown |
 | `bt/hmtbtfw20.tlv`, `bt/hmtnv20.*` | the Bluetooth firmware partition's `image` folder | names from btqca, folder inferred |
 
@@ -110,6 +110,7 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 | `bt=1` | prints pins and clocks, writes nothing | compiles |
 | `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | compiles |
 | `bt=3` | (b') patch and NVM, 3.2 Mbaud, ten seconds of service, off | compiles and links by name with the driver; firmware missing |
+| `wcn-wait` | seconds the radio threads wait before anything, 40 by default: the log over USB starts late | |
 | `wcn-allow` | 1 = rail votes, 2 = PCIe resource manager; without them the step prints the votes it would make and stops | |
 
 Left out, because the next step would be a guess: the network interface for `wifid`, HCI for `bluetoothd` (c'), MSI interrupts (the driver
@@ -117,7 +118,8 @@ polls every millisecond), the link's low-power states, suspend.
 
 Tested on the Mac: `scripts/check-wireless-host.py --dts niobe_live.dts` (computations under ASan and UBSan; tables, addresses, pins and
 streams against the DT) and `scripts/axrpuck_wireless.py --tree ... --out ...` (all files compile with the kernel's flags, and the built kernel
-has every outside name). No kernel was linked with them.
+has every outside name). A kernel with both
+drivers links since the driver is built with `-Oz`: the collection has about 1 MiB between the kernel's code and its data.
 
 ## 6. For review before the first boot
 

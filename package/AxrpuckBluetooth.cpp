@@ -311,6 +311,7 @@ int patch() {
 
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "axrpuck-bt");
+    axrpuck_wcn_settle();
     if (axrpuck_wireless_windows()) {
         static const uint8_t pins[] = {AXRPUCK_PIN_BT_EN, AXRPUCK_PIN_SW_CTRL, AXRPUCK_PIN_BT_CTS, AXRPUCK_PIN_BT_RTS, AXRPUCK_PIN_BT_TX, AXRPUCK_PIN_BT_RX};
         for (const uint8_t p : pins) printf("axrpuck bt: gpio %u cfg %#x io %#x\n", p, gAxrpuckPins.rd(p * 0x1000u), gAxrpuckPins.rd(p * 0x1000u + 4));
@@ -319,7 +320,7 @@ void worker(void *, wait_result_t) {
     }
     if (gStage >= 2) {
         for (unsigned i = 0; native_adsp_stats[0] < 1 && i < 100; ++i) IOSleep(100);          // the DSP thread maps what the votes go through
-        for (unsigned i = 0; !axrpuck_wifi_settled && i < 600; ++i) IOSleep(100);             // one change of the chip's enables at a time
+        for (unsigned i = 0; !axrpuck_wifi_settled && i < 1200; ++i) IOSleep(100);             // one change of the chip's enables at a time
         int rc = powerOn();
         if (!rc) rc = version();
         printf("axrpuck bt: version read %s (%d)\n", rc ? "failed" : "done", rc);

@@ -59,7 +59,8 @@ def build_ath12k(module, triple, out, jobs):
         fail(f'{module}: run tools/fetch-sources.sh and tools/prepare.sh first')
     out.mkdir(parents=True, exist_ok=True)
     clang = output('xcrun', '-f', 'clang')
-    flags = ['-target', triple, '-mkernel', '-O2', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing',
+    # -Oz: the collection has about 1 MiB between the kernel's code and its data; at -O2 the driver alone is larger than that.
+    flags = ['-target', triple, '-mkernel', '-Oz', '-g0', '-ffreestanding', '-fno-builtin', '-fno-common', '-fno-strict-aliasing',
              '-fwrapv', '-fno-stack-protector', '-fno-delete-null-pointer-checks', '-mgeneral-regs-only', '-momit-leaf-frame-pointer',
              '-std=gnu11', '-w', '-Wno-error', '-Wno-incompatible-pointer-types', f'-fmacro-prefix-map={module}=Ath12kWifi',
              '-DCONFIG_ATH12K_DEBUG', '-DCONFIG_CFG80211=1', '-DCONFIG_MAC80211=1', '-DCONFIG_MAC80211_STA_HASH_MAX_SIZE=0',
