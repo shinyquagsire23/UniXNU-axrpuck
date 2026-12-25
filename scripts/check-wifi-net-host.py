@@ -18,7 +18,9 @@ WLAN = '''
 using ifnet_t = int;
 static ifnet_t axrpuck_wlan_ifnet() { return gIf; }
 '''
-LINK = '''static const char *ifnet_name(int) { return "en"; }
+LINK = '''[[maybe_unused]] static void *gHeldScan;
+[[maybe_unused]] static void held_results_ready(void *, void *) {}
+static const char *ifnet_name(int) { return "en"; }
 static unsigned ifnet_unit(int) { return 0; }
 static void axrpuck_wifi_wake() {}
 [[maybe_unused]] static void axrpuck_wlan_speed(uint64_t) {}

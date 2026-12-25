@@ -12,6 +12,8 @@
 //
 // The driver's glue (clock, memory, files, configuration space) follows UniXNU-sheng's WifiProbe.cpp (BSD-2-Clause-Patent, the UniXNU
 // contributors). The chip's interrupts are message SPIs of the GIC on this SoC; until those are tried the driver polls every millisecond.
+#include <IOKit/IORegistryEntry.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -365,6 +367,15 @@ void runDriver() {
 void runDriver() {printf("axrpuck wifi: this kernel has no Wi-Fi driver linked\n");}
 #endif
 
+// MobileGestalt's WifiAddressData. wifid asks for it once when it starts and aborts at the first join without it (a missing value in a
+// dictionary of its private-address code), so it must be there before launchd runs.
+void publishAddress() {
+    uint8_t address[6];
+    IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+    const bool good = chosen && !axrpuck_wireless_chip_id("unixnu-wlan", address) && chosen->setProperty("mac-address-wifi0", address, sizeof address);
+    if (chosen) chosen->release();
+    printf("axrpuck wifi: address for MobileGestalt %s\n", good ? "published" : "missing");
+}
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "axrpuck-wifi");
     axrpuck_wcn_settle();
@@ -391,7 +402,8 @@ extern "C" void axrpuck_wifi_wake(void) {
 
 void axrpuck_wifi_start(void) {
     thread_t thread = nullptr;
-    if (PE_parse_boot_argn("wifi", &gStage, sizeof gStage) && gStage && kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS)
+    if (PE_parse_boot_argn("wifi", &gStage, sizeof gStage) && gStage >= 6) publishAddress();
+    if (gStage && kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS)
         thread_deallocate(thread);
     else axrpuck_wifi_settled = 1;
 }

@@ -62,8 +62,9 @@ enum {
   kRadioInfo = 54, kMcs = 57, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
   kAbortScan = 382, kVirtualIfState = 503, kDeviceTypeInDhcpAllow = 552, kProtocolCleanupComplete = 560, kConnectionId = 563,
 };
-// The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
-// for the scan-done event.
+// The scan request's type field (offset 0x34): 3 asks for the results already held. The framework's Apple80211Scan reads them at once, but
+// its Apple80211ScanAsync waits for the scan-done event as for any other scan. wifid uses the latter for its saved networks: without the
+// event it never scans or joins again.
 enum { kScanTypeCached = 3 };
 // events
 enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
@@ -213,8 +214,10 @@ void visible_status(nw_wifi_status &st) {
 // ---- what the module tells us ----
 void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
 // A scan answered from the cache finishes after the time a short scan takes: answered at once, the daemon asks again straight away.
-thread_call_t gCachedScan;
+thread_call_t gCachedScan, gHeldScan;
 void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
+// The event alone: a reader may be under way in the list, and a scan on the air keeps its own end.
+void held_results_ready(thread_call_param_t, thread_call_param_t) { post_event(kEvScanDone, nullptr, 0); }
 void on_connect_done(int result) {
   if (!gPower || gLinkSuppressed) {
     log(6, "ignore join completion after explicit disconnect: %d", result);
@@ -533,7 +536,12 @@ int apple80211(bool set, apple80211req &rq) {
       }
       { static unsigned said; if (said++ < 16) log(6, "scan request: scan type %u, ssid length %u, %d networks held", scanType, ssidLength, nw_wifi_bss_count()); }
       // The held results are asked for: the list is read from its start and no scan runs (none held yet: a scan, as for the other types).
-      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) { gScanCursor = 0; gResultsShown = 24; return 0; }
+      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) {
+        if (!gHeldScan) gHeldScan = thread_call_allocate(held_results_ready, nullptr);
+        gScanCursor = 0; gResultsShown = 24;
+        uint64_t at; clock_interval_to_deadline(50, kMillisecondScale, &at); thread_call_enter_delayed(gHeldScan, at);
+        return 0;
+      }
       // A join under way or a new link keeps the channel: off it the access point's handshake frames and the DHCP answers are missed. On
       // a settled link the scan goes on the air unless its channels were just there (WifiScanPolicy.h). Otherwise the daemon gets the
       // held results.
