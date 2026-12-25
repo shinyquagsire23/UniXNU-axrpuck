@@ -1,8 +1,8 @@
 # Wi-Fi and Bluetooth: preliminary port
 
 State of 2026-12-25: both radios work from visionOS's Settings on the puck (`wifi=6`, section 8; `bt=5`, section 9). Settings lists the
-Wi-Fi networks around, and its Bluetooth switch goes off and on again and scans. **Joining a network and pairing a device have not been
-tried.** Without the boot arguments below the drivers do nothing.
+Wi-Fi networks around and joins one with its password (WPA2; pages load in Safari). Its Bluetooth switch goes off and on again and scans;
+headphones pair and play sound, an iPhone does not pair. After a boot the known network is found but not joined by itself. Without the boot arguments below the drivers do nothing.
 
 Marks: **read** = taken from the source named; **inferred** = follows from it, not stated there; **unknown** = only a device boot (or the
 user) can tell. "DT" is the puck's live Android device tree, `captures/platform/niobe_live.dts` in the workspace (not in Git), with its
@@ -218,8 +218,10 @@ Device steps, all in one boot with `adsp=2 wcn-allow=3 wifi=6`, firmware and sup
 | 9 | `joined for n s: an IPv4 address`; `dhcp discover/offer/request/ack` in the counters | discover without offer: sending or group keys; offer without ack: receiving |
 | 10 | a page loads with the USB adapter unplugged; `frames to the stack` grows, `refused 0` | routing prefers Ethernet while it is plugged in |
 
-Results on the device (2026-12-25): steps 1 to 7 passed, Settings lists the networks around. Steps 8 to 10 have not been tried: they need
-a network's password.
+Results on the device (2026-12-25): steps 1 to 7 passed, Settings lists the networks around. Steps 8 to 10 passed
+after two fixes: `wifid` aborted once joined because MobileGestalt had no Wi-Fi address, now published as `/chosen` `mac-address-wifi0`; and
+it waited for ever on a scan of type 3 (held results only) without an end event. `wifi: eapol` lines show each handshake frame; message 1 again
+after message 2 was acknowledged means a wrong password.
 
 Start with an open or WPA2 network, then WPA3. A crash inside the family's code at step 2 or 3 means a wrong binding: boot without `wifi=6`.
 
