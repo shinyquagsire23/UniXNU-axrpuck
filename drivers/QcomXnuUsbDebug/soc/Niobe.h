@@ -87,6 +87,6 @@
  * without this module already uses about 0x153000 of it: some 590 KiB are left. The module defaults (4 MiB CPU
  * backlog, 16 MiB screenshot snapshot) do not fit. 256 KiB of backlog holds a verbose boot well past the first
  * enumeration; no display driver registers a screenshot provider on this board, so the snapshot is one page. */
-#define QUD_LOG_BUFFER_BYTES (256u * 1024u)
+#define QUD_LOG_BUFFER_BYTES (224u * 1024u)
 #define QUD_SCREENSHOT_MAX_BYTES 4096u
 #endif
