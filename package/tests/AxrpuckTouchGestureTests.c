@@ -79,8 +79,9 @@ int main(void) {
         const uint32_t t = 100 + (uint32_t)n * 400;
         for (int i = 0; i <= 20; ++i) {frame(t + (uint32_t)i * 10, 2, 300 + i * 30, 900); step(t + (uint32_t)i * 10 + 4, NULL);}
         frame(t + 210, 0, 0, 0);
+        for (uint32_t w = t + 214; w < t + 390; w += 4) step(w, NULL);
     }
-    assert(sumScrollX >= 1080 && sumScrollX <= 1200 && !sumScrollY && !strcmp(phases, "mbcembce"));
+    assert(sumScrollX >= 1080 && sumScrollX <= 1500 && !sumScrollY && !strcmp(phases, "mbcembce"));
     // Fingers that rest send nothing (UIKit forgets the speed after 0.13 s); moving again goes on with the same scroll.
     reset();
     for (int i = 0; i <= 10; ++i) frame(100 + (uint32_t)i * 10, 2, 300, 400 + i * 20);
@@ -89,6 +90,34 @@ int main(void) {
     assert(sends == sent && !strcmp(phases, "mbc"));
     frame(400, 2, 300, 640); assert(sends == sent + 1 && !strcmp(phases, "mbc"));
     frame(410, 0, 0, 0); assert(!strcmp(phases, "mbce"));
+    // A flick of 70 ms goes on at its speed (3 counts a ms) until 240 ms after its start, also while one finger still touches, and ends once.
+    reset();
+    for (int i = 0; i <= 8; ++i) frame(100 + (uint32_t)i * 10, 2, 900 - i * 30, 900);
+    frame(190, 1, 650, 900); frame(200, 0, 0, 0);
+    assert(!strcmp(phases, "mbc") && !downs);
+    for (uint32_t t = 204; t < 600; t += 4) {step(t, NULL); if (t == 340) assert(!strcmp(phases, "mbc"));}
+    assert(!strcmp(phases, "mbce") && sumScrollX <= -690 && sumScrollX >= -760 && !sumScrollY && !sumX && !downs);
+    // So does one of 40 ms and 5 mm, whose first step only tells it from a tap.
+    reset();
+    for (int i = 0; i <= 3; ++i) frame(100 + (uint32_t)i * 10, 2, 900 - i * 40, 900);
+    frame(140, 0, 0, 0);
+    for (uint32_t t = 144; t < 600; t += 4) step(t, NULL);
+    assert(!strcmp(phases, "mbce") && sumScrollX <= -800 && sumScrollX >= -1000 && !downs);
+    // A touch stops it, and the next scroll begins as usual.
+    reset();
+    for (int i = 0; i <= 8; ++i) frame(100 + (uint32_t)i * 10, 2, 900 - i * 30, 900);
+    frame(190, 0, 0, 0); step(200, NULL);
+    for (int i = 0; i <= 40; ++i) frame(210 + (uint32_t)i * 10, 2, 300 + i * 10, 900);
+    frame(620, 0, 0, 0);
+    assert(!strcmp(phases, "mbcembce"));
+    // Short scrolls that rested before the lift, or went only 2 mm, end at once.
+    reset();
+    for (int i = 0; i <= 8; ++i) frame(100 + (uint32_t)i * 10, 2, 900 - i * 30, 900);
+    for (int i = 9; i <= 13; ++i) frame(100 + (uint32_t)i * 10, 2, 660, 900);
+    frame(240, 0, 0, 0); assert(!strcmp(phases, "mbce"));
+    reset();
+    for (int i = 0; i <= 5; ++i) frame(100 + (uint32_t)i * 10, 2, 900 - i * 10, 900);
+    frame(160, 0, 0, 0); assert(phases[strlen(phases) - 1] == 'e' || phases[strlen(phases) - 1] == 'x');
     // Two fingers that only touch: announced and withdrawn.
     reset();
     frame(100, 2, 700, 700); frame(150, 0, 0, 0); step(300, NULL);

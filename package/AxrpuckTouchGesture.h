@@ -18,6 +18,12 @@
 #define TOUCH_PHASE_ENDED 0x04u
 #define TOUCH_PHASE_CANCELLED 0x08u
 #define TOUCH_PHASE_MAY_BEGIN 0x80u  // two fingers rest on the pad: stops what is still moving
+// visionOS loses the first moments of a scroll: a flick of 0.1 s turned the Home View's page 5 times in 10, one of 0.2 s always, at any
+// speed. So a scroll whose fingers lift sooner, still moving, goes on at its mean speed until this long after its start, and ends then.
+#define TOUCH_FLICK_MS 240u
+#define TOUCH_FLICK_STEP_MS 8u   // between two reports of it
+#define TOUCH_FLICK_REST_MS 40u  // fingers that rested this long before they lifted did not flick
+#define TOUCH_FLICK_TRAVEL 60    // counts (2.4 mm) that make a flick
 // Pad counts per pointer count. visionOS moves its pointer 0.34 pixels of a 1920-pixel eye image per count (steps of 5; a little more
 // for larger steps), and the pad is 1500 counts wide: a slow swipe across it goes 255 pixels, a fast one (counts a frame) twice that,
 // about the width of the Home View.
@@ -34,7 +40,9 @@ struct touch_state {
     int32_t travel, moveX, moveY;
     uint8_t click, sent;         // the tap's button while it is held; the buttons last reported
     uint8_t phase;               // the scroll's last phase, 0 without one
-    bool dragging, tapped, moving;
+    bool dragging, tapped, moving, coasting;
+    uint32_t scrollBegan, scrollMoved, coasted;   // when the scroll began and last moved, and up to when a flick's rest is sent
+    int32_t scrollX, scrollY;    // the scroll's way since then
 };
 
 static inline int32_t touch_abs(int32_t v) {return v < 0 ? -v : v;}
@@ -53,6 +61,10 @@ static inline bool touch_step(struct touch_state *s, uint32_t now, const struct 
             const int32_t x = (int32_t)fingers[f].x - s->last[f].x, y = (int32_t)fingers[f].y - s->last[f].y;
             if (touch_abs(x) > TOUCH_JUMP || touch_abs(y) > TOUCH_JUMP) continue;
             dx += x; dy += y; ++moved;
+        }
+        if (s->coasting && down > s->down) {   // a new touch stops the flick
+            s->coasting = false;
+            r.phase = TOUCH_PHASE_ENDED;
         }
         if (down && !s->down) {
             s->began = now; s->most = 0; s->travel = 0; s->moving = false; s->moveX = s->moveY = 0;
@@ -75,11 +87,21 @@ static inline bool touch_step(struct touch_state *s, uint32_t now, const struct 
                 if (dx || dy) {
                     r.phase = s->phase == TOUCH_PHASE_BEGAN || s->phase == TOUCH_PHASE_CHANGED ? TOUCH_PHASE_CHANGED : TOUCH_PHASE_BEGAN;
                     r.scrollX = (int16_t)dx; r.scrollY = (int16_t)dy;
+                    if (r.phase == TOUCH_PHASE_BEGAN) {s->scrollBegan = now; s->scrollX = s->scrollY = 0;}
+                    else {s->scrollX += dx; s->scrollY += dy;}
+                    s->scrollMoved = now;
                 }
             }
         }
         if (down >= 2 && !s->phase && !r.phase) r.phase = TOUCH_PHASE_MAY_BEGIN;
-        if (down < 2 && s->phase) r.phase = s->phase == TOUCH_PHASE_MAY_BEGIN ? TOUCH_PHASE_CANCELLED : TOUCH_PHASE_ENDED;
+        if (down < 2 && s->phase && !s->coasting && !r.phase) {
+            const uint32_t lasted = s->scrollMoved - s->scrollBegan;
+            if (s->phase == TOUCH_PHASE_MAY_BEGIN) r.phase = TOUCH_PHASE_CANCELLED;
+            else if (lasted && now - s->scrollBegan < TOUCH_FLICK_MS && now - s->scrollMoved < TOUCH_FLICK_REST_MS
+                     && s->travel >= TOUCH_FLICK_TRAVEL) {
+                s->coasting = true; s->coasted = s->scrollMoved;
+            } else r.phase = TOUCH_PHASE_ENDED;
+        }
         if (!down && s->down) {
             const bool tap = !s->moving && now - s->began <= TOUCH_TAP_MS && s->most <= 2;
             if (tap) {
@@ -92,6 +114,19 @@ static inline bool touch_step(struct touch_state *s, uint32_t now, const struct 
         }
         s->down = down;
         for (unsigned f = 0; f < TOUCH_FINGERS; ++f) s->last[f] = fingers[f];
+    }
+    if (s->coasting && now - s->coasted >= TOUCH_FLICK_STEP_MS) {
+        if (now - s->scrollBegan >= TOUCH_FLICK_MS) {
+            s->coasting = false;
+            r.phase = TOUCH_PHASE_ENDED;
+        } else {
+            // The way at the mean speed up to now, less that up to the last step: no remainder is lost.
+            const int32_t lasted = (int32_t)(s->scrollMoved - s->scrollBegan), to = (int32_t)(now - s->scrollMoved), from = (int32_t)(s->coasted - s->scrollMoved);
+            r.phase = TOUCH_PHASE_CHANGED;
+            r.scrollX = (int16_t)(s->scrollX * to / lasted - s->scrollX * from / lasted);
+            r.scrollY = (int16_t)(s->scrollY * to / lasted - s->scrollY * from / lasted);
+            s->coasted = now;
+        }
     }
     if (r.phase) s->phase = r.phase & (TOUCH_PHASE_ENDED | TOUCH_PHASE_CANCELLED) ? 0 : r.phase;
     if (s->click && (int32_t)(now - s->clickUntil) >= 0) s->click = 0;
