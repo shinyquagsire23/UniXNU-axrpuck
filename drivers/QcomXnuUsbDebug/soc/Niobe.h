@@ -85,7 +85,7 @@
 /* Static buffers. The iPadOS 27 prelink places the native kernel's __DATA at the start of the original collection's
  * __DATA mapping, below the first retained kext data (com.apple.kec.Libm at +0x1e8000 in 24A446), and the kernel
  * without this module already uses about 0x153000 of it: some 590 KiB are left. The module defaults (4 MiB CPU
- * backlog, 16 MiB screenshot snapshot) do not fit. 256 KiB of backlog holds a verbose boot well past the first
+ * backlog, 16 MiB screenshot snapshot) do not fit. 224 KiB of backlog holds a verbose boot well past the first
  * enumeration; no display driver registers a screenshot provider on this board, so the snapshot is one page. */
 #define QUD_LOG_BUFFER_BYTES (224u * 1024u)
 #define QUD_SCREENSHOT_MAX_BYTES 4096u
