@@ -1,0 +1,29 @@
+niobe-apps-trust.patch: with the boot argument apps=1 the kernel takes raw trust modules after its start, for the app installer.
+
+--- a/bsd/sys/trust_caches.h
++++ b/bsd/sys/trust_caches.h
+@@ -44,7 +44,8 @@
+ #elif defined(TARGET_OS_BRIDGE) && TARGET_OS_BRIDGE
+ #define XNU_HAS_LEGACY_TRUST_CACHE_LOADING 1
+ #else
+-#define XNU_HAS_LEGACY_TRUST_CACHE_LOADING 0
++/* niobe: for apps=1 (package/AxrpuckApps.cpp); the runtime refuses such modules without it */
++#define XNU_HAS_LEGACY_TRUST_CACHE_LOADING 1
+ #endif
+ 
+ __BEGIN_DECLS
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -586,6 +586,12 @@
+ #ifdef XNU_PLATFORM_BridgeOS
+ 	allow_legacy_caches = true;
+ #endif
++
++	/* niobe: apps=1 lets the board's app installer add code hashes while the system runs (package/AxrpuckApps.cpp). */
++	uint32_t niobe_apps = 0;
++	if (PE_parse_boot_argn("apps", &niobe_apps, sizeof(niobe_apps)) && niobe_apps == 1) {
++		allow_legacy_caches = true;
++	}
+ 
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {

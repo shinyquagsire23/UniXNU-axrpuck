@@ -260,8 +260,9 @@ def main():
     # cf=<n>: the CPU frequency domains (package/AxrpuckCpuFreq.cpp).
     # llcc=<n>: the system cache (package/AxrpuckLlcc.cpp).
     # touch=<n>: the trackpad (package/AxrpuckTouch.cpp). buttons=<n>: the Digital Crown's stand-in (package/AxrpuckButtons.cpp).
+    # apps=1: apps sent over the debug link (package/AxrpuckApps.cpp).
     for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq', 'AxrpuckLlcc', 'AxrpuckTouch',
-                 'AxrpuckButtons'):
+                 'AxrpuckButtons', 'AxrpuckApps'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
     # The HID devices of the trackpad and the buttons (package/AxrpuckTouchHid.cpp), bound to the collection's IOHIDDevice.

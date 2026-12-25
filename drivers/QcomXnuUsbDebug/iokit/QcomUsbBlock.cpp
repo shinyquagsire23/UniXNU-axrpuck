@@ -80,7 +80,8 @@ constexpr uint32_t kDownBudgetMs = 60000;    // per request: how long I/O waits 
 
 struct Pending {
   Pending *next;
-  IOMemoryDescriptor *buffer;  // retained until completion; null for FLUSH
+  IOMemoryDescriptor *buffer;  // retained until completion; null for FLUSH, PACKAGE and REPORT
+  void *data;                  // PACKAGE and REPORT: the waiter's memory
   uint64_t block, count;
   uint32_t op, flags;
   IOStorageCompletion completion;  // action null: a synchronous waiter
@@ -398,10 +399,26 @@ IOReturn transfer(Pending *p)
   return kIOReturnSuccess;
 }
 
+// PACKAGE and REPORT (qcom_usb_block_package). A host without them does not answer, and the disk waits meanwhile: the question what is
+// waiting gets one short attempt. Their failures say nothing about the disk.
+IOReturn transferPackage(Pending *p)
+{
+  const bool report = p->op == UXBK_OP_REPORT, question = !report && !p->flags;
+  const uint32_t bytes = uint32_t(p->count) * UXBK_SECTOR_BYTES;
+  uint32_t status = 0;
+  if (state() != kOnline) return kIOReturnNotReady;
+  if (report) memcpy(requestBuffer() + UXBK_HEADER_BYTES, p->data, bytes);
+  if (exchange(p->op, p->flags, p->block, uint32_t(p->count), question ? kLostProbeTimeoutMs : kFirstTriesMs, question ? 1 : kAttempts, &status))
+    return kIOReturnNotResponding;
+  if (status != UXBK_OK) return status == UXBK_EINVAL ? kIOReturnBadArgument : kIOReturnIOError;
+  if (!report) memcpy(p->data, responseBuffer() + UXBK_HEADER_BYTES, bytes);
+  return kIOReturnSuccess;
+}
+
 void finish(Pending *p, IOReturn status)
 {
   if (status != kIOReturnSuccess) __atomic_fetch_add(&qcom_usb_block_failures, 1, __ATOMIC_RELAXED);
-  if (!p->completion.action) {  // synchronous FLUSH waiter
+  if (!p->completion.action) {  // a synchronous waiter: FLUSH, PACKAGE, REPORT
     IOLockLock(bridge.lock);
     p->status = status;
     p->done = true;
@@ -693,7 +710,9 @@ void bridgeThread(void *, wait_result_t)
     IOLockUnlock(bridge.lock);
     if (!p) continue;
     IOReturn status = kIOReturnIOError;
-    if (state() == kHostLost && !reconnect(kLostProbeTimeoutMs)) {
+    if (p->op == UXBK_OP_PACKAGE || p->op == UXBK_OP_REPORT) {
+      status = transferPackage(p);
+    } else if (state() == kHostLost && !reconnect(kLostProbeTimeoutMs)) {
       status = kIOReturnIOError;  // fail fast while the host is away; each request probes once
     } else if (state() == kOnline) {
       status = transfer(p);
@@ -718,6 +737,17 @@ IOReturn submitPending(Pending *p)
   IOLockWakeup(bridge.lock, &bridge.head, true);
   IOLockUnlock(bridge.lock);
   return kIOReturnSuccess;
+}
+
+IOReturn waitPending(Pending *p)  // frees p
+{
+  (void)submitPending(p);
+  IOLockLock(bridge.lock);
+  while (!p->done) IOLockSleep(bridge.lock, p, THREAD_UNINT);
+  const IOReturn status = p->status;
+  IOLockUnlock(bridge.lock);
+  IOFree(p, sizeof(*p));
+  return status;
 }
 }  // namespace
 
@@ -790,13 +820,23 @@ IOReturn QcomUsbBlock::doSynchronize(UInt64, UInt64, IOOptionBits)
   Pending *p = static_cast<Pending *>(IOMallocZero(sizeof(Pending)));
   if (!p) return kIOReturnNoMemory;
   p->op = UXBK_OP_FLUSH;
-  (void)submitPending(p);
-  IOLockLock(bridge.lock);
-  while (!p->done) IOLockSleep(bridge.lock, p, THREAD_UNINT);
-  const IOReturn status = p->status;
-  IOLockUnlock(bridge.lock);
-  IOFree(p, sizeof(*p));
-  return status;
+  return waitPending(p);
+}
+
+// For package/AxrpuckApps.cpp: read from the file the host has waiting (UXBK PACKAGE) or answer about it (REPORT). Waits; the disk's
+// requests go in between. data: count sectors, count at most UXBK_MAX_SECTORS.
+extern "C" IOReturn qcom_usb_block_package(bool report, uint32_t id, uint64_t lba, uint32_t count, void *data)
+{
+  if (!data || !count || count > UXBK_MAX_SECTORS || (report && count != 1)) return kIOReturnBadArgument;
+  if (state() != kOnline || !bridge.device) return kIOReturnNotReady;
+  Pending *p = static_cast<Pending *>(IOMallocZero(sizeof(Pending)));
+  if (!p) return kIOReturnNoMemory;
+  p->op = report ? UXBK_OP_REPORT : UXBK_OP_PACKAGE;
+  p->flags = id;
+  p->block = lba;
+  p->count = count;
+  p->data = data;
+  return waitPending(p);
 }
 
 static const OSMetaClass *storageParent;

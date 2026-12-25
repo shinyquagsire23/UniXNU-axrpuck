@@ -12,8 +12,8 @@
 //         the controller's test pattern (milestone 1: no DPU)
 //   dp=4  the DPU instead, scanning out the boot framebuffer (1920x1080)
 //
-// The sink's EDID picks the picture once, when it appears (AxrpuckDpMode.h): 1920x1080@60 for a monitor, 3840x1200@60 side by side
-// for the glasses (dp-hz=72 or 90: faster, in YCbCr 4:2:2), which get the framebuffer in both eyes and a pose header in the first row
+// The sink's EDID picks the picture once, when it appears (AxrpuckDpMode.h): 1920x1080@60 for a monitor, 3840x1200@72 side by side
+// for the glasses (dp-hz=60 or 90; 72 and 90 in YCbCr 4:2:2), which get the framebuffer in both eyes and a pose header in the first row
 // (dp-pose=0: black instead; 1: once their clock follows ours, AxrpuckGlassesUsb.cpp; 2: always). When the sink
 // leaves (the glasses restart themselves about 30 s after Android's service goes quiet), everything stops and starts over with the next
 // HPD, EDID included. The framebuffer's own size never changes.
@@ -1631,7 +1631,7 @@ void stage3() {
     PE_parse_boot_argn("dp-rate", &force, sizeof force);
     uint8_t edid[128] = {};
     const bool edidRead = readEdid(edid);
-    unsigned hz = 60;
+    unsigned hz = 72;
     PE_parse_boot_argn("dp-hz", &hz, sizeof hz);
     gPicture = axrpuck_dp_pick(edid, edidRead ? sizeof edid : 0, hz);
     printf("axrpuck dp: %s (EDID %s, %02x%02x %02x%02x)\n", gPicture->name, edidRead ? "read" : "not read", edid[8], edid[9], edid[10],

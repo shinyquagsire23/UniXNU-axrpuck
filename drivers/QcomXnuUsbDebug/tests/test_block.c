@@ -175,6 +175,10 @@ static void protocol_tests(void)
     assert(uxbk_request_encode(buf, UXBK_OP_FRAME, 7, 0xfedcba98, uxbk_frame_lba(1920, 1080, 12000), 150) == 32 + 150 * 512);
     assert(uxbk_get32(buf + 12) == 0xfedcba98 && uxbk_get32(buf + 16) == 12000 && uxbk_get16(buf + 20) == 1920 && uxbk_get16(buf + 22) == 1080);
     assert(uxbk_request_encode(buf, UXBK_OP_WRITE, 7, UXBK_FLAG_FUA, 100, 256) == 32 + 131072);
+    assert(uxbk_request_encode(buf, 8, 7, 0, 0, 1) == 0 && uxbk_request_encode(buf, UXBK_OP_PACKAGE, 7, 5, 0, 0) == 0);
+    assert(uxbk_request_encode(buf, UXBK_OP_PACKAGE, 7, 5, 1000, 256) == 32 && uxbk_response_payload(UXBK_OP_PACKAGE, 256) == 131072);
+    assert(uxbk_request_encode(buf, UXBK_OP_REPORT, 7, 5, UXBK_REPORT_DONE, 1) == 32 + 512 && uxbk_get32(buf + 12) == 5 && uxbk_get32(buf + 16) == 1);
+    assert(uxbk_request_encode(buf, UXBK_OP_REPORT, 7, 5, 0, 2) == 0 && uxbk_response_payload(UXBK_OP_REPORT, 1) == 0);
     assert(uxbk_request_encode(buf, UXBK_OP_READ, 0x11223344, 0, UINT64_C(0x123456789a), 8) == 32);
     assert(!memcmp(buf, "UXBK\1\0\2\0\x44\x33\x22\x11\0\0\0\0\x9a\x78\x56\x34\x12\0\0\0\x08\0\0\0\0\0\0\0", 32));
     /* Every message is 32 + n*512 or 96 bytes: never a whole number of 64- or 512-byte packets. */

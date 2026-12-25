@@ -75,3 +75,5 @@ sheng-wifi-association-event.patch
 niobe-bluetooth-addon.patch
 # FJCVTZS in software: the Cortex-A78C lacks it and JavaScriptCore uses it unconditionally.
 niobe-emulate-fjcvtzs.patch
+# apps=1: code hashes from the app installer (package/AxrpuckApps.cpp) while the system runs.
+niobe-apps-trust.patch
