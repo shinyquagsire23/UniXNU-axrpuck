@@ -1,7 +1,8 @@
 # Wi-Fi and Bluetooth: preliminary port
 
-State of 2026-12-24: the code compiles and its computations are tested on the Mac. **Nothing here has run on the puck.** Without the boot
-arguments below the kernel does nothing new. There is no network interface and no connection to `bluetoothd` yet.
+State of 2026-12-25: both radios work on the puck up to a scan (`wifi=5`, `bt=4`). The network interface and the supplicant for visionOS's
+Settings (`wifi=6`, section 8) compile and pass host tests but **have not run on the puck**. Without the boot arguments below the drivers do
+nothing. There is no connection to `bluetoothd` yet.
 
 Marks: **read** = taken from the source named; **inferred** = follows from it, not stated there; **unknown** = only a device boot (or the
 user) can tell. "DT" is the puck's live Android device tree, `captures/platform/niobe_live.dts` in the workspace (not in Git), with its
@@ -72,8 +73,7 @@ add-on. Missing: everything of PCIe, the UART, and the radio drivers.
 - A kernel with either linked in contains GPL-2.0 code next to Apple's: build it for yourself, do not pass it on.
 - Both are kernel libraries behind a small interface, so the kext profile hardly matters to them. The **userspace** side does: upstream's
   Wi-Fi interface (UniXNU-sheng `WifiNet.cpp`) and its `bluetoothd` adapter are made for iPadOS 24A446, and the adapter is bound to the hash of
-  that build's `bluetoothd`. visionOS 27.2.1 has another one, so its patch sites must be found again. What visionOS's `wifid` expects is
-  unknown. `bluetoothd` crash-looped here in early boots, without a controller.
+  that build's `bluetoothd`. visionOS 27.2.1 has another one, so its patch sites must be found again. For `wifid` see section 8. `bluetoothd` crash-looped here in early boots, without a controller.
 - Firmware: upstream runs linux-firmware's amss (c7-00108) and saw c2-00259 hang. Whether ath12k accepts the puck's own (Android) amss is
   unknown.
 
@@ -107,6 +107,7 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 | `wifi=3` | BAR 0, DMA domain, MHI registers | works |
 | `wifi=4` | (b), (c) driver: MHI boot, firmware, QMI, until "registered" (stage 4) | works: WLAN.HMT.2.0.c4-00594, about 50 MB of DMA memory |
 | `wifi=5` | three ordinary scans; prints only the number of networks | works: 13, 17, 19 networks, 12.3 s each (Android saw 17) |
+| `wifi=6` | instead of the scans: network interface for `wifid`, kernel control for the supplicant (section 8) | not run yet |
 | `wifi-log` | ath12k's debug mask (decimal saves bytes of the 1000-byte command line) | printed nothing so far, not looked into |
 | `bt=1` | prints pins and clocks, writes nothing | works |
 | `bt=2` | (a') power, UART at 115200, version, off again; needs `wcn-allow=1` | works: SoC 0x40170200, ROM 0x200 |
@@ -117,9 +118,9 @@ All need `adsp=2` (its thread owns the RPMh window). Default for all: off.
 
 Device results of 2026-12-24. The Wi-Fi driver leaves scanning and joining to a client outside it (wpa_supplicant on UniXNU-sheng); without
 one it refuses to start (-16), and a scan request ends in its own 12 s timeout with 0 networks. The glue has a minimal client that only scans.
-Joining a network needs the real one, or its equivalent.
+Joining a network needs the real one: section 8.
 
-Left out, because the next step would be a guess: the network interface for `wifid`, HCI for `bluetoothd` (c'), MSI interrupts (the driver
+Left out, because the next step would be a guess: HCI for `bluetoothd` (c'), MSI interrupts (the driver
 polls every millisecond), the link's low-power states, suspend.
 
 Tested on the Mac: `scripts/check-wireless-host.py --dts niobe_live.dts` (computations under ASan and UBSan; tables, addresses, pins and
@@ -167,3 +168,53 @@ not stay`. The last line before a hang names the step. Fall back to the same ker
 Risks, largest first: a register read behind a stopped clock resets the SoC (each block is checked in GCC first, but the CRM's own state
 can only be judged by reading it after its bus clock runs); the shared rails; GCC's vote registers being changed by another driver at the
 same moment; the 1 ms polling costing CPU time.
+
+## 8. Settings
+
+Read from visionOS 27.2.1's binaries (`wifid`, IO80211.framework, CoreWiFi, launchd's plists), 2026-12-25:
+
+- Settings shows "Off" because `wifid` never starts: its job is limited to device trees with a node `wlan` (or an Apple radio's). Our device
+  tree has one now, so `wifid` runs in every boot, with or without `wifi=6`.
+- `wifid` has no fixed interface name. It takes the interface whose IOKit service has `IO80211InterfaceRole` = `Infrastructure`. configd names
+  built-in and USB Ethernet interfaces from one list, so Wi-Fi gets the next free one: `en1` beside a USB adapter that has `en0`. We leave the
+  name to configd, which keeps it by hardware address: with no adapter ever seen Wi-Fi may be `en0`, and a later adapter `en1`.
+- The framework first opens the interface's user client; refused, it uses ioctls on a socket. We refuse it. Request numbers and the layouts of
+  scan, association (656 bytes), scan result (0x8e8) and join event (548 bytes) are iPadOS 27's.
+- The join event is longer than XNU's `kev_post_msg` takes: `patches/xnu-12377/sheng-wifi-association-event.patch`.
+
+| File | Does |
+| --- | --- |
+| `package/AxrpuckWlan.cpp`, `scripts/axrpuck_net.py`, `scripts/net-ether-24A446.json` | an IOEthernetController and its interface on the original IONetworkingFamily. The collection has no symbols: every inherited entry is bound by address and checked by its pointer-authentication diversity |
+| `package/AxrpuckWifiNet.cpp`, `package/WifiScan*.h` | frames and Apple80211 requests, from UniXNU-sheng |
+| `package/AxrpuckWifi.cpp` | the kernel control `org.unixnu.wifi.control` |
+| `scripts/build-wifi-supplicant.sh`, `userspace/wifi_supplicant_main.c` | wpa_supplicant 2.12 with Ath12kWifi's backend: open, WPA, WPA2, WPA3-SAE |
+
+The supplicant needs no change of launchd's cache: it runs as Apple's job `com.apple.wifiFirmwareLoader`, which waits for an IOKit service named
+`AppleBCMWLANCoreFirmwareLoader`. The kernel publishes one when the driver is ready. `patch-sandbox-collections.py` renames that program's
+sandbox profile, as for the glasses' service.
+
+Kernel build: `AXRPUCK_IONETWORKING` names a checkout of apple-oss-distributions/IONetworkingFamily (tag 188, revision in `axrpuck_net.py`).
+A scan request may name 64 channels instead of the pinned module's 32 (`scan_limit`): Settings names about 40, and a scan of all bands takes
+longer than `wifid` waits.
+
+The log has counts and states only: no network names, no hardware or IP addresses. The supplicant writes errors only (`-qq`).
+
+Tests on the Mac: `scripts/check-wifi-net-host.py` (UniXNU-sheng's six host tests on our files), `scripts/gen-net-ether-fixture.py --check`,
+`scripts/axrpuck_wireless.py`, and the module's own `tools/test-supplicant.py`.
+
+Device steps, all in one boot with `adsp=2 wcn-allow=3 wifi=6`, firmware and supplicant in the add-on:
+
+| # | Expect in the log | If not |
+| --- | --- | --- |
+| 1 | `axrpuck wifi: stage 4` | as `wifi=4`, section 7 |
+| 2 | `axrpuck wlan: controller and interface registered` | `not started:` names the class or call that failed; the driver goes on without an interface |
+| 3 | `axrpuck wlan: configd named the interface en1` | configd did not take it: look for the service in the IORegistry; nothing below can work |
+| 4 | `supplicant asked for: yes`, then `supplicant connects: 0` | launchd did not start the job (trust cache, sandbox line, event); start the program from the glasses' service instead |
+| 5 | `axrpuck wifi-net: <6> request 1: type ...` | `wifid` is not running or does not take the interface: device tree node, `IO80211InterfaceRole` |
+| 6 | Settings shows Wi-Fi on; `power set 1` | requests answered with an error just before |
+| 7 | `scan request:`, then `scan result n:` lines and the list in Settings | no result within 12 s: the request named no channels, or the supplicant left |
+| 8 | after a tap and the password `join: layout 656`, `join finished: module result 0` | result 4 wrong password, 1 not found, 2 timeout, 3 refused |
+| 9 | `joined for n s: an IPv4 address`; `dhcp discover/offer/request/ack` in the counters | discover without offer: sending or group keys; offer without ack: receiving |
+| 10 | a page loads with the USB adapter unplugged; `frames to the stack` grows, `refused 0` | routing prefers Ethernet while it is plugged in |
+
+Start with an open or WPA2 network, then WPA3. A crash inside the family's code at step 2 or 3 means a wrong binding: boot without `wifi=6`.

@@ -167,14 +167,14 @@ evidence = [
 id = "wireless"
 status = "planned"
 components = []
-paths = ["package/AxrpuckWcn*", "package/AxrpuckWireless*", "package/AxrpuckPcie*", "package/AxrpuckWifi*", "package/AxrpuckBluetooth*", "package/tests/wireless_host.c", "scripts/axrpuck_wireless.py", "scripts/check-wireless-host.py", "scripts/make-axrpuck-pcie-tables.py", "scripts/stage-wireless-firmware.py", "WIFI_BLUETOOTH.md"]
+paths = ["package/AxrpuckWcn*", "package/AxrpuckWireless*", "package/AxrpuckPcie*", "package/AxrpuckWifi*", "package/AxrpuckBluetooth*", "package/tests/wireless_host.c", "scripts/axrpuck_wireless.py", "scripts/check-wireless-host.py", "scripts/make-axrpuck-pcie-tables.py", "scripts/stage-wireless-firmware.py", "package/AxrpuckWlan*", "package/WifiScan*", "scripts/axrpuck_net.py", "scripts/gen-net-ether-fixture.py", "scripts/net-ether-24A446.json", "scripts/check-wifi-net-host.py", "scripts/build-wifi-supplicant.sh", "userspace/wifi_supplicant_main.c", "patches/xnu-12377/sheng-wifi-association-event.patch", "WIFI_BLUETOOTH.md"]
 inputs = ["WCN7850 hw2.0 on PCIe root complex 0 (Wi-Fi) and QUP 3 serial engine 2 (Bluetooth), with six rails shared with the rest of the board.", "The puck's own firmware and board files, copied from Android by the user."]
-configuration = ["Off by default. wifi=1..5 and bt=1..3 each go one step further, with adsp=2; wcn-allow=1 permits the rail votes, 2 the PCIe resource manager's.", "AXRPUCK_ATH12K and AXRPUCK_QCABT name the checkouts of Ath12kWifi and QcaBluetooth to link."]
+configuration = ["Off by default. wifi=1..6 and bt=1..4 each go one step further, with adsp=2; wcn-allow=1 permits the rail votes, 2 the PCIe resource manager's.", "AXRPUCK_ATH12K and AXRPUCK_QCABT name the checkouts of Ath12kWifi and QcaBluetooth to link; AXRPUCK_IONETWORKING names Apple's IONetworkingFamily, needed with the first."]
 procedure = ["Run scripts/check-wireless-host.py and scripts/axrpuck_wireless.py, then the boots of WIFI_BLUETOOTH.md section 7 in their order."]
-findings = ["PCIe 0's clocks, core power domain and supplies belong to a hardware resource manager here, not to software as on SM8550.", "Its MSIs are message SPIs 768 to 799 of the interrupt controller; SM8550's interrupt number does not carry over.", "Upstream's Wi-Fi interface and bluetoothd adapter are made for iPadOS 24A446's userspace."]
+findings = ["PCIe 0's clocks, core power domain and supplies belong to a hardware resource manager here, not to software as on SM8550.", "Its MSIs are message SPIs 768 to 799 of the interrupt controller; SM8550's interrupt number does not carry over.", "Upstream's bluetoothd adapter is made for iPadOS 24A446's userspace.", "visionOS's wifid starts only with a device tree node wlan and speaks iPadOS 27's Apple80211 layouts."]
 completion = ["visionOS joins a Wi-Fi network and pairs a Bluetooth device."]
-limits = ["Never run on the device.", "No network interface and no connection to bluetoothd.", "The driver polls instead of taking interrupts."]
-next_action = ["Review the votes in WIFI_BLUETOOTH.md, then boot with wifi=1 bt=1."]
+limits = ["Scans work on the device; the network interface and the supplicant (wifi=6) never ran there.", "No connection to bluetoothd.", "The driver polls instead of taking interrupts."]
+next_action = ["Boot with wifi=6 and follow WIFI_BLUETOOTH.md section 8."]
 evidence = [
   { kind = "source", reference = "WIFI_BLUETOOTH.md", result = "Wiring with sources, steps, review list and plan of the first boots." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Host tests of the computations: DMA tables, allocator, resource-manager registers, UART rates, file names." },
