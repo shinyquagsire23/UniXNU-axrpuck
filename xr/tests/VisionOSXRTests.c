@@ -1243,6 +1243,45 @@ static void test_layer_turn(void) {
     assert(fabsf(-p.matrix[9] / -p.matrix[11] - (2 * -tanf(2 * half) - (t - b)) / (t + b)) < 1e-5f);
 }
 
+/* wakeboardd's loop against a panel: a frame a refresh, in step with it, and never the same number twice. */
+static void test_frames(void) {
+    const uint64_t length = 13981157652ull;             /* 11.1112258 ms at 19.2 MHz: 213335.54, times 65536 */
+    const double period = (double)length / 65536.0;
+    const uint64_t early = 5760, origin = 987654321;    /* 300 us */
+    axr_frames_t f = { 0 };
+    axr_vsync_t next = { 0 }, after = { 0 };
+    axr_frames_heard(&f, &(axr_refresh_t){ 0, length, early });
+    assert(f.at.start == 0);
+    uint64_t last = 777, before = 0;
+    unsigned seed = 1;
+    for (uint64_t k = 0; k < 200000; k++) {
+        /* The loop comes round 50 to 900 us after refresh k, heard of or (one in 16) not yet. */
+        seed = seed * 1103515245u + 12345u;
+        const uint64_t start = origin + (uint64_t)((double)k * period), now = start + 960 + (seed >> 16) % 16000;
+        if (k == 0 || (seed >> 8) % 16 != 0) {
+            axr_frames_heard(&f, &(axr_refresh_t){ start + (seed >> 4) % 40, length, early });
+        }
+        assert(axr_frames_next(&f, now, last, 5000, &next, &after) == 0);
+        assert(next.frame == 778 + k && next.frame_again == next.frame && after.frame == next.frame + 1);
+        assert(next.frame > before && next.length == 213336 && next.continuous == next.absolute + 5000);
+        const double due = (double)origin + (double)(k + 1) * period - (double)early;
+        assert(fabs((double)next.absolute - due) < 60 && fabs((double)after.absolute - due - period) < 60);
+        before = next.frame;
+        if (k % 1000 == 0) {                            /* asked again at once: to wait, and then the next one */
+            const uint64_t until = axr_frames_next(&f, now + 10, last, 5000, &next, &after);
+            assert(until > now && fabs((double)until - due) < 60);
+            assert(axr_frames_next(&f, until, last, 5000, &next, &after) == 0 && next.frame == before + 1);
+            before = next.frame;
+            k++;                                        /* that was refresh k + 1's frame */
+        }
+    }
+    /* Three hours without a word: the count goes on, and is right again with the next one. */
+    const uint64_t gap = 972000, start = origin + (uint64_t)((double)(200000 + gap) * period);
+    assert(axr_frames_next(&f, start - 96000, last, 0, &next, &after) == 0 && next.frame > before);
+    axr_frames_heard(&f, &(axr_refresh_t){ start, length, early });
+    assert(axr_frames_next(&f, start + 960, last, 0, &next, &after) == 0 && next.frame == 778 + 200000 + gap);
+}
+
 int main(void) {
     /* Without VPHONE_OPENXR_MARKER_PATH present on the host, init routines stand down cleanly. */
     vp_init_wakeboardd();
@@ -1258,6 +1297,7 @@ int main(void) {
     test_simulated_headset_swizzle();
     test_hand_entity_poses();
     test_layer_turn();
+    test_frames();
     printf("VisionOSXRTests passed\n");
     return 0;
 }

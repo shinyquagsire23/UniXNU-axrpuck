@@ -43,6 +43,9 @@ int axrpuck_place_test(void);                          /* boot-arg place-test=1,
 void axrpuck_glasses_usb_start(void);         /* called once the USB host runs */
 void axrpuck_port0_reset(void);               /* AxrpuckAltmode.c: a hard reset of the display port's connector, like a replug (ucsi=1) */
 int axrpuck_dp_posing(void);                   /* AxrpuckDp.cpp: every frame carries a pose header */
+/* AxrpuckDp.cpp: when the glasses' last refresh started, how long one is in 1/65536, and how long before the next one the compositor's
+   deadline is, in mach_absolute_time's units; 0: not known */
+int axrpuck_dp_refresh(uint64_t *start, uint64_t *length, uint64_t *early);
 int axrpuck_dp_wide(void);                     /* AxrpuckDp.cpp: visionOS draws 3840x1200, an eye in each half */
 void axrpuck_dp_wake(void);                   /* AxrpuckDp.cpp: somebody uses the device; keeps the glasses' picture on */
 extern volatile int32_t axrpuck_usb3_phy;     /* AxrpuckDp.cpp: 1 port 0 has USB3 on two lanes, -1 it has none, 0 not decided */

@@ -1200,7 +1200,7 @@ void surfaceShown() {
 }
 bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while the glasses' clock does not follow ours
 // The flush comes this long after the start of a refresh (dp-late, ms): late, so that a picture finished in this refresh is on screen
-// in the next one and the header has a fresh pose, but clearly before the next refresh starts: 4.7 ms unless told otherwise.
+// in the next one and the header has a fresh pose, but before the next refresh starts: 1.7 ms unless told otherwise (dp-late, dp-cut in us).
 uint32_t gPoseLateNs;
 void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
@@ -1257,31 +1257,105 @@ void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     for (unsigned x = 0; x < AXRPUCK_POSE_PIXELS; ++x) row[AXRPUCK_POSE_PIXELS + x] = 0xff000000u;
     __asm__ volatile("dsb sy" ::: "memory");
 }
+// When the refresh now on the panel started (mach_absolute_time), from the interface's line counter; 0: not known.
+uint64_t gRefresh;
+uint64_t refreshStart() {
+    const uint32_t width = gPicture->width + gPicture->hfp + gPicture->hsw + gPicture->hbp;
+    const uint32_t height = gPicture->height + gPicture->vfp + gPicture->vsw + gPicture->vbp;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint64_t before = mach_absolute_time();
+        const uint32_t line = rd(gMdp, kMdpIntf0 + 0xb0);
+        uint64_t took, since;
+        absolutetime_to_nanoseconds(mach_absolute_time() - before, &took);
+        if (took > 10000 || line >= height) continue;
+        nanoseconds_to_absolutetime((uint64_t)line * width * 1000000 / gPicture->khz, &since);
+        return before - since;
+    }
+    return 0;
+}
+// How far into a refresh the compositor hands a picture in (0) and the GPU is done with it (1), since the last report.
+struct {uint32_t count; uint64_t us;} gInto[2];
+extern "C" void axrpuck_dp_into(unsigned what) {
+    const uint64_t start = __atomic_load_n(&gRefresh, __ATOMIC_ACQUIRE), now = mach_absolute_time();
+    uint64_t ns;
+    if (!start || now < start || what > 1) return;
+    absolutetime_to_nanoseconds(now - start, &ns);
+    __atomic_fetch_add(&gInto[what].us, ns / 1000, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&gInto[what].count, 1, __ATOMIC_RELAXED);
+}
+uint32_t gCutUs, gLeast = ~0u;      // dp-cut: the flush comes so long after a refresh starts; the least time left before the next one
+// The compositor's deadline comes so long before a refresh. wakeboardd starts a picture 5 ms before it (hmd.compositor.overhead) and
+// needs 3 to 4: handed in after the flush above, a picture is a refresh late and the next one is not started at all. Measured at 90 Hz:
+// the menu has every refresh from 3.5 ms on, 45 a second below 1; Joshua Tree about 75 from 3 on. wb-early=<us>; wb-sweep=1 tries 0 to
+// 6 ms, 8 seconds each, and tells what they give.
+uint32_t gEarlyUs = 5000;
+void earlySweep() {
+    static uint32_t on, refreshes, flips, step;
+    static bool read;
+    if (!read) {
+        PE_parse_boot_argn("wb-early", &gEarlyUs, sizeof gEarlyUs);
+        PE_parse_boot_argn("wb-sweep", &on, sizeof on);
+        if (on) gEarlyUs = 0;
+        read = true;
+    }
+    if (!on) return;
+    if (++refreshes == 120) {
+        flips = gFlips; gLeast = ~0u;
+        for (auto &i : gInto) i.count = 0, i.us = 0;
+    }
+    if (refreshes < 720) return;
+    printf("axrpuck dp: deadline %u us early: %u pictures in 600 refreshes, %u us from pose to light; handed in at %llu us, least left %u us\n",
+           gEarlyUs, gFlips - flips, axrpuck_glasses_lag_us(), gInto[0].us / (gInto[0].count ? gInto[0].count : 1), gLeast);
+    refreshes = 0;
+    step = (step + 1) % 13;
+    __atomic_store_n(&gEarlyUs, step * 500, __ATOMIC_RELEASE);
+}
 void poseThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dp-pose");
     uint32_t written = 0, busy = 0, asked = 0, missed = 0;
     const bool told = PE_parse_boot_argn("dp-late", &asked, sizeof asked);
+    PE_parse_boot_argn("dp-cut", &gCutUs, sizeof gCutUs);       // us, finer than dp-late
+    uint64_t lastStart = 0;
+    auto rest = [](uint64_t from, uint32_t ns) {
+        uint64_t length;
+        nanoseconds_to_absolutetime(ns, &length);
+        if (mach_absolute_time() >= from + length) return;
+        assert_wait_deadline(&gPoseLateNs, THREAD_UNINT, from + length);
+        thread_block(THREAD_CONTINUE_NULL);
+    };
     for (unsigned next = 1;; next ^= 1) {
         // The previous flush must have been taken: until then the buffer about to be written may still be on screen.
         if (!__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) {surfaceShown(); IOSleep(20); continue;}
-        unsigned waited = 0, rest = 0;
-        while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 50) {IOSleep(1); ++waited;}
-        if (waited == 50) {++busy; IOSleep(100);}
+        unsigned waited = 0;
+        uint64_t start = 0;
+        while ((rd(gMdp, kMdpCtl0 + 0x18) & kFlushDma[2]) && waited < 500) {rest(mach_absolute_time(), 100000); ++waited;}
+        if (waited == 500) {++busy; IOSleep(100);}
         else {
-            // Seen within a millisecond of the start of the refresh; at once only when this thread came late.
-            if (!waited) ++missed;
+            lastStart = 0;
+            // Seen within a tenth of a millisecond of the start of the refresh, unless this thread came late. The flush can be taken a
+            // few lines before the counter starts over: that is the refresh about to start.
+            start = refreshStart();
+            const uint64_t seen = mach_absolute_time();
+            uint64_t age = 0;
+            if (start && seen > start) absolutetime_to_nanoseconds(seen - start, &age);
+            if (age + 300000 > axrpuck_dp_period(gPicture)) {
+                uint64_t whole;
+                nanoseconds_to_absolutetime(axrpuck_dp_period(gPicture), &whole);
+                start += whole;
+                age = 0;
+            }
+            __atomic_store_n(&gRefresh, start, __ATOMIC_RELEASE);
+            if (age > 1000000) ++missed;
+            earlySweep();
             // The picture that flush brought is on screen, and the compositor gets the one before it back.
             uint32_t at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE), now;
             while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_taken(at), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
             if (axrpuck_flip_next(at) != AXRPUCK_NO_PICTURE && axrpuck_flip_next(at) == __atomic_load_n(&gShowingId, __ATOMIC_ACQUIRE)) surfaceShown();
-            const uint32_t latest = axrpuck_dp_period(gPicture) - 2666666;
-            const uint32_t late = !told ? latest - 2000000 : asked < latest / 1000000 ? asked * 1000000 : latest;
+            const uint32_t period = axrpuck_dp_period(gPicture);
+            uint32_t late = told ? asked * 1000000 : gCutUs ? gCutUs * 1000 : period - 1700000;
+            if (late > period - 800000) late = period - 800000;
             __atomic_store_n(&gPoseLateNs, late, __ATOMIC_RELEASE);
-            rest = (latest - late) / 1000000;
-            uint64_t until;
-            clock_interval_to_deadline(late, kNanosecondScale, &until);
-            assert_wait_deadline(&gPoseLateNs, THREAD_UNINT, until);
-            thread_block(THREAD_CONTINUE_NULL);
+            rest(start ? start : mach_absolute_time(), late);
             at = __atomic_load_n(&gFlip, __ATOMIC_ACQUIRE);
             do now = axrpuck_flip_send(at); while (!__atomic_compare_exchange_n(&gFlip, &at, now, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
             const unsigned coming = axrpuck_flip_next(now);
@@ -1298,16 +1372,28 @@ void poseThread(void *, wait_result_t) {
             }
             wr(gMdp, kMdpCtl0 + 0x18, bits);
             ++written;
+            uint64_t took = 0;
+            if (start && mach_absolute_time() > start) absolutetime_to_nanoseconds(mach_absolute_time() - start, &took);
+            const uint32_t left = took < period ? uint32_t(period - took) / 1000 : 0;
+            if (start && left < gLeast) gLeast = left;
+            lastStart = start;
         }
-        if (written == 60 || (written && written % 3600 == 0)) printf("axrpuck dp pose: %u headers, %u stuck flushes, %u late, %u pictures (%u without a copy), %u never shown, %u us from pose to light; display smmu fsr %#x\n", written, busy, missed, gFlips,
-            gShownCount, gFlipsDropped, axrpuck_glasses_lag_us(), gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0);
+        if (written == 60 || (written && written % 3600 == 0)) {
+            printf("axrpuck dp pose: %u headers, %u stuck flushes, %u late, %u pictures (%u without a copy), %u never shown, %u us from pose to light; display smmu fsr %#x; handed in at %llu us, drawn at %llu us, least left %u us\n", written, busy, missed, gFlips,
+            gShownCount, gFlipsDropped, axrpuck_glasses_lag_us(), gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0,
+                gInto[0].us / (gInto[0].count ? gInto[0].count : 1), gInto[1].us / (gInto[1].count ? gInto[1].count : 1), gLeast);
+            for (auto &i : gInto) i.count = 0, i.us = 0;
+            gLeast = ~0u;
+        }
         if (written && written % 3600 == 0 && &native_adreno_wc_check && &native_adreno_wc_reassert && &native_adreno_reassert_ticks) {
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(native_adreno_reassert_ticks, &ns);
             printf("axrpuck gpu submit: %u, %u walked all, %u pages lost, %u pages reset, walk %llu ms\n", native_adreno_wc_check[0],
                 native_adreno_wc_check[1], native_adreno_wc_check[2], native_adreno_wc_reassert[1], ns / 1000000);
         }
-        IOSleep(rest ? rest : 1);
+        // Up again just after the next refresh starts.
+        if (lastStart) rest(lastStart, axrpuck_dp_period(gPicture) + 50000);
+        else IOSleep(1);
     }
 }
 
@@ -1790,6 +1876,7 @@ bool axrpuck_dp_show_surface(void *display, IOMemoryDescriptor *memory, uint64_t
     const int slot = surfaceSlot(memory, width * height * 4);
     if (slot < 0) return false;
     flush_dcache64(gSurfaces[slot].first, 4096, 1);  // the pose stamp is written by the CPU
+    axrpuck_dp_into(1);
     const unsigned id = AXRPUCK_PICTURES + slot;
     __atomic_store_n(&gShowingId, id, __ATOMIC_RELEASE);
     __atomic_store_n(&gShowing, display, __ATOMIC_RELEASE);
@@ -1797,6 +1884,18 @@ bool axrpuck_dp_show_surface(void *display, IOMemoryDescriptor *memory, uint64_t
     while (!__atomic_compare_exchange_n(&gFlip, &at, axrpuck_flip_drawn(at, id), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
     if (axrpuck_flip_ready(at) != AXRPUCK_NO_PICTURE) ++gFlipsDropped;
     return true;
+}
+// See AxrpuckAdsp.h; wakeboardd's frames follow it (kern.axrpuck_refresh, xr/AxrpuckFrames.h).
+int axrpuck_dp_refresh(uint64_t *start, uint64_t *length, uint64_t *early) {
+    *start = __atomic_load_n(&gRefresh, __ATOMIC_ACQUIRE);
+    if (!*start || !gPicture || !__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) return 0;
+    uint64_t second;
+    nanoseconds_to_absolutetime(1000000000ull, &second);
+    const uint64_t pixels = uint64_t(gPicture->width + gPicture->hfp + gPicture->hsw + gPicture->hbp) *
+                            (gPicture->height + gPicture->vfp + gPicture->vsw + gPicture->vbp);
+    *length = pixels * second / 1000 * 65536 / gPicture->khz;       // 5.2e6 * 19200 * 65536: far from 2^64
+    nanoseconds_to_absolutetime(__atomic_load_n(&gEarlyUs, __ATOMIC_ACQUIRE) * 1000ull, early);
+    return 1;
 }
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_wake(void) {
