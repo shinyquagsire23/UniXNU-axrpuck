@@ -73,3 +73,5 @@ niobe-thread-top-profile.patch
 sheng-wifi-association-event.patch
 # bt=5: the adapted bluetoothd, its library and BlueTool from the add-on, over /usr/sbin and /usr/lib.
 niobe-bluetooth-addon.patch
+# FJCVTZS in software: the Cortex-A78C lacks it and JavaScriptCore uses it unconditionally.
+niobe-emulate-fjcvtzs.patch

@@ -1,0 +1,75 @@
+niobe-emulate-fjcvtzs.patch: the JavaScript number conversion this CPU lacks, done by the undefined-instruction handler.
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1179,6 +1179,59 @@
+ }
+ 
+ /*
++ * niobe: the Cortex-A78C lacks FEAT_JSCVT, which every arm64e Apple core has. JavaScriptCore uses FJCVTZS unconditionally, so each web
++ * process died in JSGlobalObject::init. The instruction (Wd, Dn) in software: the double truncated modulo 2^32, 0 for infinities and
++ * NaNs; Z says that the result is the exact value (not for -0), N, C and V are clear. The FPSR flags are left alone.
++ */
++/* niobe-fjcvtzs-begin: scripts/check-fjcvtzs-host.py compares this part with the real instruction. */
++static uint32_t
++niobe_js_int32(uint64_t bits, bool *exact)
++{
++	const bool negative = bits >> 63;
++	const int exponent = (int)((bits >> 52) & 0x7ff), shift = exponent - 1075;
++	const uint64_t fraction = bits & ((1ull << 52) - 1), mantissa = fraction | 1ull << 52;
++	uint32_t low = 0;
++
++	*exact = false;
++	if (exponent == 0x7ff) {
++		return 0;
++	}
++	if (exponent == 0) {
++		*exact = !fraction && !negative;
++		return 0;
++	}
++	if (shift >= 0) {
++		low = shift < 32 ? (uint32_t)(mantissa << shift) : 0;   /* 2^52 and up: never exact */
++	} else if (shift > -53) {
++		const uint64_t whole = mantissa >> -shift;
++		low = (uint32_t)whole;
++		*exact = !(mantissa & ((1ull << -shift) - 1)) && whole <= 0x7fffffffull + negative;
++	}
++	return negative ? 0u - low : low;
++}
++/* niobe-fjcvtzs-end */
++
++static bool
++niobe_emulate_fjcvtzs(arm_saved_state_t *state, uint32_t instr)
++{
++	bool exact;
++	uint64_t bits;
++
++	if ((instr & 0xfffffc00) != 0x1e7e0000 || !PSR64_IS_USER64(get_saved_state_cpsr(state))) {
++		return false;
++	}
++	bcopy(&neon_state64(current_thread()->machine.uNeon)->v.q[(instr >> 5) & 31], &bits, sizeof(bits));
++	const uint32_t result = niobe_js_int32(bits, &exact);
++	if ((instr & 31) != 31) {
++		set_user_saved_state_reg(state, instr & 31, result);
++	}
++	/* This sets first and clears then: Z must not be in both. */
++	mask_user_saved_state_cpsr(state, exact ? 0x40000000 : 0, exact ? 0xb0000000 : 0xf0000000);
++	add_user_saved_state_pc(state, 4);
++	return true;
++}
++
++/*
+  * Uncategorized exceptions are a catch-all for general execution errors.
+  * ARM64_TODO: For now, we assume this is for undefined instruction exceptions.
+  */
+@@ -1191,6 +1244,10 @@
+ 	uint32_t                   instr     = 0;
+ 
+ 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
++
++	if (niobe_emulate_fjcvtzs(state, instr)) {
++		return;
++	}
+ 
+ #if CONFIG_DTRACE
+ 
