@@ -138,12 +138,17 @@ static void uart(void) {
 static void version(void) {
     /* noise, a command status, then the answer with a WCN7850's ROM version 2.0 */
     const uint8_t in[] = {0xfd, 0x04, 0x0f, 0x04, 0x00, 0x01, 0x00, 0xfc, 0x04, 0xff, 0x0e, 0x00, 0x19, 0x20, 0, 0, 0, 0x34, 0x12, 0x00, 0x02, 0x00, 0x02, 0x17, 0x40};
+    /* what this puck's controller sent (2026-12-24): the completion of the command itself */
+    const uint8_t own[] = {0x04, 0x0e, 0x12, 0x01, 0x00, 0xfc, 0x00, 0x19, 0x0c, 0x19, 0, 0, 0, 0xfb, 0x43, 0x00, 0x02, 0x00, 0x02, 0x17, 0x40};
     struct axrpuck_bt_version v;
+    CHECK(axrpuck_bt_version_find(own, sizeof own, &v) == sizeof own);
+    CHECK(v.product == 0x19 && v.patch == 0x43fb && v.rom == 0x200 && v.soc == 0x40170200);
     CHECK(axrpuck_bt_version_find(in, sizeof in, &v) == sizeof in);
     CHECK(v.product == 0x20 && v.patch == 0x1234 && v.rom == 0x200 && v.soc == 0x40170200);
-    for (size_t n = 0; n < sizeof in; ++n) {   /* cut anywhere: no answer, and no read past the end */
+    const struct {const uint8_t *p; size_t n;} answers[] = {{in, sizeof in}, {own, sizeof own}};
+    for (size_t k = 0; k < 2; ++k) for (size_t n = 0; n < answers[k].n; ++n) {   /* cut anywhere: no answer, and no read past the end */
         uint8_t *cut = malloc(n ? n : 1);
-        memcpy(cut, in, n);
+        memcpy(cut, answers[k].p, n);
         CHECK(!axrpuck_bt_version_find(cut, n, &v));
         free(cut);
     }

@@ -220,18 +220,22 @@ static inline const struct axrpuck_uart_rate *axrpuck_uart_rate(uint32_t baud) {
 }
 static inline uint32_t axrpuck_uart_divider(const struct axrpuck_uart_rate *r) {return r->hz / (r->baud * 16u);}
 
-/* The controller's version: vendor command 0xfc00 with 0x19, answered by vendor event 0xff {0, 0x19, product, patch, ROM, SoC}. */
+/* The controller's version: vendor command 0xfc00 with 0x19. The answer is a vendor event 0xff {0, 0x19, VERSION} or, from this puck's
+ * controller, the command's own completion 0x0e {1, 0x00, 0xfc, 0, 0x19, 12, VERSION}; VERSION is product, patch, ROM, SoC. */
 static const uint8_t kAxrpuckBtVersion[5] = {0x01, 0x00, 0xfc, 0x01, 0x19};
 struct axrpuck_bt_version {uint32_t product, soc; uint16_t patch, rom;};
 /* Looks for the answer anywhere in what the UART received (noise and other events may come first): the bytes up to its end, or 0. */
 static inline size_t axrpuck_bt_version_find(const uint8_t *p, size_t n, struct axrpuck_bt_version *v) {
     for (size_t i = 0; i + 17 <= n; ++i) {
-        const uint8_t *e = p + i;
-        if (e[0] != 0x04 || e[1] != 0xff || e[2] < 14 || e[3] != 0x00 || e[4] != 0x19) continue;
-        v->product = (uint32_t)e[5] | (uint32_t)e[6] << 8 | (uint32_t)e[7] << 16 | (uint32_t)e[8] << 24;
-        v->patch = (uint16_t)(e[9] | e[10] << 8);
-        v->rom = (uint16_t)(e[11] | e[12] << 8);
-        v->soc = (uint32_t)e[13] | (uint32_t)e[14] << 8 | (uint32_t)e[15] << 16 | (uint32_t)e[16] << 24;
+        const uint8_t *e = p + i, *d;
+        if (e[0] != 0x04) continue;
+        if (e[1] == 0xff && e[2] >= 14 && e[3] == 0x00 && e[4] == 0x19) d = e + 5;
+        else if (i + 21 <= n && e[1] == 0x0e && e[2] >= 18 && e[4] == 0x00 && e[5] == 0xfc && e[6] == 0x00 && e[7] == 0x19 && e[8] == 12) d = e + 9;
+        else continue;
+        v->product = (uint32_t)d[0] | (uint32_t)d[1] << 8 | (uint32_t)d[2] << 16 | (uint32_t)d[3] << 24;
+        v->patch = (uint16_t)(d[4] | d[5] << 8);
+        v->rom = (uint16_t)(d[6] | d[7] << 8);
+        v->soc = (uint32_t)d[8] | (uint32_t)d[9] << 8 | (uint32_t)d[10] << 16 | (uint32_t)d[11] << 24;
         return i + 3u + e[2];
     }
     return 0;
