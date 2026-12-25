@@ -1,2 +1,4 @@
 # Required firmware inputs: relative path | source | SHA-256 | consumer
 # None. The firmware runs no stock Qualcomm DXEs and XNU loads no device firmware yet.
+# Optional, for Wi-Fi and Bluetooth (WIFI_BLUETOOTH.md): amss, m3, bdwlan and regdb of the WCN7850, hmtbtfw20.tlv and hmtnv20.* from the user's
+# own puck; scripts/stage-wireless-firmware.py prints their lengths and SHA-256. The board data differs between devices, so none is pinned here.

@@ -38,6 +38,7 @@ limits = ["Tethered only: nothing is installed to flash."]
 next_action = ["Publish the firmware platform packages."]
 evidence = [
   { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "First firmware boots, payload discovery and the Android chainload." },
+  { kind = "source", reference = "proprietary-files.txt", result = "Names the optional radio files a user takes from their own puck; none is pinned or included." },
 ]
 
 [[area]]
@@ -125,6 +126,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The glasses' motion sensor over USB; kern.axrpuck_head and kern.axrpuck_refresh give userspace the head's pose and the panel's refresh." },
   { kind = "source", reference = "package/AxrpuckHeadPlace.h", result = "Head position between the tracker's results; worn with 6DoF on 2026-12-23, without visible overshoot." },
+  { kind = "source", reference = "package/tests/wireless_host.c", result = "Not input: the host test of area wireless, kept with the other tests." },
 ]
 
 [[area]]
@@ -142,6 +144,7 @@ next_action = ["Move the apps to NativeMetal and try it on the glasses."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "Board glue of the Adreno830 driver." },
   { kind = "source", reference = "scripts/data/mesa/ir3-mad-mixed-size-delay.patch", result = "The mad timing rule, with the measurement it comes from." },
+  { kind = "source", reference = "scripts/axrpuck_wireless.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area wireless." },
 ]
 
 [[area]]
@@ -154,10 +157,27 @@ configuration = ["usbh=1 runs Apple's xHCI driver on port 0 with its own SMMU do
 procedure = ["Boot with usbh=1 and a USB Ethernet adapter on port 0; check en0 for a DHCP address."]
 findings = ["Only event ring 0 has an interrupt line, so rings 1 and 2 are polled.", "With two DisplayPort lanes the PHY runs in combined mode, so the glasses have SuperSpeed next to the picture (dp-usb3=0: DisplayPort only). They attach before the host controller runs, so their connector is reset once it does."]
 completion = ["visionOS is online over USB Ethernet."]
-limits = ["Ethernet was only tested at high speed.", "No Wi-Fi or Bluetooth."]
+limits = ["Ethernet was only tested at high speed.", "Wi-Fi and Bluetooth are only prepared (area wireless)."]
 next_action = ["Bring SuperSpeed back when the glasses restart."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "USB host bring-up on port 0." },
+]
+
+[[area]]
+id = "wireless"
+status = "planned"
+components = []
+paths = ["package/AxrpuckWcn*", "package/AxrpuckWireless*", "package/AxrpuckPcie*", "package/AxrpuckWifi*", "package/AxrpuckBluetooth*", "package/tests/wireless_host.c", "scripts/axrpuck_wireless.py", "scripts/check-wireless-host.py", "scripts/make-axrpuck-pcie-tables.py", "scripts/stage-wireless-firmware.py", "package/AxrpuckWlan*", "package/WifiScan*", "scripts/axrpuck_net.py", "scripts/gen-net-ether-fixture.py", "scripts/net-ether-24A446.json", "scripts/check-wifi-net-host.py", "scripts/build-wifi-supplicant.sh", "userspace/wifi_supplicant_main.c", "patches/xnu-12377/sheng-wifi-association-event.patch", "WIFI_BLUETOOTH.md"]
+inputs = ["WCN7850 hw2.0 on PCIe root complex 0 (Wi-Fi) and QUP 3 serial engine 2 (Bluetooth), with six rails shared with the rest of the board.", "The puck's own firmware and board files, copied from Android by the user."]
+configuration = ["Off by default. wifi=1..6 and bt=1..4 each go one step further, with adsp=2; wcn-allow=1 permits the rail votes, 2 the PCIe resource manager's.", "AXRPUCK_ATH12K and AXRPUCK_QCABT name the checkouts of Ath12kWifi and QcaBluetooth to link; AXRPUCK_IONETWORKING names Apple's IONetworkingFamily, needed with the first."]
+procedure = ["Run scripts/check-wireless-host.py and scripts/axrpuck_wireless.py, then the boots of WIFI_BLUETOOTH.md section 7 in their order."]
+findings = ["PCIe 0's clocks, core power domain and supplies belong to a hardware resource manager here, not to software as on SM8550.", "Its MSIs are message SPIs 768 to 799 of the interrupt controller; SM8550's interrupt number does not carry over.", "Upstream's bluetoothd adapter is made for iPadOS 24A446's userspace.", "visionOS's wifid starts only with a device tree node wlan and speaks iPadOS 27's Apple80211 layouts."]
+completion = ["visionOS joins a Wi-Fi network and pairs a Bluetooth device."]
+limits = ["Scans work on the device; the network interface and the supplicant (wifi=6) never ran there.", "No connection to bluetoothd.", "The driver polls instead of taking interrupts."]
+next_action = ["Boot with wifi=6 and follow WIFI_BLUETOOTH.md section 8."]
+evidence = [
+  { kind = "source", reference = "WIFI_BLUETOOTH.md", result = "Wiring with sources, steps, review list and plan of the first boots." },
+  { kind = "source", reference = "package/tests/wireless_host.c", result = "Host tests of the computations: DMA tables, allocator, resource-manager registers, UART rates, file names." },
 ]
 
 [[area]]
@@ -185,7 +205,7 @@ paths = ["package/AxrpuckThermal.cpp", "package/AxrpuckFanCurve.h", "package/Axr
 inputs = ["Battery and charging under PMIC and ADSP firmware; Gunyah owns reset and the watchdog."]
 configuration = ["thermal=2 reads the temperature sensors and drives the fan; reset goes through PSCI."]
 procedure = ["Boot with thermal=2 and watch the temperature and fan log."]
-findings = ["The fan follows the hottest sensor. Its controller was left looking for two fans and ran the one there is at full speed; it now gets the vendor's setup.", "The SPMI arbiter drops commands while it is busy, which left the fan off on about half of the boots until the start retried them.", "The display and the CPUs share one RPMh vote for memory speed, so the driver sends the larger of the two needs.", "Long runs drain the battery even on wall power."]
+findings = ["The fan follows the hottest sensor. Its controller was left looking for two fans and ran the one there is at full speed; it now gets the vendor's setup.", "The SPMI arbiter drops commands while it is busy, which left the fan off on about half of the boots until the start retried them.", "The display and the CPUs share one RPMh vote for memory speed, so the driver sends the larger of the two needs.", "Long runs drain the battery even on wall power.", "The DSP thread's RPMh window also serves the Wi-Fi and Bluetooth rails (area wireless); those votes are off until wcn-allow permits them."]
 completion = ["Charging, thermal control, reset and shutdown work under visionOS."]
 limits = ["No battery reporting, charge control or sleep."]
 next_action = ["Find why the battery drains on wall power."]
