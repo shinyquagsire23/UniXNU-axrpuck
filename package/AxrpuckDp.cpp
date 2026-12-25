@@ -1378,6 +1378,18 @@ void poseThread(void *, wait_result_t) {
             if (start && left < gLeast) gLeast = left;
             lastStart = start;
         }
+        // New pictures in each 72 refreshes: at 72 Hz a second each, 72 at the full rate and 36 at half.
+        static uint8_t each[50];
+        static uint32_t before;
+        if (written && written % 72 == 0) {
+            each[(written / 72 - 1) % 50] = uint8_t(gFlips - before);
+            before = gFlips;
+            if (written % 3600 == 0) {
+                char line[50 * 4 + 1];
+                for (unsigned i = 0, n = 0; i < 50; ++i) n += snprintf(line + n, sizeof line - n, " %u", each[i]);
+                printf("axrpuck dp rate:%s\n", line);
+            }
+        }
         if (written == 60 || (written && written % 3600 == 0)) {
             printf("axrpuck dp pose: %u headers, %u stuck flushes, %u late, %u pictures (%u without a copy), %u never shown, %u us from pose to light; display smmu fsr %#x; handed in at %llu us, drawn at %llu us, least left %u us\n", written, busy, missed, gFlips,
             gShownCount, gFlipsDropped, axrpuck_glasses_lag_us(), gDispDomain.live ? axrpuck_smmu_fault(&gDispDomain).fsr : 0,
