@@ -157,12 +157,12 @@ paths = ["package/AxrpuckUsb*", "scripts/axrpuck_xhci.py", "scripts/usb-xhci-24A
 inputs = ["USB host on port 0 (DWC3 at 0xa600000); Wi-Fi and Bluetooth on the puck."]
 configuration = ["usbh=1 runs Apple's xHCI driver on port 0 with its own SMMU domain; USB Ethernet uses Apple's CDC NCM and ECM drivers."]
 procedure = ["Boot with usbh=1 and a USB Ethernet adapter on port 0; check en0 for a DHCP address."]
-findings = ["Only event ring 0 has an interrupt line, so rings 1 and 2 are polled.", "With two DisplayPort lanes the PHY runs in combined mode, so the glasses have SuperSpeed next to the picture (dp-usb3=0: DisplayPort only). They attach before the host controller runs, so their connector is reset once it does."]
+findings = ["Only event ring 0 has an interrupt line, so rings 1 and 2 are polled.", "With two DisplayPort lanes the PHY runs in combined mode, so the glasses have SuperSpeed next to the picture (dp-usb3=0: DisplayPort only). They attach before the host controller runs, so their connector is reset once it does.", "The glasses restart themselves about a minute after a start at 72 Hz, and sometimes their USB link does not train again until the connector is reset."]
 completion = ["visionOS is online over USB Ethernet."]
 limits = ["Ethernet was only tested at high speed.", "Wi-Fi and Bluetooth: see area wireless."]
 next_action = ["Bring SuperSpeed back when the glasses restart."]
 evidence = [
-  { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "USB host bring-up on port 0." },
+  { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "USB host bring-up on port 0, and attaching the glasses again when they went and do not come back." },
 ]
 
 [[area]]
@@ -173,10 +173,10 @@ paths = ["package/AxrpuckWcn*", "package/AxrpuckWireless*", "package/AxrpuckPcie
 inputs = ["WCN7850 hw2.0 on PCIe root complex 0 (Wi-Fi) and QUP 3 serial engine 2 (Bluetooth), with six rails shared with the rest of the board.", "The puck's own firmware and board files, copied from Android by the user."]
 configuration = ["Off by default. wifi=1..6 and bt=1..5 each go one step further, with adsp=2; wcn-allow=1 permits the rail votes, 2 the PCIe resource manager's.", "AXRPUCK_ATH12K and AXRPUCK_QCABT name the checkouts of Ath12kWifi and QcaBluetooth to link; AXRPUCK_IONETWORKING names Apple's IONetworkingFamily, needed with the first."]
 procedure = ["Run scripts/check-wireless-host.py and scripts/axrpuck_wireless.py, then the boots of WIFI_BLUETOOTH.md section 7 in their order."]
-findings = ["PCIe 0's clocks, core power domain and supplies belong to a hardware resource manager here, not to software as on SM8550.", "Its MSIs are message SPIs 768 to 799 of the interrupt controller; SM8550's interrupt number does not carry over.", "Upstream's bluetoothd adapter is made for iPadOS 24A446's userspace.", "visionOS's wifid starts only with a device tree node wlan and speaks iPadOS 27's Apple80211 layouts.", "Settings offers Bluetooth only with a device tree node bluetooth, and bluetoothd wants local-mac-address in it.", "Aborting the UART engine leaves its DMA with the old buffer; without a reset the controller's first answer after a restart is lost.", "wifid aborts after a join unless MobileGestalt knows the Wi-Fi address (/chosen mac-address-wifi0), and waits for ever on a scan of held results that gets no end event.", "On 2026-12-25 the puck joined a WPA2 network from Settings and loaded pages in Safari, and headphones paired and played sound."]
+findings = ["PCIe 0's clocks, core power domain and supplies belong to a hardware resource manager here, not to software as on SM8550.", "Its MSIs are message SPIs 768 to 799 of the interrupt controller; SM8550's interrupt number does not carry over.", "Upstream's bluetoothd adapter is made for iPadOS 24A446's userspace.", "visionOS's wifid starts only with a device tree node wlan and speaks iPadOS 27's Apple80211 layouts.", "Settings offers Bluetooth only with a device tree node bluetooth, and bluetoothd wants local-mac-address in it.", "Aborting the UART engine leaves its DMA with the old buffer; without a reset the controller's first answer after a restart is lost.", "wifid aborts after a join unless MobileGestalt knows the Wi-Fi address (/chosen mac-address-wifi0), and waits for ever on a scan of held results that gets no end event.", "On 2026-12-25 the puck joined a WPA2 network from Settings and loaded pages in Safari, and headphones paired and played sound.", "wifid asks for the bounds of the signal (request 106). Left unanswered, its threshold is +7 dBm and it joins nothing by itself; with -90, -40 and -75 dBm it joined the known network after a boot (2026-12-25)."]
 completion = ["visionOS joins a Wi-Fi network and pairs a Bluetooth device."]
-limits = ["After a boot wifid finds the known network but does not join it by itself.", "An iPhone does not pair, in either direction.", "The driver polls instead of taking interrupts."]
-next_action = ["Join a Wi-Fi network and pair a Bluetooth device (WIFI_BLUETOOTH.md sections 8 and 9)."]
+limits = ["An iPhone does not pair, in either direction.", "The driver polls instead of taking interrupts."]
+next_action = ["Find why an iPhone does not pair."]
 evidence = [
   { kind = "source", reference = "WIFI_BLUETOOTH.md", result = "Wiring with sources, steps, review list and plan of the first boots." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Host tests of the computations: DMA tables, allocator, resource-manager registers, UART rates, file names." },

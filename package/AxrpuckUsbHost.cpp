@@ -726,10 +726,16 @@ void worker(void *, wait_result_t) {
     printf("axrpuck usb host: %s\n", ok ? "running" : "not started");
     if (ok) axrpuck_glasses_usb_start();
     // A SuperSpeed device looks for its host for a moment after it is attached and then gives up; the glasses attach when the DSP starts,
-    // long before this host runs. Attach them again, twice at most, 10 s and 50 s from now: a connector reset, as if replugged.
+    // long before this host runs. Attach them again, twice at most, 10 s and 50 s from now: a connector reset, as if replugged. They also
+    // restart themselves (for 72 Hz, about a minute after a start) and may miss the host again: then 25 s and 70 s after they went.
     if (!ok) thread_terminate(current_thread());
-    for (unsigned rounds = 0;; ++rounds) {
-        if (gSuper && !gDevices && (rounds == 5 || rounds == 25)) {
+    bool seen = false;
+    for (unsigned away = 0;; ++away) {
+        if (gDevices) {
+            seen = true;
+            away = 0;
+        }
+        if (gSuper && !gDevices && (seen ? away == 12 || away == 35 : away == 5 || away == 25)) {
             printf("axrpuck usb host: nothing on the SuperSpeed port, attaching it again\n");
             axrpuck_port0_reset();
         }

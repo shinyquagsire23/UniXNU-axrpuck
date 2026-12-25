@@ -2,7 +2,7 @@
 
 State of 2026-12-25: both radios work from visionOS's Settings on the puck (`wifi=6`, section 8; `bt=5`, section 9). Settings lists the
 Wi-Fi networks around and joins one with its password (WPA2; pages load in Safari). Its Bluetooth switch goes off and on again and scans;
-headphones pair and play sound, an iPhone does not pair. After a boot the known network is found but not joined by itself. Without the boot arguments below the drivers do nothing.
+headphones pair and play sound, an iPhone does not pair. A known network is joined by itself after a boot. Without the boot arguments below the drivers do nothing.
 
 Marks: **read** = taken from the source named; **inferred** = follows from it, not stated there; **unknown** = only a device boot (or the
 user) can tell. "DT" is the puck's live Android device tree, `captures/platform/niobe_live.dts` in the workspace (not in Git), with its
