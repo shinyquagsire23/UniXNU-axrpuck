@@ -25,6 +25,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <os/log.h>
+#include <os/workgroup.h>
 #include <pthread.h>
 #include <simd/simd.h>
 #include <stdarg.h>
@@ -2531,19 +2532,81 @@ static void vp_try_watch_pace(void) {
     method_setImplementation(start, (IMP)vp_hook_RSXRRenderLoop_start);
 }
 
+/* MARK: - Drawing on a thread of its own */
+
+/* RealityKit simulates and draws one after the other on one thread unless RealitySimulation's MultithreadedRenderingEnabled is set, which it
+ * is not by default. Here the two together take longer than a refresh while other cores idle. re-mt=0 leaves it as Apple has it. */
+static bool vp_draw_apart(void) {
+    static int apart = -1;
+    if (apart < 0) {
+        char args[1024] = "";
+        size_t size = sizeof args - 1;
+        const int refused = sysctlbyname("kern.bootargs", args, &size, NULL, 0) ? errno : 0;
+        apart = strstr(args, "re-mt=0") == NULL;
+        vp_xr_log("drawing on a thread of its own: %s (boot arguments: %s)", apart ? "yes" : "no", refused ? strerror(refused) : "read");
+    }
+    return apart;
+}
+
+static bool vp_hook_multithreaded(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return true;
+}
+
+/* The drawing thread ends and starts the render loop's deadline interval when it takes its head pose, which only a member of that workgroup
+ * may do. visionOS 27.2.1 hands it no workgroup to join (the check-in's _workgroup is always nil), so it joins the loop's here. */
+static void (*s_orig_getHeadPosePostEncoding)(id, SEL, id *, id *, id *);
+static ptrdiff_t s_checkin_parent, s_loop_interval;
+
+static void vp_hook_getHeadPosePostEncoding(id self, SEL _cmd, id *main, id *environment, id *recording) {
+    static _Thread_local bool asked;
+    static _Thread_local os_workgroup_join_token_s token; /* these threads never leave */
+    if (!asked) {
+        const uint8_t *loop = *(const uint8_t *const *)((const uint8_t *)self + s_checkin_parent);
+        os_workgroup_t interval = loop ? *(const os_workgroup_t *)(loop + s_loop_interval) : NULL;
+        if (interval) {
+            asked = true;
+            const int refused = os_workgroup_join(interval, &token); /* EALREADY on the simulation's thread, which joined at its start */
+            vp_xr_log("drawing thread joins the deadline's workgroup: %s", refused ? strerror(refused) : "yes");
+        }
+    }
+    s_orig_getHeadPosePostEncoding(self, _cmd, main, environment, recording);
+}
+
+static void vp_try_draw_apart(void) {
+    static atomic_bool done;
+    Class settings = objc_getClass("RSUserSettings"), checkin = objc_getClass("RSXRRenderThreadCheckin"), loop = objc_getClass("RSXRRenderLoop");
+    if (!settings || !checkin || !loop || atomic_exchange(&done, true) || !vp_draw_apart()) return;
+    Method enabled = class_getInstanceMethod(settings, sel_registerName("isMultithreadedRenderingEnabled"));
+    Method pose = class_getInstanceMethod(checkin, sel_registerName("getHeadPosePostEncoding:environmentPose:recordingPose:"));
+    Ivar parent = class_getInstanceVariable(checkin, "_parent"), interval = class_getInstanceVariable(loop, "_renderingInterval");
+    if (!enabled || !pose || !parent || !interval) {vp_xr_log("drawing apart: not this RealitySimulation"); return;}
+    s_checkin_parent = ivar_getOffset(parent);
+    s_loop_interval = ivar_getOffset(interval);
+    s_orig_getHeadPosePostEncoding = (void (*)(id, SEL, id *, id *, id *))method_getImplementation(pose);
+    method_setImplementation(pose, (IMP)vp_hook_getHeadPosePostEncoding);
+    method_setImplementation(enabled, (IMP)vp_hook_multithreaded);
+}
+
 static void vp_backboard_image_added(const struct mach_header *mh, intptr_t vmaddr_slide) {
     (void)mh;
     (void)vmaddr_slide;
     vp_try_swizzle_simulated_headset();
     vp_try_swizzle_natural_input_driver();
     vp_try_watch_pace();
+    vp_try_draw_apart();
 }
 
 static void vp_init_backboardd(void) {
+    /* Before the GPU driver's first commit: with drawing on its own thread, the simulation's place in the GPU's queue for the next picture
+     * must not hold back the end of this one (NativeMetal reads this). */
+    if (vp_draw_apart()) setenv("NATIVE_METAL_RESERVATIONS_PER_THREAD", "1", 0);
     /* Always: without a live head pose in the shared memory (tools/puck_glassesd clears it when it starts) the hooks change nothing. */
     vp_try_swizzle_simulated_headset();
     vp_try_swizzle_natural_input_driver();
     vp_try_watch_pace();
+    vp_try_draw_apart();
     if (!atomic_load_explicit(&s_backboard_swizzled, memory_order_acquire) ||
         !atomic_load_explicit(&s_driver_swizzled, memory_order_acquire)) {
         _dyld_register_func_for_add_image(vp_backboard_image_added);
