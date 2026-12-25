@@ -14,6 +14,24 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include "AxrpuckAdsp.h"
+#include "AxrpuckTouchGesture.h"
+
+// The system's driver on the trackpad (an IOHIDEventService) sends its wheel without a phase, so nothing that scrolls ever had a speed.
+// dispatchScrollWheelEventWithFixed is the call that driver makes; its options carry a phase. The public sources lack a header of the
+// real class, so this declares only that method, in the slot (212) where all 74 classes of the collection have it; the names give the
+// call its pointer authentication. scripts/axrpuck_hid.py checks both in the compiled code. Never defined or created here.
+#define PAD8(n) virtual void pad##n##0(); virtual void pad##n##1(); virtual void pad##n##2(); virtual void pad##n##3(); \
+                virtual void pad##n##4(); virtual void pad##n##5(); virtual void pad##n##6(); virtual void pad##n##7();
+class IOHIDEventService : public IOService {
+public:
+    PAD8(0) PAD8(1) PAD8(2) PAD8(3) PAD8(4) virtual void pad50(); virtual void pad51(); virtual void pad52(); virtual void pad53();   // 168 + 44
+    virtual void dispatchScrollWheelEventWithFixed(AbsoluteTime, IOFixed vertical, IOFixed horizontal, IOFixed, IOOptionBits options);
+};
+// kHIDDispatchOptionScrollNoAcceleration, kHIDDispatchOptionPhase* (a phase shifted by 4) and kHIDDispatchOptionScrollMomentum*.
+static IOOptionBits scrollOptions(uint32_t phase) {
+    return 1 | (phase & 0xff) << 4 | (phase & TOUCH_MOMENTUM_CONTINUE ? 1 << 1 : 0) | (phase & TOUCH_MOMENTUM_START ? 1 << 2 : 0) |
+           (phase & TOUCH_MOMENTUM_END ? 1 << 3 : 0);
+}
 
 namespace {
 const uint8_t kPointer[] = {
@@ -43,6 +61,18 @@ const Kind kKinds[] = {
     {kKeys, sizeof kKeys, 2, "SPMI", "Puck Buttons", 0x9151, true},
     {kDial, sizeof kDial, 2, "SPMI", "Puck Dial", 0x9152, true},
 };
+IOHIDEventService *findEventService(IOService *from, unsigned depth) {   // retained
+    IOHIDEventService *found = nullptr;
+    OSIterator *clients = from->getClientIterator();
+    while (OSObject *next = clients && !found ? clients->getNextObject() : nullptr) {
+        IOService *client = OSDynamicCast(IOService, next);
+        if (!client) continue;
+        if (client->metaCast("IOHIDEventService")) {found = static_cast<IOHIDEventService *>(client); found->retain();}
+        else if (depth) found = findEventService(client, depth - 1);
+    }
+    OSSafeReleaseNULL(clients);
+    return found;
+}
 }  // namespace
 
 class AxrpuckHidDevice : public IOHIDDevice {
@@ -50,6 +80,7 @@ class AxrpuckHidDevice : public IOHIDDevice {
     IOWorkLoop *inputLoop = nullptr;
     IOCommandGate *gate = nullptr;
     IOBufferMemoryDescriptor *inputReport = nullptr;
+    IOHIDEventService *scroller = nullptr;   // the driver on this device, from the first phase of a scroll to the last
     bool gateAdded = false, stopping = false;
     const Kind *kind = kKinds;
 
@@ -62,9 +93,25 @@ class AxrpuckHidDevice : public IOHIDDevice {
             ? self->handleReport(self->inputReport, kIOHIDReportTypeInput, 0) : kIOReturnNoSpace;
     }
 
+    static IOReturn scrollAction(OSObject *owner, void *vertical, void *horizontal, void *phase, void *) {
+        AxrpuckHidDevice *self = OSDynamicCast(AxrpuckHidDevice, owner);
+        if (!self || self->stopping) return kIOReturnNotReady;
+        const uint32_t bits = uint32_t(uintptr_t(phase));
+        if (!self->scroller) self->scroller = findEventService(self, 3);
+        if (!self->scroller) return kIOReturnNoDevice;
+        self->scroller->dispatchScrollWheelEventWithFixed(mach_absolute_time(), IOFixed(intptr_t(vertical)), IOFixed(intptr_t(horizontal)), 0,
+                                                          scrollOptions(bits));
+        if (bits & (TOUCH_PHASE_ENDED | TOUCH_PHASE_CANCELLED | TOUCH_MOMENTUM_END)) OSSafeReleaseNULL(self->scroller);
+        return kIOReturnSuccess;
+    }
+
 public:
     void setKind(int which) {kind = &kKinds[which];}   // before init
     IOReturn submit(uint8_t *bytes) {return gate ? gate->runAction(&AxrpuckHidDevice::submitAction, bytes) : kIOReturnNotReady;}
+    IOReturn scroll(IOFixed vertical, IOFixed horizontal, uint32_t phase) {
+        return gate ? gate->runAction(&AxrpuckHidDevice::scrollAction, reinterpret_cast<void *>(intptr_t(vertical)),
+                                      reinterpret_cast<void *>(intptr_t(horizontal)), reinterpret_cast<void *>(uintptr_t(phase))) : kIOReturnNotReady;
+    }
 
     IOWorkLoop *getWorkLoop() const override {return inputLoop;}
     OSString *newTransportString() const override {return OSString::withCString(kind->transport);}
@@ -99,6 +146,7 @@ public:
     }
     void free() override {
         if (gateAdded) inputLoop->removeEventSource(gate);
+        OSSafeReleaseNULL(scroller);
         OSSafeReleaseNULL(inputReport);
         OSSafeReleaseNULL(gate);
         OSSafeReleaseNULL(inputLoop);
@@ -116,4 +164,10 @@ extern "C" int axrpuck_hid_submit(IOService *service, uint8_t *report) {
     AxrpuckHidDevice *device = OSDynamicCast(AxrpuckHidDevice, service);
     axrpuck_dp_wake();
     return device ? device->submit(report) : kIOReturnBadArgument;
+}
+// A scroll of the pointer device in 16.16 points with its phase (AxrpuckTouchGesture.h).
+extern "C" int axrpuck_hid_scroll(IOService *service, int32_t vertical, int32_t horizontal, uint32_t phase) {
+    AxrpuckHidDevice *device = OSDynamicCast(AxrpuckHidDevice, service);
+    axrpuck_dp_wake();
+    return device ? device->scroll(vertical, horizontal, phase) : kIOReturnBadArgument;
 }

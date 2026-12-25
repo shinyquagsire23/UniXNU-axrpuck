@@ -222,15 +222,38 @@ extern "C" IOService *axrpuck_hid_publish(int kind) {
 }
 
 namespace {
+// Points a scroll goes per 100 pad counts (4 mm); boot-arg touch-scroll.
+uint32_t gScrollPercent = 40;
 void send(const touch_report &r) {
-    uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(r.wheel), uint8_t(r.pan)};
+    static int32_t restX, restY;
+    int8_t wheel = r.wheel, pan = r.pan;
+    if (r.phase) {
+        // The content follows the fingers: up for a positive vertical value, right for a negative horizontal one.
+        const int64_t scale = int64_t(gScrollPercent << 8);   // Q8 counts to 16.16 points
+        const int rc = axrpuck_hid_scroll(gPad, int32_t(-r.scrollY * scale / 100), int32_t(-r.scrollX * scale / 100), r.phase);
+        static int last = -1;
+        if (rc != last) printf("axrpuck touch: scroll with phases rc %#x\n", last = rc);
+        if (rc) {   // no driver found: wheel steps of 60 counts, as before
+            restX += r.scrollX; restY += r.scrollY;
+            wheel = int8_t(-restY / (60 * 256)); pan = int8_t(restX / (60 * 256));
+            restY += wheel * 60 * 256; restX -= pan * 60 * 256;
+        }
+    }
+    uint8_t bytes[8] = {1, r.buttons, uint8_t(r.dx), uint8_t(r.dx >> 8), uint8_t(r.dy), uint8_t(r.dy >> 8), uint8_t(wheel), uint8_t(pan)};
     static uint32_t sent, failed;
     static uint8_t buttons;
+    if (r.phase && r.buttons == buttons && !r.dx && !r.dy && !wheel && !pan) return;
     const int rc = axrpuck_hid_submit(gPad, bytes);
     ++(rc ? failed : sent);
     if (sent + failed == 1 || (rc && failed <= 5) || r.buttons != buttons)
         printf("axrpuck touch: HID report %u rc %#x buttons %u failed %u\n", sent + failed, rc, r.buttons, failed);
     buttons = r.buttons;
+}
+void step(const touch_finger *fingers) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    touch_report r;
+    if (touch_step(&gGesture, uint32_t(ns / 1000000), fingers, &r)) send(r);
 }
 // A frame, or null for the passing of time (it ends a tap's click).
 void feed(const uint8_t *frame) {
@@ -241,10 +264,7 @@ void feed(const uint8_t *frame) {
         const uint16_t x = uint16_t(p[0] | p[1] << 8), y = uint16_t(p[2] | p[3] << 8);
         fingers[f] = {x != 0xffff && x <= kMaxX && y <= kMaxY, x, y};
     }
-    uint64_t ns = 0;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    touch_report r;
-    if (touch_step(&gGesture, uint32_t(ns / 1000000), frame ? fingers : nullptr, &r)) send(r);
+    step(frame ? fingers : nullptr);
 }
 // One command from the Mac (qcom_usb_pointer_handler) waits here until this file's thread has sent its reports, 8 ms apart.
 uint64_t gInjected;
@@ -257,6 +277,7 @@ int inject(uint64_t argument) {
 // took over 40 % of the running time of SurfBoard's main thread while an environment was changing (v262). The boot-arg logs=0 starts without;
 // buttons 0x80 from the Mac turn it the other way.
 uint32_t gLogs = 1;
+bool gSwiping;
 void sendInjected() {
     static uint64_t last;
     static bool turned;
@@ -270,7 +291,18 @@ void sendInjected() {
     const bool turn = argument >> 31 & 1;
     if (turn && !turned) printf("axrpuck logs: %s\n", __atomic_xor_fetch(&gLogs, 1, __ATOMIC_RELAXED) ? "on" : "off");
     turned = turn;
-    const touch_report r = {uint8_t(argument >> 24 & 3), int16_t(argument >> 48), int16_t(argument >> 32), int8_t(argument >> 16), int8_t(argument >> 8)};
+    if (argument >> 26 & 1) {   // buttons 4: two fingers on the pad that go dx, dy counts a report and lift after the last (a swipe)
+        static int32_t x, y;
+        const bool first = !gSwiping;
+        if (first) {x = 700; y = 1400;} else {x += int16_t(argument >> 48); y += int16_t(argument >> 32);}
+        gSwiping = (argument & 0xff) > 1;
+        touch_finger fingers[TOUCH_FINGERS] = {};
+        for (int f = 0; gSwiping && f < 2; ++f) fingers[f] = {true, uint16_t(touch_clamp(x, 60000) + 200 * f), uint16_t(touch_clamp(y, 60000))};
+        step(fingers);
+        __atomic_store_n(&gInjected, gSwiping ? argument - 1 : 0, __ATOMIC_RELEASE);
+        return;
+    }
+    const touch_report r = {uint8_t(argument >> 24 & 3), int16_t(argument >> 48), int16_t(argument >> 32), int8_t(argument >> 16), int8_t(argument >> 8), 0, 0, 0};
     send(r);
     // The low byte counts the reports left; no left means the slot is free.
     __atomic_store_n(&gInjected, (argument & 0xff) > 1 ? argument - 1 : 0, __ATOMIC_RELEASE);
@@ -349,6 +381,8 @@ extern "C" void axrpuck_touch_start(void) {
     PE_parse_boot_argn("logs", &gLogs, sizeof gLogs);
     gLogs = gLogs != 0;
     PE_parse_boot_argn("touch", &gMode, sizeof gMode);
+    PE_parse_boot_argn("touch-scroll", &gScrollPercent, sizeof gScrollPercent);
+    if (gScrollPercent > 1000) gScrollPercent = 1000;
     if (!gMode) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(touchThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);

@@ -3,6 +3,7 @@ original IOHIDDevice of the iPadOS 27 (24A446) collection. Method and ABI table 
 scripts/build-gop-legacy-display-27.py: every entry of an owned vtable must carry the pointer-authentication diversity of the original
 slot, and an original method is bound to the original entry of its slot."""
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -113,6 +114,16 @@ def build(compile_board, record, tree, sources, out, triple):
                 if '11IOHIDDevice' in name:
                     require(bindings.get(name) == slots[i][0] + slide, f'{table} slot {i} ({name}) is the original entry')
         owned += tables
+        if 'class IOHIDEventService' in source.read_text():
+            # IOHIDEventService::dispatchScrollWheelEventWithFixed: slot 212, diversity 0xe23b in all 74 classes of the 24A446
+            # collection that have it. The virtual call must load that slot and authenticate with that diversity.
+            code = subprocess.run([str(llvm / 'llvm-objdump'), '-d', '--no-show-raw-insn', str(obj)], check=True, capture_output=True,
+                                  text=True).stdout
+            name = '_ZN17IOHIDEventService33dispatchScrollWheelEventWithFixedEyiiij'
+            call = code[code.index('scrollAction'):]
+            require(discriminator(name) == 0xe23b and '#0xe23b' in call, 'scroll call: diversity 0xe23b')
+            slots_used = [int(v, 16) // 8 for v in re.findall(r'#(0x[0-9a-f]+)', call[:call.index('#0xe23b')])]
+            require(212 in slots_used, f'scroll call: slot 212, not one of {slots_used}')
         late = out / (source.stem + '.late.o')
         subprocess.run([str(llvm / 'llvm-objcopy'), '--remove-section=__DATA,__mod_init_func',
                         f'--globalize-symbol=__GLOBAL__sub_I_{source.name}', str(obj), str(late)], check=True)

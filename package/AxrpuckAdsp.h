@@ -98,6 +98,7 @@ enum {AXRPUCK_HID_POINTER, AXRPUCK_HID_KEYS, AXRPUCK_HID_DIAL};
 class IOService;
 IOService *axrpuck_hid_publish(int kind);
 int axrpuck_hid_submit(IOService *device, uint8_t *report);
+int axrpuck_hid_scroll(IOService *device, int32_t vertical, int32_t horizontal, uint32_t phase);   // 16.16 points, AxrpuckTouchGesture.h
 }
 #endif
 #endif
