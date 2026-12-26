@@ -1,0 +1,71 @@
+# niobe: a network rule (NECP) with a signing identifier and no program UUID matches only programs with that identifier. XNU looked at
+# the identifier only beside a UUID, so visionOS 27's rule "no local network for this app" cut off every program, the glasses' daemon too.
+--- a/bsd/net/necp.c
++++ b/bsd/net/necp.c
+@@ -5480,6 +5480,12 @@
+ 
+ 		// Compared must be more general than policy, and include only conditions within policy
+ 		if ((policy->condition_mask & compared_policy->condition_mask) != compared_policy->condition_mask) {
++			continue;
++		}
++
++		// niobe: another signing identifier is another policy
++		if (compared_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER &&
++		    strcmp(compared_policy->cond_signing_identifier, policy->cond_signing_identifier) != 0) {
+ 			continue;
+ 		}
+ 
+@@ -9203,31 +9209,32 @@
+ 				return FALSE;
+ 			}
+ 		}
++	}
+ 
+-		// Check signing identifier only after APP ID matched
+-		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
+-		    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-			u_int8_t matched = necp_boolean_state_false;
+-			const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
+-			NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
+-			    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
+-			    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
+-			    signing_id ? signing_id : "<n/a>");
+-			if (signing_id != NULL) {
+-				if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
+-					matched = necp_boolean_state_true;
+-				}
++	// Check signing identifier only after APP ID matched, if the policy names one. niobe: visionOS 27 also has policies with a signing
++	// identifier and no APP ID (its local network privacy, for every app that is not Apple's). They must not match all other programs.
++	if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
++	    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++		u_int8_t matched = necp_boolean_state_false;
++		const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
++		NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
++		    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
++		    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
++		    signing_id ? signing_id : "<n/a>");
++		if (signing_id != NULL) {
++			if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
++				matched = necp_boolean_state_true;
+ 			}
++		}
+ 
+-			if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-				if (matched == necp_boolean_state_true) {
+-					return FALSE;
+-				}
+-			} else {
+-				if (matched != necp_boolean_state_true) {
+-					return FALSE;
+-				}
++		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++			if (matched == necp_boolean_state_true) {
++				return FALSE;
+ 			}
++		} else {
++			if (matched != necp_boolean_state_true) {
++				return FALSE;
++			}
+ 		}
+ 	}
+ 

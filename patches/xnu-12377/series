@@ -77,3 +77,5 @@ niobe-bluetooth-addon.patch
 niobe-emulate-fjcvtzs.patch
 # apps=1: code hashes from the app installer (package/AxrpuckApps.cpp) while the system runs.
 niobe-apps-trust.patch
+# An outside app no longer cuts every program off the local network (the glasses are on a USB network link).
+niobe-necp-signing-identifier.patch
