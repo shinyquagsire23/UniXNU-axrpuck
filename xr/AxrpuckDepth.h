@@ -80,7 +80,7 @@ static void vp_hook_commit(id self, SEL _cmd) {
             ((void (*)(id, SEL, vp_mtl_size_t, vp_mtl_size_t))objc_msgSend)(encoder, sel_registerName("dispatchThreads:threadsPerThreadgroup:"), grid, group);
             if (grid.depth == 2 && vp_depth_wanted()) {
                 const uint32_t size[2] = {(uint32_t)grid.width, rows};
-                const vp_mtl_size_t grids[2] = {{grid.width * 2, rows * 2u, 1}, {(grid.width + 15) / 16, (rows + 15u) / 16u, 1}};
+                const vp_mtl_size_t grids[2] = {{grid.width * 2, rows * 2u, 2}, {(grid.width + 15) / 16, (rows + 15u) / 16u, 2}};
                 ((void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("setBytes:length:atIndex:"), size, sizeof size, 0);
                 for (int i = 0; i < 2; i++) {
                     vp_set_id(encoder, "setComputePipelineState:", s_depth_pipeline[1 + i]);

@@ -28,8 +28,9 @@ static inline void axrpuck_matrix_product(const float a[3][3], const float b[3][
 }
 // drawn, shown: the two views. side: where this eye sits to the right of the middle, in metres (negative: left). tangents: left, right,
 // top, bottom, all positive, the same for both pictures. inverted: the texture's first row is the bottom one. Fills in at[..][0..2], shift.
-static inline void axrpuck_layer_move(const axrpuck_view *drawn, const axrpuck_view *shown, float side, const float tangents[4], int inverted,
-                                      axrpuck_layer *out) {
+// With `wanted` the new picture has those tangents instead.
+static inline void axrpuck_layer_look(const axrpuck_view *drawn, const axrpuck_view *shown, float side, const float tangents[4], const float wanted[4],
+                                      int inverted, axrpuck_layer *out) {
     const float l = tangents[0], r = tangents[1], t = tangents[2], b = tangents[3];
     float from[3][3], to[3][3], back[3][3], m[3][3], c[3];
     axrpuck_view_matrix(drawn->q, from);
@@ -42,7 +43,7 @@ static inline void axrpuck_layer_move(const axrpuck_view *drawn, const axrpuck_v
         c[i] = side * m[i][0] - (i == 0 ? side : 0);
         for (int k = 0; k < 3; k++) c[i] += back[i][k] * (shown->p[k] - drawn->p[k]);
     }
-    const float ray[3][3] = {{l + r, 0, -l}, {0, -(t + b), t}, {0, 0, -1}};     // from (u, v, 1), v downwards
+    const float ray[3][3] = {{wanted[0] + wanted[1], 0, -wanted[0]}, {0, -(wanted[2] + wanted[3]), wanted[2]}, {0, 0, -1}};     // from (u, v, 1), v downwards
     float seat[3][3] = {{1 / (l + r), 0, -l / (l + r)}, {0, -1 / (t + b), -t / (t + b)}, {0, 0, -1}};
     if (inverted) for (int k = 0; k < 3; k++) seat[1][k] = seat[2][k] - seat[1][k];
     axrpuck_matrix_product(m, ray, m);
@@ -52,6 +53,10 @@ static inline void axrpuck_layer_move(const axrpuck_view *drawn, const axrpuck_v
         out->shift[i] = seat[i][0] * c[0] + seat[i][1] * c[1] + seat[i][2] * c[2];
     }
     out->shift[3] = c[2];
+}
+static inline void axrpuck_layer_move(const axrpuck_view *drawn, const axrpuck_view *shown, float side, const float tangents[4], int inverted,
+                                      axrpuck_layer *out) {
+    axrpuck_layer_look(drawn, shown, side, tangents, tangents, inverted, out);
 }
 // The view whose eye at `side` is at `seat` instead (right, up, back, in metres from the eyes' middle in the head's axes).
 static inline axrpuck_view axrpuck_view_from(const axrpuck_view *shown, float side, const float seat[3]) {
