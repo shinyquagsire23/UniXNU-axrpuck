@@ -137,6 +137,8 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The glasses' motion sensor over USB; kern.axrpuck_head and kern.axrpuck_refresh give userspace the head's pose, place and speed and the panel's refresh." },
   { kind = "source", reference = "package/AxrpuckHeadPlace.h", result = "Head position between the tracker's results; worn with 6DoF on 2026-12-23, without visible overshoot." },
+  { kind = "source", reference = "package/tests/video_host.c", result = "Not input: the host test of area video, kept with the other tests." },
+  { kind = "source", reference = "package/tests/smmu_host.cpp", result = "Not input: the host test of the translation bank of area video." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Not input: the host test of area wireless, kept with the other tests." },
 ]
 
@@ -155,6 +157,7 @@ next_action = ["Move the apps to NativeMetal and try it on the glasses."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "Board glue of the Adreno830 driver." },
   { kind = "source", reference = "scripts/data/mesa/ir3-mad-mixed-size-delay.patch", result = "The mad timing rule, with the measurement it comes from." },
+  { kind = "source", reference = "scripts/axrpuck_video.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area video." },
   { kind = "source", reference = "scripts/axrpuck_wireless.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area wireless." },
 ]
 
@@ -189,6 +192,23 @@ next_action = ["Find why an iPhone does not pair."]
 evidence = [
   { kind = "source", reference = "WIFI_BLUETOOTH.md", result = "Wiring with sources, steps, review list and plan of the first boots." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Host tests of the computations: DMA tables, allocator, resource-manager registers, UART rates, file names." },
+]
+
+[[area]]
+id = "video"
+status = "planned"
+components = []
+paths = ["package/AxrpuckVideo*", "package/NiobeVideo.h", "package/tests/video_host.c", "package/tests/smmu_host.cpp", "scripts/axrpuck_video.py", "scripts/check-video-host.py", "scripts/stage-video-firmware.py", "VIDEO_CODEC.md"]
+inputs = ["The video processor at 0x0aa00000 (Qualcomm iris3, four pipes), its clock controller at 0x0aaf0000, streams 0x1980 and 0x1987, SPI 174.", "vpu33_4v.mbn of the user's own puck."]
+configuration = ["Off by default. vpu=N: the last digit is the step, the digits before it what is allowed (1 rails, 2 clocks, 4 firmware); with adsp=2.", "AXRPUCK_IRIS names the checkout of QcomIris (GPL-2.0-only parts) to link, AXRPUCK_IRIS_ENCODER=1 adds its encoder."]
+procedure = ["Run scripts/check-video-host.py and scripts/axrpuck_video.py, then the boots of VIDEO_CODEC.md section 7 in their order."]
+findings = ["The block is SM8550's generation; its sleep clock register moved to 0x8150, and SM8550's offset is not a listed register here.", "visionOS's VideoToolbox uses the paravirtualized codecs whenever the kernel offers AppleVideoToolboxParavirtualizationDriver; it checks nothing else."]
+completion = ["Safari plays a video and a screen recording is written with the video processor."]
+limits = ["Never run on the device.", "No protected content, no 10-bit encoding."]
+next_action = ["Review the votes of VIDEO_CODEC.md section 3, then boot step 1."]
+evidence = [
+  { kind = "source", reference = "VIDEO_CODEC.md", result = "Hardware with sources, review list, path through visionOS and plan of the first boots." },
+  { kind = "source", reference = "package/tests/video_host.c", result = "Host tests of the clock and power sequences against a register model." },
 ]
 
 [[area]]
