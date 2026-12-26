@@ -33,6 +33,8 @@
 #include "AxrpuckHeadPlace.h"
 #include "AxrpuckHeadTrack.h"
 
+extern "C" boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
+
 volatile uint32_t axrpuck_glasses_synced;
 
 // kern.axrpuck_glasses, for tools/puck_glassesd: 1 the clocks agree, 2 frames carry pose headers, 4 the head is tracked,
@@ -455,119 +457,173 @@ void startSound() {
     if (kernel_thread_start(soundThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
 
-// ---- the tracking cameras ----
-// They run while kern.axrpuck_camera is being read: they cost power, and 20 MB/s of the bus.
+// ---- the cameras ----
+// They run while kern.axrpuck_camera or kern.axrpuck_color is being read: they cost power, and the tracking cameras 20 MB/s of the bus.
 constexpr uint32_t kCameraTransfers = 4, kCameraTransfer = 262144;
-struct Camera {
+struct CameraUsb {
+    const char *name;
+    uint32_t streaming;             // the interface with the pictures; the one before it takes the wishes
+    uint8_t endpoint;
     Link control, link;
     Transfer in[kCameraTransfers];
     AxrpuckCameraStream stream;
-    uint8_t *filling, *ready, *reading;    // the three pictures; ready and reading change under the lock
-    IOLock *lock;
-    uint32_t fresh, inFlight, lost, busy, asked, lostSamples, keptRead;
+    uint8_t *filling;               // where the next picture goes
+    void (*whole)(void *);
+    uint32_t inFlight, lost, asked;
     uint64_t wantedNs;
+};
+struct Camera {
+    CameraUsb usb;
+    uint8_t *ready, *reading;       // with usb.filling the three pictures; both change under the lock
+    IOLock *lock;
+    uint32_t fresh, busy, lostSamples, keptRead;
     AxrpuckCameraHead *head;       // its own memory: too large for a typed allocation
 };
 Camera *gCamera;
+// Compressed pictures build on each other, so all of them wait here in their order; a full queue loses the newest.
+constexpr uint32_t kColorPictures = 8;
+struct ColorCamera {
+    CameraUsb usb;
+    uint8_t *pictures;              // kColorPictures of AXRPUCK_COLOR_ROOM
+    AxrpuckColorHead head[kColorPictures];
+    IOLock *lock;
+    uint32_t put, taken, count, busy;
+    AxrpuckColorAsk ask, is;
+};
+ColorCamera *gColor;
 
 void cameraWhole(void *) {
     Camera &c = *gCamera;
     IOLockLock(c.lock);
     uint8_t *const other = c.ready;
-    c.ready = c.filling;
-    c.filling = other;
+    c.ready = c.usb.filling;
+    c.usb.filling = other;
     c.fresh = 1;
     IOLockWakeup(c.lock, &c.fresh, false);
     IOLockUnlock(c.lock);
 }
+void colorWhole(void *) {
+    ColorCamera &c = *gColor;
+    IOLockLock(c.lock);
+    ++c.count;
+    if (c.put - c.taken < kColorPictures - 1) {
+        AxrpuckColorHead &h = c.head[c.put % kColorPictures];
+        AxrpuckColorTimes times;
+        h = {};
+        h.magic = AXRPUCK_COLOR_MAGIC;
+        h.bytes = c.usb.stream.done;
+        h.count = c.count;
+        h.is = c.is;
+        h.arrived = nowNs();
+        if (axrpuck_color_times(c.usb.filling, h.bytes, &times)) {
+            h.ns = times.ns + uint64_t(__atomic_load_n(&gClockAhead, __ATOMIC_RELAXED));
+            h.exposure = times.exposure;
+            h.gain = times.gain;
+            const AxrpuckPlaceMoment *const m = axrpuck_place_find(gMoments, __atomic_load_n(&gMomentCount, __ATOMIC_ACQUIRE), h.ns);
+            for (unsigned i = 0; i < 4; ++i) h.head[i] = m ? m->q[i] : 0;
+        }
+        c.usb.filling = c.pictures + size_t(++c.put % kColorPictures) * AXRPUCK_COLOR_ROOM;
+        IOLockWakeup(c.lock, &c.put, false);
+    }
+    IOLockUnlock(c.lock);
+}
 void cameraReceived(void *, void *parameter, IOReturn status, uint32_t count);
-void cameraSubmit(Transfer &t) {
-    Camera &c = *gCamera;
-    IOUSBHostCompletion completion = {nullptr, cameraReceived, &t};
+void cameraSubmit(CameraUsb &c, Transfer &t) {
+    IOUSBHostCompletion completion = {&c, cameraReceived, &t};
     __atomic_add_fetch(&c.inFlight, 1u, __ATOMIC_ACQ_REL);
     const IOReturn rc = c.link.in->io(t.memory, c.asked, &completion, 0);
     if (rc == kIOReturnSuccess) return;
     __atomic_sub_fetch(&c.inFlight, 1u, __ATOMIC_ACQ_REL);
-    if (!__atomic_exchange_n(&c.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck camera: transfer refused %#x\n", rc);
+    if (!__atomic_exchange_n(&c.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck %s: transfer refused %#x\n", c.name, rc);
 }
-void cameraReceived(void *, void *parameter, IOReturn status, uint32_t count) {
-    Camera &c = *gCamera;
+void cameraReceived(void *owner, void *parameter, IOReturn status, uint32_t count) {
+    CameraUsb &c = *static_cast<CameraUsb *>(owner);
     Transfer &t = *static_cast<Transfer *>(parameter);
     __atomic_sub_fetch(&c.inFlight, 1u, __ATOMIC_ACQ_REL);
     if (status != kIOReturnSuccess && status != kIOReturnUnderrun) {
-        if (!__atomic_exchange_n(&c.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck camera: transfer ended %#x\n", status);
+        if (!__atomic_exchange_n(&c.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck %s: transfer ended %#x\n", c.name, status);
         return;
     }
-    if (count <= c.asked) axrpuck_camera_transfer(&c.stream, &c.filling, t.bytes, count, c.asked, cameraWhole, nullptr);
-    if (!__atomic_load_n(&c.lost, __ATOMIC_ACQUIRE)) cameraSubmit(t);
+    if (count <= c.asked) axrpuck_camera_transfer(&c.stream, &c.filling, t.bytes, count, c.asked, c.whole, nullptr);
+    if (!__atomic_load_n(&c.lost, __ATOMIC_ACQUIRE)) cameraSubmit(c, t);
 }
-bool cameraRequest(uint8_t type, uint8_t request, uint16_t value, uint8_t (&data)[26]) {
-    StandardUSB::DeviceRequest r = {type, request, value, 4, sizeof data};
+bool cameraRequest(CameraUsb &c, uint8_t type, uint8_t request, uint16_t value, uint8_t (&data)[26]) {
+    StandardUSB::DeviceRequest r = {type, request, value, uint16_t(c.streaming), sizeof data};
     uint32_t moved = 0;
-    const IOReturn rc = gCamera->link.interface->deviceRequest(r, data, moved, 1000);
-    if (rc != kIOReturnSuccess || moved != sizeof data) printf("axrpuck camera: request %#x/%#x gave %#x, %u bytes\n", request, value, rc, moved);
+    const IOReturn rc = c.link.interface->deviceRequest(r, data, moved, 1000);
+    if (rc != kIOReturnSuccess || moved != sizeof data) printf("axrpuck %s: request %#x/%#x gave %#x, %u bytes\n", c.name, request, value, rc, moved);
     return rc == kIOReturnSuccess && moved == sizeof data;
 }
-// Format 1, picture 1 (8 bits, 640 x 1026) at 30 a second: probe, read back, commit (UVC 1.00).
-bool openCamera() {
-    Camera &c = *gCamera;
-    if (!openLink(c.link, 4, 0x83, 0)) return false;
-    c.control.interface = copyInterface(3);
+// Probe, read back, commit (UVC 1.00). The stream's state is the caller's to reset, for the payload this returns; 0: not open.
+uint32_t openCamera(CameraUsb &c, AxrpuckColorAsk ask) {
+    if (!openLink(c.link, c.streaming, c.endpoint, 0)) return 0;
+    c.control.interface = copyInterface(c.streaming - 1);
     if (c.control.interface && !c.control.interface->open(gClient)) OSSafeReleaseNULL(c.control.interface);
     constexpr uint8_t kSet = 0x01, kCurrent = 0x81, kTo = 0x21, kFrom = 0xa1;
     constexpr uint16_t kProbe = 0x0100, kCommit = 0x0200;
-    const uint32_t interval = 333333;
+    const uint32_t interval = 10000000 / ask.rate;
     uint8_t want[26] = {}, have[26] = {};
-    want[2] = want[3] = 1;
+    want[2] = ask.format;
+    want[3] = ask.frame;
     memcpy(want + 4, &interval, 4);
-    bool ok = cameraRequest(kTo, kSet, kProbe, want);
-    if (ok && cameraRequest(kFrom, kCurrent, kProbe, have)) {
+    bool ok = cameraRequest(c, kTo, kSet, kProbe, want);
+    if (ok && cameraRequest(c, kFrom, kCurrent, kProbe, have)) {
         memcpy(want, have, sizeof want);
-        want[2] = want[3] = 1;
+        want[2] = ask.format;
+        want[3] = ask.frame;
         memcpy(want + 4, &interval, 4);
     }
     uint32_t payload = le32(want + 22);
     if (payload < 4096 || payload > 1048576) payload = kCameraTransfer;
-    ok = ok && cameraRequest(kTo, kSet, kCommit, want);
-    if (ok) {
-        c.asked = payload < kCameraTransfer ? payload : kCameraTransfer;
-        axrpuck_camera_reset(&c.stream, payload);
-        const IOReturn rc = c.link.in->clearStall(true);
-        printf("axrpuck camera: on, payload %u, transfers of %u, clear %#x\n", payload, c.asked, rc);
+    ok = ok && cameraRequest(c, kTo, kSet, kCommit, want);
+    if (!ok) {closeLink(c.link); closeLink(c.control); return 0;}
+    c.asked = payload < kCameraTransfer ? payload : kCameraTransfer;
+    const IOReturn rc = c.link.in->clearStall(true);
+    printf("axrpuck %s: on, format %u, picture %u, at most %u bytes each, payload %u, transfers of %u, clear %#x\n", c.name, ask.format, ask.frame,
+           le32(want + 18), payload, c.asked, rc);
+    return payload;
+}
+bool cameraWanted(const CameraUsb &c) {return nowNs() - __atomic_load_n(&c.wantedNs, __ATOMIC_RELAXED) < 3000000000ull;}
+// From an open camera to a closed one. False when transfers are left whose memory the family still owns.
+bool runCamera(CameraUsb &c, bool (*more)()) {
+    __atomic_store_n(&c.lost, 0u, __ATOMIC_RELEASE);
+    for (Transfer &t : c.in) cameraSubmit(c, t);
+    for (uint32_t ms = 0; cameraWanted(c) && more() && !__atomic_load_n(&c.lost, __ATOMIC_ACQUIRE) && !c.link.interface->isInactive(); ms += 100) {
+        if (ms == 2000 || ms == 10000 || (ms && ms % 60000 == 0))
+            printf("axrpuck %s: %u pictures, %u broken\n", c.name, c.stream.good, c.stream.broken);
+        IOSleep(100);
     }
-    if (!ok) {closeLink(c.link); closeLink(c.control);}
+    __atomic_store_n(&c.lost, 1u, __ATOMIC_RELEASE);
+    closeLink(c.link);
+    closeLink(c.control);
+    for (unsigned i = 0; __atomic_load_n(&c.inFlight, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(10);
+    printf("axrpuck %s: off after %u pictures, %u broken, %u transfers left\n", c.name, c.stream.good, c.stream.broken, c.inFlight);
+    return !c.inFlight;
+}
+bool cameraReady(const CameraUsb &c) {return cameraWanted(c) && __atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE);}
+bool cameraMemory(CameraUsb &c) {
+    bool ok = true;
+    for (Transfer &t : c.in) ok = ok && allocate(t, kCameraTransfer);
+    if (!ok) printf("axrpuck %s: no memory\n", c.name);
     return ok;
 }
 void cameraThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "glasses-camera");
     Camera &c = *gCamera;
-    const auto wanted = [&] {return nowNs() - __atomic_load_n(&c.wantedNs, __ATOMIC_RELAXED) < 3000000000ull;};
     uint8_t *pictures = nullptr;
     for (;;) {
-        if (!wanted() || !__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE)) {IOSleep(100); continue;}
+        if (!cameraReady(c.usb)) {IOSleep(100); continue;}
         if (!pictures) {
             pictures = static_cast<uint8_t *>(IOMallocData(3 * AXRPUCK_CAMERA_BYTES));
-            bool ok = pictures;
-            for (Transfer &t : c.in) ok = ok && allocate(t, kCameraTransfer);
-            if (!ok) {printf("axrpuck camera: no memory\n"); break;}
-            c.filling = pictures;
+            if (!pictures || !cameraMemory(c.usb)) break;
+            c.usb.filling = pictures;
             c.ready = pictures + AXRPUCK_CAMERA_BYTES;
             c.reading = pictures + 2 * AXRPUCK_CAMERA_BYTES;
         }
-        if (!openCamera()) {IOSleep(1000); continue;}
-        __atomic_store_n(&c.lost, 0u, __ATOMIC_RELEASE);
-        for (Transfer &t : c.in) cameraSubmit(t);
-        for (uint32_t ms = 0; wanted() && !__atomic_load_n(&c.lost, __ATOMIC_ACQUIRE) && !c.link.interface->isInactive(); ms += 100) {
-            if (ms == 2000 || ms == 10000 || (ms && ms % 60000 == 0))
-                printf("axrpuck camera: %u pictures, %u broken\n", c.stream.good, c.stream.broken);
-            IOSleep(100);
-        }
-        __atomic_store_n(&c.lost, 1u, __ATOMIC_RELEASE);
-        closeLink(c.link);
-        closeLink(c.control);
-        for (unsigned i = 0; __atomic_load_n(&c.inFlight, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(10);
-        printf("axrpuck camera: off after %u pictures, %u transfers left\n", c.stream.good, c.inFlight);
-        if (c.inFlight) break;
+        const uint32_t payload = openCamera(c.usb, {1, 1, 30});     // 8 bits, 640 x 1026
+        if (!payload) {IOSleep(1000); continue;}
+        axrpuck_camera_reset(&c.usb.stream, payload);
+        if (!runCamera(c.usb, [] {return true;})) break;
         IOLockLock(c.lock);
         c.fresh = 0;        // a picture nobody took would be the first one of the next time, however old
         IOLockUnlock(c.lock);
@@ -575,13 +631,50 @@ void cameraThread(void *, wait_result_t) {
     }
     thread_terminate(current_thread());
 }
-void startCamera() {
+bool sameAsk(AxrpuckColorAsk a, AxrpuckColorAsk b) {return a.format == b.format && a.frame == b.frame && a.rate == b.rate;}
+void colorThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "glasses-color");
+    ColorCamera &c = *gColor;
+    for (;;) {
+        if (!cameraReady(c.usb)) {IOSleep(50); continue;}
+        if (!c.pictures) {
+            c.pictures = static_cast<uint8_t *>(IOMallocData(size_t(kColorPictures) * AXRPUCK_COLOR_ROOM));
+            if (!c.pictures || !cameraMemory(c.usb)) break;
+        }
+        IOLockLock(c.lock);
+        c.is = c.ask;
+        c.put = c.taken = c.count = 0;
+        c.usb.filling = c.pictures;
+        IOLockUnlock(c.lock);
+        const uint32_t payload = openCamera(c.usb, c.is);
+        if (!payload) {IOSleep(1000); continue;}
+        axrpuck_color_reset(&c.usb.stream, payload, AXRPUCK_COLOR_ROOM);
+        if (!runCamera(c.usb, [] {return sameAsk(gColor->ask, gColor->is);})) break;
+        IOSleep(200);
+    }
+    thread_terminate(current_thread());
+}
+void startCameras() {
+    thread_t thread = nullptr;
     gCamera = IOMallocType(Camera);        // zeroed
+    gCamera->usb.name = "camera";
+    gCamera->usb.streaming = 4;
+    gCamera->usb.endpoint = 0x83;
+    gCamera->usb.whole = cameraWhole;
     gCamera->head = static_cast<AxrpuckCameraHead *>(IOMallocZeroData(sizeof(AxrpuckCameraHead)));
     if (gCamera->head) gCamera->lock = IOLockAlloc();      // without the lock nothing starts and nobody reads
-    thread_t thread = nullptr;
     if (gCamera->lock && kernel_thread_start(cameraThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else printf("axrpuck camera: not started\n");
+    ColorCamera *const color = IOMallocType(ColorCamera);
+    color->usb.name = "color";
+    color->usb.streaming = 2;
+    color->usb.endpoint = 0x82;
+    color->usb.whole = colorWhole;
+    color->ask = {1, 1, 30};
+    color->lock = IOLockAlloc();
+    __atomic_store_n(&gColor, color, __ATOMIC_RELEASE);
+    if (color->lock && kernel_thread_start(colorThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else printf("axrpuck color: not started\n");
 }
 
 void worker(void *, wait_result_t) {
@@ -595,7 +688,7 @@ void worker(void *, wait_result_t) {
     gPlace.past = static_cast<AxrpuckPlaceFelt *>(IOMallocZeroData(AXRPUCK_PLACE_FELT * sizeof *gPlace.past));
     ok = ok && gMoments && gKept && gPlace.past;
     if (!ok) printf("axrpuck glasses: no memory\n");
-    else {startSound(); startCamera();}
+    else {startSound(); startCameras();}
     while (ok) {
         if (!openLink(gSync, 7, 0x86, 0x03) || !openLink(gImu, 8, 0x87, 0)) {
             closeLink(gSync);
@@ -689,7 +782,7 @@ static int glassesCamera SYSCTL_HANDLER_ARGS {
     if (!req->oldptr) return SYSCTL_OUT(req, nullptr, kBytes);
     if (req->oldlen < kBytes) return ENOMEM;
     if (__atomic_exchange_n(&c->busy, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
-    __atomic_store_n(&c->wantedNs, nowNs(), __ATOMIC_RELAXED);
+    __atomic_store_n(&c->usb.wantedNs, nowNs(), __ATOMIC_RELAXED);
     uint64_t deadline;
     clock_interval_to_deadline(500, kMillisecondScale, &deadline);
     int error = 0;
@@ -726,6 +819,122 @@ static int glassesCamera SYSCTL_HANDLER_ARGS {
     __atomic_store_n(&c->busy, 0u, __ATOMIC_RELEASE);
     return error;
 }
+// kern.axrpuck_color, for one root program at a time: the next picture of the colour camera, an AxrpuckColorHead and its bytes. Waits up to
+// half a second (EAGAIN). The camera goes off three seconds after the last call.
+static int glassesColor SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    ColorCamera *const c = __atomic_load_n(&gColor, __ATOMIC_ACQUIRE);
+    if (proc_suser(req->p)) return EPERM;
+    if (!c || !c->lock) return ENXIO;
+    constexpr size_t kBytes = sizeof(AxrpuckColorHead) + AXRPUCK_COLOR_ROOM;
+    if (!req->oldptr) return SYSCTL_OUT(req, nullptr, kBytes);
+    if (req->oldlen < kBytes) return ENOMEM;
+    if (__atomic_exchange_n(&c->busy, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
+    int error = 0;
+    if (req->newptr) {
+        AxrpuckColorAsk ask;
+        error = req->newlen == sizeof ask ? SYSCTL_IN(req, &ask, sizeof ask) : EINVAL;
+        if (!error && !((ask.format == 1 && ask.frame >= 1 && ask.frame <= 8) || (ask.format == 2 && ask.frame >= 1 && ask.frame <= 2))) error = EINVAL;
+        if (!error && (!ask.rate || ask.rate > 30)) error = EINVAL;
+        if (!error && !sameAsk(ask, c->ask)) {
+            IOLockLock(c->lock);
+            c->ask = ask;
+            c->taken = c->put;          // nothing of the old kind
+            IOLockUnlock(c->lock);
+        }
+    }
+    if (!error) {
+        __atomic_store_n(&c->usb.wantedNs, nowNs(), __ATOMIC_RELAXED);
+        uint64_t deadline;
+        clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+        IOLockLock(c->lock);
+        while (c->put == c->taken && !error)
+            if (IOLockSleepDeadline(c->lock, &c->put, deadline, THREAD_ABORTSAFE) != THREAD_AWAKENED && c->put == c->taken) error = EAGAIN;
+        const uint32_t at = c->taken % kColorPictures;
+        const AxrpuckColorHead head = c->head[at];
+        IOLockUnlock(c->lock);
+        // The slot stays this call's until `taken` moves on: the camera never fills the one after the last waiting picture's.
+        if (!error) error = SYSCTL_OUT(req, &head, sizeof head);
+        if (!error) error = SYSCTL_OUT(req, c->pictures + size_t(at) * AXRPUCK_COLOR_ROOM, head.bytes);
+        IOLockLock(c->lock);
+        if (error != EAGAIN && c->put != c->taken) ++c->taken;
+        IOLockUnlock(c->lock);
+    }
+    __atomic_store_n(&c->busy, 0u, __ATOMIC_RELEASE);
+    return error;
+}
+// kern.axrpuck_room: the same program writes a decoded picture (AXRPUCK_ROOM_BYTES), or one byte when there will be no more, which wipes
+// them. wakeboardd alone reads them, each once: waits up to half a second for the next (EAGAIN). In memory only.
+struct Room {IOLock *lock; uint8_t *writing, *ready, *reading; uint32_t fresh, writer, reader;};
+static Room gRoom;
+static int glassesRoom SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    Room &r = gRoom;
+    static const char kReader[] = "com.apple.private.PolarisSystemTransition.access";
+    if (req->newptr) {
+        if (proc_suser(req->p)) return EPERM;
+        if (req->newlen != 1 && req->newlen != AXRPUCK_ROOM_BYTES) return EINVAL;
+        if (__atomic_exchange_n(&r.writer, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
+        int error = 0;
+        if (!r.lock) {
+            uint8_t *const memory = static_cast<uint8_t *>(IOMallocZeroData(3 * size_t(AXRPUCK_ROOM_BYTES)));
+            IOLock *const lock = memory ? IOLockAlloc() : nullptr;
+            if (lock) {
+                r.writing = memory;
+                r.ready = memory + AXRPUCK_ROOM_BYTES;
+                r.reading = memory + 2 * size_t(AXRPUCK_ROOM_BYTES);
+                __atomic_store_n(&r.lock, lock, __ATOMIC_RELEASE);
+            } else {
+                if (memory) IOFreeData(memory, 3 * size_t(AXRPUCK_ROOM_BYTES));
+                error = ENOMEM;
+            }
+        }
+        if (!error && req->newlen == 1) {
+            IOLockLock(r.lock);
+            r.fresh = 0;
+            bzero(r.ready, AXRPUCK_ROOM_BYTES);
+            IOLockUnlock(r.lock);
+            bzero(r.writing, AXRPUCK_ROOM_BYTES);
+            if (!__atomic_exchange_n(&r.reader, 1u, __ATOMIC_ACQUIRE)) {
+                bzero(r.reading, AXRPUCK_ROOM_BYTES);
+                __atomic_store_n(&r.reader, 0u, __ATOMIC_RELEASE);
+            }
+        } else if (!error && !(error = SYSCTL_IN(req, r.writing, AXRPUCK_ROOM_BYTES))) {
+            IOLockLock(r.lock);
+            uint8_t *const other = r.ready;
+            r.ready = r.writing;
+            r.writing = other;
+            r.fresh = 1;
+            IOLockWakeup(r.lock, &r.fresh, false);
+            IOLockUnlock(r.lock);
+        }
+        __atomic_store_n(&r.writer, 0u, __ATOMIC_RELEASE);
+        return error;
+    }
+    if (!IOTaskHasEntitlement(current_task(), kReader)) return EPERM;
+    IOLock *const lock = __atomic_load_n(&r.lock, __ATOMIC_ACQUIRE);
+    if (!lock) return EAGAIN;
+    if (!req->oldptr || req->oldlen < AXRPUCK_ROOM_BYTES) return EINVAL;
+    if (__atomic_exchange_n(&r.reader, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
+    uint64_t deadline;
+    clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+    int error = 0;
+    IOLockLock(lock);
+    while (!r.fresh && !error)
+        if (IOLockSleepDeadline(lock, &r.fresh, deadline, THREAD_ABORTSAFE) != THREAD_AWAKENED && !r.fresh) error = EAGAIN;
+    if (!error) {
+        uint8_t *const other = r.reading;
+        r.reading = r.ready;
+        r.ready = other;
+        r.fresh = 0;
+    }
+    IOLockUnlock(lock);
+    if (!error) error = SYSCTL_OUT(req, r.reading, AXRPUCK_ROOM_BYTES);
+    __atomic_store_n(&r.reader, 0u, __ATOMIC_RELEASE);
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_room, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, glassesRoom, "S", "");
+
 // kern.axrpuck_place, written by the same program: an AxrpuckPlaceResult.
 static int glassesPlace SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -749,6 +958,7 @@ static int glassesPlace SYSCTL_HANDLER_ARGS {
     __atomic_store_n(&writing, 0u, __ATOMIC_RELEASE);
     return 0;
 }
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_color, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesColor, "S", "");
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_place, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, nullptr, 0, glassesPlace, "S", "");
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_camera, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesCamera, "S", "");
 

@@ -83,3 +83,5 @@ niobe-necp-signing-identifier.patch
 niobe-arkitd.patch
 # Apps from the Mac are not a part of the system: visionOS asks before they get hands or cameras.
 niobe-outside-apps.patch
+# royad with 4.2 seconds for a screenshot's first picture, made from the system's own and the add-on's delta.
+niobe-royad-addon.patch

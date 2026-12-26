@@ -1278,6 +1278,38 @@ static void test_layer_move(void) {
     axrpuck_layer_move(&drawn, &drawn, 0.03f, tangents, 0, &m);
     for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) assert(fabsf(m.at[i][k] - (i == k)) < 1e-5f && fabsf(m.shift[i]) < 1e-6f);
 }
+/* A thing in the room, seen by the eye and by the camera: the factory's own transform of the right eye into the camera is the judge. */
+static void test_room(void) {
+    const float tangents[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f};
+    const float eye[4] = {-0.000225f, -0.004876f, -0.015878f, 0.999862f}, place[3] = {0.031870f, 0.015727f, -0.036706f};     /* JPL */
+    float jpl[3][3], uv[2], from[2];
+    axrpuck_view_matrix(eye, jpl);
+    const float level[4] = {0, 0, 0, 1};
+    axrpuck_room_view v;
+    axrpuck_room_look(level, level, 0.0314925f, tangents, 2, &v);
+    for (int n = 0; n < 9; n++) {
+        uv[0] = 0.5f * (float)(n % 3); uv[1] = 0.5f * (float)(n / 3);        /* to the corners: the part there is covers the eye */
+        const float x = (-tangents[0] + uv[0] * (tangents[0] + tangents[1])) * 2, y = (-tangents[2] + uv[1] * (tangents[2] + tangents[3])) * 2, at[3] = {x, y, 2};
+        float p[3];
+        for (int i = 0; i < 3; i++) p[i] = place[i] + jpl[0][i] * at[0] + jpl[1][i] * at[1] + jpl[2][i] * at[2];
+        const float flat = hypotf(p[0], p[1]), a = atan2f(flat, p[2]), s = a * a;
+        const float bent = a * (1 + 0.35959877f * s - 0.32440686f * s * s + 1.16763906f * s * s * s - 0.82427505f * s * s * s * s);
+        const float want[2] = {951.069127f * (bent * p[0] / flat - 0.00509575f) + 1000.059160f, 951.499815f * (bent * p[1] / flat - 0.00169641f) + 758.795202f};
+        assert(axrpuck_room_seen(&v, uv, from));
+        assert(fabsf(from[0] * AXRPUCK_ROOM_WIDE + AXRPUCK_ROOM_LEFT - want[0]) < 9 && fabsf(from[1] * (AXRPUCK_ROOM_HIGH + 1) - 1 + AXRPUCK_ROOM_TOP - want[1]) < 9);        /* the eyes are turned by 0.3 degrees against the head */
+    }
+    /* The head turned to the left by 10 degrees since: what was in the middle is to the right of it now. */
+    const float turned[4] = {0, sinf(0.0872665f), 0, cosf(0.0872665f)};
+    uv[0] = uv[1] = 0.5f;
+    axrpuck_room_seen(&v, uv, from);
+    const float before = from[0];
+    axrpuck_room_look(turned, level, 0.0314925f, tangents, 2, &v);
+    assert(axrpuck_room_seen(&v, uv, from) && from[0] < before - 0.105f && from[0] > before - 0.15f);
+    /* Turned about its own line of sight and back: nothing moves when both are the same. */
+    float again[2];
+    axrpuck_room_look(turned, turned, 0.0314925f, tangents, 2, &v);
+    assert(axrpuck_room_seen(&v, uv, again) && fabsf(again[0] - before) < 1e-4f);
+}
 static void test_places(void) {
     static axrpuck_places_t s;
     float p[3];
@@ -1421,6 +1453,7 @@ int main(void) {
     test_hand_menu();
     test_layer_turn();
     test_layer_move();
+    test_room();
     test_places();
     test_light();
     test_frames();

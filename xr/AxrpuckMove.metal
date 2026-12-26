@@ -84,3 +84,22 @@ kernel void depth_small(depth2d_array<float> from [[texture(0)]], texture2d<floa
         for (int x = -1; x <= 1; ++x) nearest = max(nearest, from.read(uint2(clamp(int2(at.xy * 4 + 2) + int2(x, y) * 4, int2(0), last)), at.z));
     to.write(float4(nearest), uint2(at.x, at.y + at.z * rows));
 }
+
+// AxrpuckRoomDraw.h: one eye of the finished picture with the room behind it. The camera's lens as in axrpuck_room_seen.
+struct RoomView {float4 at[3]; float4 lens, bend, more;};
+static float3 light_of(float3 c) {return select(pow((c + 0.055f) / 1.055f, 2.4f), c / 12.92f, c <= 0.04045f);}
+static float3 code_of(float3 c) {return select(1.055f * pow(max(c, 0.0f), 1 / 2.4f) - 0.055f, c * 12.92f, c <= 0.0031308f);}
+fragment float4 room_fragment(Corner in [[stage_in]], constant RoomView &v [[buffer(0)]], constant uint &left [[buffer(1)]],
+                              texture2d<float> drawn [[texture(0)]], texture2d<float> room [[texture(1)]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    const float4 c = drawn.read(uint2(in.position.xy) + uint2(left, 0));
+    const float3 uv = float3(in.uv, 1), p = float3(dot(v.at[0].xyz, uv), dot(v.at[1].xyz, uv), dot(v.at[2].xyz, uv));
+    const float flat = length(p.xy), a = atan2(flat, p.z), s = a * a;
+    const float bent = a * (1 + s * (v.bend.x + s * (v.bend.y + s * (v.bend.z + s * v.bend.w))));
+    const float2 from = v.lens.xy * (p.xy * (flat > 1e-6f ? bent / flat : 1.0f) + v.more.xy) + v.lens.zw;
+    const bool inside = a < 0.9f && all(from >= float2(0, 1.5f / room.get_height()) && from <= 1);     // the first row is no picture
+    const float3 behind = inside ? room.sample(smooth, from, level(0)).rgb : float3(0);      // light: the texture is an sRGB one
+    const float left_over = 1 - saturate(c.a);
+    if (v.more.z > 0) return float4(code_of(light_of(saturate(c.rgb)) + behind * left_over), 1);
+    return float4(c.rgb + behind * left_over, 1);
+}

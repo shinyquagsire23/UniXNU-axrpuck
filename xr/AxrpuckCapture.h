@@ -16,7 +16,7 @@ typedef void (*vp_fn_tap_add_texture_t)(void *channel, id texture);
 static vp_fn_tap_add_texture_t s_tap_add_texture = NULL;
 static struct {id pictures[VP_CAPTURE_PICTURES]; id told_for; uintptr_t width, height; uint32_t next; bool failed;} s_capture;
 
-static id vp_capture_new_picture(id device, uintptr_t format, uintptr_t width, uintptr_t height) {
+static id vp_capture_new_picture(id device, uintptr_t format, uintptr_t width, uintptr_t height, bool drawn) {
     void *(*const create)(id) = (void *(*)(id))dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
     void (*const release)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "CFRelease");
     if (!create || !release) return nil;
@@ -35,15 +35,28 @@ static id vp_capture_new_picture(id device, uintptr_t format, uintptr_t width, u
     if (!surface) return nil;
     id descriptor = ((id (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, bool))objc_msgSend)(
         (id)objc_getClass("MTLTextureDescriptor"), sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), format, width, height, false);
-    vp_set_u(descriptor, "setUsage:", 5);      /* read and drawn to */
+    /* Read, and drawn to if so: the driver may keep a drawn one compressed elsewhere, and then does not see what a program writes here. */
+    vp_set_u(descriptor, "setUsage:", drawn ? 5 : 1);
     id picture = ((id (*)(id, SEL, id, void *, uintptr_t))objc_msgSend)(device, sel_registerName("newTextureWithDescriptor:iosurface:plane:"),
                                                                            descriptor, surface, 0);
     release(surface);
     return picture;
 }
 
-/* After the finished picture was drawn: the picture recorders get instead of it, or nil. */
-static id vp_capture_picture(uint8_t *hmd, void *metal_ctx, id finished) {
+#include "AxrpuckRoomDraw.h"
+
+/* Whether recorders are told of this picture. The byte + 0x4c of each of the five (0x50 bytes) is 1 until it was sent the display's data, and
+ * those with its lowest bit are left out; 3 is only that. */
+static void vp_capture_pause(uint8_t *hmd, bool pause) {
+    for (size_t i = 0; i < 5; i++) {
+        uint8_t *recorder = hmd + 0xd0 + i * 0x50u;
+        if (pause && *(void **)recorder != NULL && recorder[0x4c] == 0) recorder[0x4c] = 3;
+        if (!pause && recorder[0x4c] == 3) recorder[0x4c] = 0;
+    }
+}
+
+/* After the finished picture was drawn, for the head's orientation `shown`: the picture recorders get instead of it, or nil. */
+static id vp_capture_picture(uint8_t *hmd, void *metal_ctx, id finished, const float *shown) {
     if (!s_tap_add_texture || s_capture.failed || !finished) return nil;
     void *pool = objc_autoreleasePoolPush();
     id picture = nil;
@@ -52,7 +65,7 @@ static id vp_capture_picture(uint8_t *hmd, void *metal_ctx, id finished) {
         s_capture.height = (uintptr_t)vp_send(finished, "height");
         for (size_t i = 0; i < VP_CAPTURE_PICTURES && !s_capture.failed; i++) {
             s_capture.pictures[i] = vp_capture_new_picture(vp_send(finished, "device"), (uintptr_t)vp_send(finished, "pixelFormat"),
-                                                           s_capture.width, s_capture.height);
+                                                           s_capture.width, s_capture.height, true);
             s_capture.failed = s_capture.pictures[i] == nil;
         }
         vp_xr_log("capture: %u pictures of %lux%lu %s", VP_CAPTURE_PICTURES, (unsigned long)s_capture.width, (unsigned long)s_capture.height,
@@ -68,20 +81,26 @@ static id vp_capture_picture(uint8_t *hmd, void *metal_ctx, id finished) {
     const uint64_t recorders = *(const uint64_t *)(hmd + 0xd0 + 0x190);
     if (recorders != s_recorders) {
         vp_xr_log("capture: %llu recorders", (unsigned long long)recorders);
+        if (!s_recorders != !recorders) vp_room_want(recorders != 0, vp_send(finished, "device"));
         s_recorders = recorders;
     }
-    if (!s_capture.failed && recorders != 0) {
+    const bool wait = recorders != 0 && vp_room_wait();
+    vp_capture_pause(hmd, wait);
+    if (!s_capture.failed && recorders != 0 && !wait) {
         id queue = *(id *)((uint8_t *)metal_ctx + 0x18u);
         id commands = queue ? ((id (*)(id, SEL))objc_msgSend)(queue, s_sel_commandBuffer) : nil;
-        id blit = commands ? ((id (*)(id, SEL))objc_msgSend)(commands, s_sel_blitCommandEncoder) : nil;
+        id to = s_capture.pictures[s_capture.next++ % VP_CAPTURE_PICTURES];
+        const bool room = commands && vp_room_draw(commands, finished, to, s_capture.width, shown);
+        id blit = commands && !room ? ((id (*)(id, SEL))objc_msgSend)(commands, s_sel_blitCommandEncoder) : nil;
         if (blit) {
-            id to = s_capture.pictures[s_capture.next++ % VP_CAPTURE_PICTURES];
             /* The right eye: royad asks for that one first. */
             ((void (*)(id, SEL, id, uintptr_t, uintptr_t, vp_mtl_triple_t, vp_mtl_triple_t, id, uintptr_t, uintptr_t, vp_mtl_triple_t))objc_msgSend)(
                 blit, sel_registerName("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
                 finished, 0, 0, (vp_mtl_triple_t){s_capture.width, 0, 0}, (vp_mtl_triple_t){s_capture.width, s_capture.height, 1},
                 to, 0, 0, (vp_mtl_triple_t){0, 0, 0});
             ((void (*)(id, SEL))objc_msgSend)(blit, s_sel_endEncoding);
+        }
+        if (blit || room) {
             ((void (*)(id, SEL))objc_msgSend)(commands, s_sel_commit);
             picture = to;
         }

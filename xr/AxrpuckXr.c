@@ -1646,7 +1646,8 @@ static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
 
     s_metal_end_capture_scope(hmd + 0x36d0);
     if (!moved) vp_stamp_rendered_pose(desc, hmd + 0x36d0, dst_tex, iosurface, aligned ? &aligned_stamp : NULL);
-    id captured = arg3_22 == 0 ? vp_capture_picture(hmd, hmd + 0x36d0, dst_tex) : nil;      /* arg3_22: protected pictures */
+    const float *const shown = moved ? plan.stamp.head_quat : aligned ? aligned_stamp.head_quat : NULL;
+    id captured = arg3_22 == 0 ? vp_capture_picture(hmd, hmd + 0x36d0, dst_tex, shown) : nil;      /* arg3_22: protected pictures */
     if (captured) *(id *)(desc + 0x300) = captured;
     s_v201_submit_surface(hmd + 0x3770, iosurface, present_ticks);
 

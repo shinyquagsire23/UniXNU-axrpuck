@@ -1,0 +1,36 @@
+niobe-royad-addon.patch: screenshots wait for the glasses' colour camera.
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9711,6 +9711,24 @@
+ 	}
+ }
+ 
++/* royad, which takes screenshots, with more patience for the first picture (scripts/build-axrpuck-royad.py): made like bluetoothd, over its
++ * own directory. An add-on without it leaves the system's. */
++#define NIOBE_ROYAD "/private/var/ngpu/royad"
++#define NIOBE_ROYAD_HOME "/System/Library/PrivateFrameworks/Roya.framework/royad"
++
++static void
++niobe_bridge_royad(proc_t p, user_addr_t scratch)
++{
++	static const char source[] = NIOBE_ROYAD "/bin", point[] = NIOBE_ROYAD_HOME;
++	volatile int stage = 0, status = 0;
++	int error = niobe_addon_delta(NIOBE_ROYAD "/royad.delta", NIOBE_ROYAD_HOME "/royad", NIOBE_ROYAD "/bin/royad", vfs_context_current());
++	if (!error) {
++		native_gpu_addon_mount(p, scratch, 0x600, source, sizeof(source), point, sizeof(point), NIOBE_ROYAD_HOME "/default.metallib",
++		    NIOBE_ROYAD_HOME "/AxrpuckRoyad.runtime", &stage, &status);
++	}
++	printf("niobe bridge: royad %s (%d), mount stage %d status %d\n", error ? "not made, the system's own stays" : "ready", error, stage, status);
++}
++
+ static int
+ niobe_bridge_volumes(proc_t p, user_addr_t scratch)
+ {
+@@ -9730,6 +9748,7 @@
+ 		axrpuck_display_publish(); /* the DSP that finds the display has its firmware now */
+ 		niobe_bridge_audio(p, scratch);
+ 		niobe_bridge_bluetooth(p, scratch);
++		niobe_bridge_royad(p, scratch);
+ 		niobe_bridge_launchd_disable(p, scratch);
+ 		niobe_bridge_feature_flags(p, scratch);
+ 	}
