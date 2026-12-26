@@ -9,7 +9,9 @@
  * at + 0x190 of it. The announcements are cleared when the display starts anew, which also gives the display new pictures. Every picture
  * is told to every recorder; royad takes as many a second as its DefaultVideoFPS says (tools/puck_apps/installer.m sets it). */
 
-#define VP_CAPTURE_PICTURES 4u
+/* One is drawn for each of the display's 72 pictures a second, so with eight a recorder has 111 ms before the one it was told of is drawn
+ * over. With four (56 ms) royad was sometimes later, and 2 of 250 pictures of a film were ahead of the next. */
+#define VP_CAPTURE_PICTURES 8u
 
 typedef struct {uintptr_t x, y, z;} vp_mtl_triple_t;
 typedef void (*vp_fn_tap_add_texture_t)(void *channel, id texture);
