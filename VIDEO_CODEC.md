@@ -76,8 +76,8 @@ Nothing here writes flash, fuses, NV or PMIC registers. "Reset" = gone after any
 
 | Action | Gate | Android source | Who else uses it | Lasts |
 | --- | --- | --- | --- | --- |
-| RPMh vote `mxc.lvl` at SVS (128) | `vpu=1x` | `videocc-niobe.c` 78-83, 219-225 | camera, compute DSP, EVA; none of them runs under UniXNU | until reset |
-| RPMh vote `mmcx.lvl` at SVS (128) | `vpu=1x` | as above; DT 1562 | camera and EVA; our display uses `dcx.lvl` instead | until reset |
+| RPMh vote `mxc.lvl` at NOM (256) | `vpu=1x` | `videocc-niobe.c` 78-83, 219-225 | camera, compute DSP, EVA; none of them runs under UniXNU | until reset |
+| RPMh vote `mmcx.lvl` at NOM (256); SVS (128) would do for 1014 MHz | `vpu=1x` | as above; DT 1562 | camera and EVA; our display uses `dcx.lvl` instead | until reset |
 | Bus vote `MM1` on | `vpu=1x` | `niobe.c` 2053 | camera, EVA | until reset |
 | Memory votes `MC0`, `SH0`: at least 4 GB/s for the VPU; the largest of display, CPUs and VPU is sent, so nobody's falls | `vpu=1x` | `msm_vidc_niobe.c` 2816 | display, CPUs, GPU | until reset |
 | Clocks and power domains of section 2 | `vpu=2x` | section 2 | nobody: EVA's half is not touched | domains, PLL and bus clock off after use; the five always-on clocks until reset |
@@ -86,9 +86,8 @@ Nothing here writes flash, fuses, NV or PMIC registers. "Reset" = gone after any
 | SCM: `MEM_PROTECT_VIDEO_VAR` (service 0x0c, command 8) with 0, 0x25800000, 0x01000000, 0x24800000: which of the VPU's bus addresses are protected content | `vpu=4x` | Linux `qcom_scm_mem_protect_video_var`; ko | - | until reset (**inferred**) |
 | SCM: `SET_REMOTE_STATE` (service 1, command 0x0a) 0 or 1: the VPU's processor suspended or resumed | step 6, `vpu=4x` | Linux `qcom_scm_set_remote_state`; ko | - | until the opposite call, shutdown or reset |
 
-One point needs a decision: a vote replaces what the same voter (the CPUs) voted before. The boot firmware may have voted `mmcx.lvl` or `mxc.lvl`
-higher, and that value cannot be read back. Nothing of ours is known to depend on it. To be on the safe side, the first boot could ask for NOM (256)
-instead, at the price of power.
+A vote replaces what the same voter (the CPUs) voted before. The boot firmware may have voted `mmcx.lvl` or `mxc.lvl` higher than SVS, and that value
+cannot be read back. Nothing of ours is known to depend on it, but both votes are at nominal to be on the safe side, at the price of some power.
 
 ## 4. How visionOS reaches it
 
@@ -115,7 +114,6 @@ The parts missing or weak in QcomIris's encoder path:
 
 | Gap | Effect | Suggestion |
 | --- | --- | --- |
-| Properties set in one message (`emul`) are answered with success and dropped | a bit rate or key frame interval set that way is lost: recordings with the default rate | fix upstream; first thing to look at when a file is too large or too coarse |
 | Takes 420v and 420f only | VideoToolbox converts BGRA first (**inferred**); its cost here is **unknown** | measure; let the compositor's capture deliver 420v |
 | Each picture is copied by the CPU: 3.5 MB at 1920x1200, 0.3 GB/s at 90 | CPU time on a puck with little to spare | map the surface as the decoder path can (`vt-direct`) |
 | 8 bits only; `xf20` is converted, HDR lost | visionOS's "high quality" capture preference asks for 10 bits | leave that preference off |
@@ -174,6 +172,19 @@ The firmware is tried once for each boot in steps 5 and 6. In step 7 the driver 
 Suspects, in this order, if the firmware does not start in boot 5: the device windows that niobe's own driver gives it (power controller at 0x0aae0000, timer at
 0x17421000; each a page, at 0xffae0000 and 0xffade000 of its bus), then the presets. Qualcomm's code calls the windows optional "for backward
 compatibility". Mapping the timer and the power controller for the VPU is a new thing to review, so it is not prepared as a switch.
+
+Done so far: step 1 on 2026-12-26 (image 468). GCC AHB `0x80000000`, XO `0x80000000`, AXI0 `0x80200000`: the clock controller is not clocked; `MM1` is in
+the command database (unit 2350000, width 64); streams `0x1980` and `0x1987` are free; the file is 2405064 bytes, 22 segments, `0x800000` in memory.
+Step 2 on 2026-12-26 (image 470): all four votes 0, display and USB as before. Step 3 on 2026-12-26 (image 471): `controller on at 1014 MHz`, `core on`,
+core power `0x2`, interrupts 0 with mask `0x7f`, `off again: 0`.
+Step 4 on 2026-12-26 (image 472): both streams live in bank 7, 0. Step 5 on 2026-12-26 (image 473): `firmware runs`, the initialization answered, `shut down`,
+firmware test 0. The version came too late to be shown. The fault it printed (`0x400`) was none: the register names the table format even without a fault.
+Step 6 on 2026-12-26 (image 474): `video-firmware.3.4.1`, suspended after the pause, resumed, shut down, 0.
+Step 7 on 2026-12-26 (images 475 to 491, `vpu=77`), with changes of ours to QcomIris (key frame interval and other properties set together, HEVC level list,
+encoder found by its name, answers held back while the queue is full): films of 60 pictures at 1920x1080 in H.264, HEVC, HEVC with 10 bits, VP9 and
+AV1 decode to the same bytes as in software; H.264 and HEVC encode 90 of 90 pictures, at least 47.7 and 51.5 dB against the original. The Photos app plays a
+recording in the right colours, and the screen recorder writes HEVC with 36 pictures a second and sound. Known: at the end of most sessions the firmware is
+waited for about a second (`dfin`), without visible harm.
 
 ## 8. Open
 

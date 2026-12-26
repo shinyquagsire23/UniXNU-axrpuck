@@ -40,7 +40,7 @@ limits = ["Tethered only: nothing is installed to flash."]
 next_action = ["Publish the firmware platform packages."]
 evidence = [
   { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "First firmware boots, payload discovery and the Android chainload." },
-  { kind = "source", reference = "proprietary-files.txt", result = "Names the optional radio files a user takes from their own puck; none is pinned or included." },
+  { kind = "source", reference = "proprietary-files.txt", result = "Names the optional radio and video processor files a user takes from their own puck; none is pinned or included." },
 ]
 
 [[area]]
@@ -74,6 +74,7 @@ completion = ["All hand-off regions are accounted for and XNU allocates only fro
 limits = ["Memory outside the 10 GiB window serves only the GPU, 1 GiB of it: mapping 2 GiB is refused."]
 next_action = ["Let XNU adopt the rest of the memory outside its window."]
 evidence = [
+  { kind = "source", reference = "package/AxrpuckSmmu.cpp", result = "A bank can serve several streams of one master, over tables that change while it runs. Both streams of the video processor share one since 2026-12-26, beside the display's and USB's; 4000 random states gave the same registers as before for the others." },
   { kind = "source", reference = "package/AxrpuckSmmu.cpp", result = "Board SMMU domains." },
   { kind = "source", reference = "patches/xnu-12377/niobe-kmem-shared-range.patch", result = "Kernel map split that leaves room for GPU buffers." },
   { kind = "source", reference = "patches/xnu-12377/niobe-memory-window.patch", result = "Bootstrap tables and address space for a 10 GiB window." },
@@ -92,6 +93,7 @@ completion = ["XNU mounts the visionOS root and Data without touching UFS."]
 limits = ["Needs a tethered host; loading the shared cache dominates boot time.", "No on-device storage."]
 next_action = ["Speed up the block bridge."]
 evidence = [
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/iokit/QcomUsbBlock.cpp", result = "The buffer for pictures sent to the host is sized anew for each request. It was kept from the first one, and a larger picture later stopped the kernel (2026-12-26); fetched since at several sizes." },
   { kind = "source", reference = "patches/xnu-12377/niobe-usb-block-start.patch", result = "Starts the USB block bridge before root matching." },
   { kind = "source", reference = "patches/xnu-12377/niobe-apps-trust.patch", result = "Trust modules at run time with apps=1. On 2026-12-25 an ad-hoc signed app sent over the link was installed and ran, also after a restart." },
   { kind = "source", reference = "patches/xnu-12377/niobe-necp-signing-identifier.patch", result = "2026-12-25: with an outside app installed, visionOS 27 adds a network rule that has a signing identifier and no program UUID. XNU read the identifier only beside a UUID, so the rule cut every program off the local network, the glasses' USB network link too. Fixed: the app stays refused, other programs get through (seen on the device with 111 rules loaded)." },
@@ -113,6 +115,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
   { kind = "source", reference = "xr/AxrpuckMove.h", result = "Composite that follows the head's place. Measured 2026-12-25 with a made-up head swinging 5 cm either way at 1.5 Hz: Settings, 2 m away, goes 41.3 px either way, as when it is drawn there (41.4), and is right 52 ms after its pose, when it is lit. The GPU needs about 2 ms for it. Geometry checked by test_layer_move, test_places and test_light in xr/tests." },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The hand menu on an open palm and its back, through visionOS's own input handler, placed as Apple's input session does; a pinch presses it wherever the fingers are. The gesture came up with a real hand on 2026-12-25; the placement and the press were worn and confirmed on 2026-12-26." },
+  { kind = "source", reference = "xr/AxrpuckCapture.h", result = "One eye as a picture of its own for visionOS's recorders. On 2026-12-26 screenshots showed the whole view, transparent where nothing is drawn, and a screen recording of 15.7 s had 464 pictures, evenly apart, with sound." },
   { kind = "source", reference = "xr/AxrpuckKnuckles.h", result = "The joints the hand menu hangs on, from the program that feeds the poses." },
   { kind = "source", reference = "xr/AxrpuckOrigin.h", result = "Reads where visionOS puts an app's space, for the service that gives apps their hands; joints were in place with the head more than a metre away and turned by 40 degrees, and on real hands on 2026-12-26." },
   { kind = "source", reference = "xr/AxrpuckOrigins.h", result = "The memory those places are shared in." },
@@ -196,7 +199,7 @@ evidence = [
 
 [[area]]
 id = "video"
-status = "planned"
+status = "implemented"
 components = []
 paths = ["package/AxrpuckVideo*", "package/NiobeVideo.h", "package/tests/video_host.c", "package/tests/smmu_host.cpp", "scripts/axrpuck_video.py", "scripts/check-video-host.py", "scripts/stage-video-firmware.py", "VIDEO_CODEC.md"]
 inputs = ["The video processor at 0x0aa00000 (Qualcomm iris3, four pipes), its clock controller at 0x0aaf0000, streams 0x1980 and 0x1987, SPI 174.", "vpu33_4v.mbn of the user's own puck."]
@@ -204,11 +207,14 @@ configuration = ["Off by default. vpu=N: the last digit is the step, the digits 
 procedure = ["Run scripts/check-video-host.py and scripts/axrpuck_video.py, then the boots of VIDEO_CODEC.md section 7 in their order."]
 findings = ["The block is SM8550's generation; its sleep clock register moved to 0x8150, and SM8550's offset is not a listed register here.", "visionOS's VideoToolbox uses the paravirtualized codecs whenever the kernel offers AppleVideoToolboxParavirtualizationDriver; it checks nothing else."]
 completion = ["Safari plays a video and a screen recording is written with the video processor."]
-limits = ["Never run on the device.", "No protected content, no 10-bit encoding."]
-next_action = ["Review the votes of VIDEO_CODEC.md section 3, then boot step 1."]
+limits = ["No protected content, no 10-bit encoding.", "The encoder takes 420v and 420f only, and the CPU copies each picture.", "Needs changes to QcomIris that are not upstream yet; a kernel linked with it contains GPL-2.0 code."]
+next_action = ["Offer the QcomIris changes upstream; find out why the end of a session waits a second."]
 evidence = [
   { kind = "source", reference = "VIDEO_CODEC.md", result = "Hardware with sources, review list, path through visionOS and plan of the first boots." },
   { kind = "source", reference = "package/tests/video_host.c", result = "Host tests of the clock and power sequences against a register model." },
+  { kind = "source", reference = "package/AxrpuckVideo.cpp", result = "Votes for both rails are never below nominal (256). All seven steps of VIDEO_CODEC.md passed on 2026-12-26." },
+  { kind = "source", reference = "package/AxrpuckVideoIris.cpp", result = "On 2026-12-26 five test films (H.264, HEVC, HEVC with 10 bits, VP9, AV1) decoded to the same bytes as in software, and H.264 and HEVC encoded 90 of 90 pictures (47.7 and 51.5 dB at least). The fault register's table format bits are no fault." },
+  { kind = "source", reference = "scripts/axrpuck_video.py", result = "Takes a QcomIris checkout with changes on top of the pinned revision, and says how many." },
 ]
 
 [[area]]
@@ -242,7 +248,7 @@ limits = ["No battery reporting, charge control or sleep."]
 next_action = ["Find why the battery drains on wall power."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckThermal.cpp", result = "Temperature sensors and fan control." },
-  { kind = "source", reference = "package/AxrpuckAdsp.cpp", result = "ADSP start and the RPMh votes for rails, bandwidth and memory speed." },
+  { kind = "source", reference = "package/AxrpuckAdsp.cpp", result = "ADSP start and the RPMh votes for rails, bandwidth and memory speed. Also loads the video processor's firmware (PAS 9) and makes its memory votes; one SCM call at a time. In use together with the ADSP, the display and USB on 2026-12-26." },
 ]
 
 [[area]]

@@ -28,6 +28,8 @@ namespace {
 // 1014 MHz: the VPU's core at 338 MHz, the highest rate at which both rails need only their middle level (SVS). By the vendor's load
 // formula it carries an encoder at 3840x2160 and 60 pictures a second.
 constexpr uint32_t kRate = 1014;
+// Our vote replaces the one the boot firmware may have made for these rails, which cannot be read: never below nominal.
+constexpr uint32_t kLeastLevel = 256;
 constexpr uint32_t kMemoryKBps = 4000000;   // both ways, for one 4K stream or the puck's screen at 90 pictures a second
 AxrpuckWindow gCc, gVpu;
 unsigned argument() {
@@ -114,14 +116,15 @@ extern "C" int axrpuck_video_votes(void) {
     static bool made;
     if (made) return 0;   // the callers are serialized: this file's thread, then the driver's lock
     const struct niobe_video_rate *rate = niobe_video_rate(kRate);
+    const uint32_t mxc = rate->mxc > kLeastLevel ? rate->mxc : kLeastLevel, mmcx = rate->mmcx > kLeastLevel ? rate->mmcx : kLeastLevel;
     if (!axrpuck_video_allowed(AXRPUCK_VPU_ALLOW_RAILS)) {
-        printf("axrpuck vpu: would vote mxc.lvl %u, mmcx.lvl %u, bus MM1 on, memory %u kBps; not allowed (vpu=1x)\n", rate->mxc, rate->mmcx, kMemoryKBps);
+        printf("axrpuck vpu: would vote mxc.lvl %u, mmcx.lvl %u, bus MM1 on, memory %u kBps; not allowed (vpu=1x)\n", mxc, mmcx, kMemoryKBps);
         return -EPERM;
     }
     // The memory rail before the logic's. -19: the DSP's thread has not mapped RPMh yet (adsp=2).
     int rc = -ENODEV;
-    for (unsigned tries = 0; tries < 60 && (rc = axrpuck_rpmh_vote("mxc.lvl", 1, rate->mxc, 0)) == -ENODEV; ++tries) IOSleep(500);
-    if (!rc) rc = axrpuck_rpmh_vote("mmcx.lvl", 1, rate->mmcx, 0);
+    for (unsigned tries = 0; tries < 60 && (rc = axrpuck_rpmh_vote("mxc.lvl", 1, mxc, 0)) == -ENODEV; ++tries) IOSleep(500);
+    if (!rc) rc = axrpuck_rpmh_vote("mmcx.lvl", 1, mmcx, 0);
     if (!rc) rc = axrpuck_rpmh_bcm_vote("MM1", 0, 0, 1);
     if (!rc) rc = axrpuck_memory_vote(2, kMemoryKBps, kMemoryKBps);
     if (rc) {printf("axrpuck vpu: votes failed (%d)\n", rc); return rc > 0 ? -rc : rc;}

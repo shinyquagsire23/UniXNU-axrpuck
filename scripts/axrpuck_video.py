@@ -2,7 +2,7 @@
 """The puck's video processor objects for the kernel archive (imported by build-axrpuck-gpu.py).
 
 The board's own file (package/AxrpuckVideo.cpp) is always built; it does nothing without the boot argument vpu. The driver is linked only
-when its checkout is named, at the revision below:
+when its checkout is named, at the revision below or with changes of one's own on top:
   AXRPUCK_IRIS          https://github.com/UniXNU/QcomIris   GPL-2.0-only parts. Run its tools/fetch-sources.py first; this script fetches
                         nothing. A kernel with it is for the puck's owner and is not passed on.
   AXRPUCK_IRIS_ENCODER  1: with the encoder (the driver's QCOM_IRIS_ENABLE_ENCODER), otherwise the decoder alone
@@ -38,8 +38,10 @@ def fail(message):
 
 def checkout(path, revision):
     path = Path(path).resolve()
-    if not output('git', '-C', path, 'rev-parse', 'HEAD').startswith(revision):
-        fail(f'{path} is not at {revision[:12]}')
+    if subprocess.run(['git', '-C', path, 'merge-base', '--is-ancestor', revision, 'HEAD'], stderr=subprocess.DEVNULL).returncode:
+        fail(f'{path} is not at {revision[:12]} or a change of it')
+    if changes := int(output('git', '-C', path, 'rev-list', '--count', revision + '..HEAD')):
+        print(f'axrpuck_video: {path.name} with {changes} own change(s)')
     return path
 
 

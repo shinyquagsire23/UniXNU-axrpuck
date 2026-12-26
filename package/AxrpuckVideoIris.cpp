@@ -364,7 +364,8 @@ void tellCore(const char *when) {
 void tellFault() {
     const AxrpuckSmmuDomain domain = {true, v->bank.slots[0], v->bank.bank, static_cast<uint16_t>(v->bank.asid), v->bank.base};
     const AxrpuckSmmuFault f = axrpuck_smmu_fault(&domain);
-    if (f.fsr) printf("axrpuck vpu: translation fault %#x at %#llx (syndrome %#x)\n", f.fsr, f.address, f.fsynr);
+    constexpr uint32_t kFaults = 0xc00001fe;   // the rest names the table format, and has a value before any fault
+    if (f.fsr & kFaults) printf("axrpuck vpu: translation fault %#x at %#llx (syndrome %#x)\n", f.fsr, f.address, f.fsynr);
 }
 void firmwareTest(bool sleep) {
     IOLockLock(v->lock);
