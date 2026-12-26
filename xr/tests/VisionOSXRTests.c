@@ -1362,9 +1362,44 @@ static void test_hand_menu(void) {
     const float up[4] = { -0.70710678f, 0, 0, 0.70710678f };
     const simd_float3 n = vp_turn(up, (simd_float3){ 0, -1, 0 });
     assert(fabsf(n.z - 1) < 1e-5f && fabsf(n.x) < 1e-5f && fabsf(n.y) < 1e-5f);
-    const simd_float4x4 at = vp_hand_menu_place((simd_float3){ 0.1f, 1.4f, -0.4f }, (simd_float3){ 0.1f, 1.4f, 0 });
-    assert(fabsf(at.columns[3].y - 1.45f) < 1e-5f && fabsf(at.columns[3].z + 0.37f) < 1e-5f && fabsf(at.columns[2].z - 1) < 1e-5f);
-    assert(fabsf(simd_determinant(at) - 1) < 1e-5f);
+    /* A right hand 40 cm ahead, fingers up, palm to the head: its thumb and index finger are on the right. The menu is above the knuckle, further
+     * right and nearer. The left hand is its mirror image. Turned over, the menu is above the knuckles, on the thumb's side, behind them. */
+    axrpuck_knuckles_hand_t k = { .wrist = { 0, -0.09f, -0.4f }, .index = { 0.03f, 0, -0.4f }, .little = { -0.03f, 0, -0.4f }, .finger = 0.1f };
+    simd_float4x4 at = vp_hand_menu_place(&k, true, 0, (simd_float3){ 0.08f, 0.065f, 0 });
+    assert(simd_distance(at.columns[3].xyz, (simd_float3){ 0.08f, 0.065f, -0.34f }) < 1e-5f && fabsf(at.columns[2].z - 1) < 1e-5f);
+    assert(at.columns[1].y > 0.99f - 0.05f && fabsf(simd_determinant(at) - 1) < 1e-5f);
+    k.finger = 0.05f;
+    assert(simd_distance(vp_hand_menu_place(&k, true, 0, (simd_float3){ 0 }).columns[3].xyz, (simd_float3){ 0.055f, 0.0325f, -0.37f }) < 1e-5f);
+    k = (axrpuck_knuckles_hand_t){ .wrist = { 0, -0.09f, -0.4f }, .index = { -0.03f, 0, -0.4f }, .little = { 0.03f, 0, -0.4f }, .finger = 0.1f };
+    assert(simd_distance(vp_hand_menu_place(&k, false, 5, (simd_float3){ 0 }).columns[3].xyz, (simd_float3){ -0.08f, 0.065f, -0.34f }) < 1e-5f);
+    assert(simd_distance(vp_hand_menu_place(&k, true, 180, (simd_float3){ 0 }).columns[3].xyz, (simd_float3){ -0.0675f, 0.07f, -0.47f }) < 1e-5f);
+    const simd_float4x4 calm = vp_hand_menu_calm(at, at);
+    assert(simd_almost_equal_elements(calm, at, 1e-5f));
+    /* The gaze turns onto its target. */
+    const simd_float3 want = simd_normalize((simd_float3){ 0.3f, -0.2f, -1 });
+    const simd_float4 turned = vp_turn_towards((simd_float4){ 0, 0, 0, 1 }, (simd_float3){ 0, 0, -1 }, want);
+    const float tq[4] = { turned.x, turned.y, turned.z, turned.w };
+    assert(simd_distance(vp_turn(tq, (simd_float3){ 0, 0, -1 }), want) < 1e-5f);
+    /* A pinch counts at once without the menu, and in the third picture with it. */
+    assert(vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
+    s_menu.hand[1].state = VP_MENU_PALM;
+    assert(!vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
+    s_menu.hand[1].state = VP_MENU_AWAY;
+    /* Origins: scale and visionOS's own height of the head go; the oldest entry makes room; a known app keeps its entry. */
+    simd_float4x4 world = matrix_identity_float4x4;
+    world.columns[0].x = 2; world.columns[3] = (simd_float4){ 1, 0, 2, 1 };
+    world = vp_origin_place(world, (simd_float4){ 0, 1.6f, 0, 0 });
+    assert(world.columns[0].x == 1 && world.columns[3].x == 1 && world.columns[3].y == -1.6f && world.columns[3].z == 2);
+    static axrpuck_origins_t shared;
+    axrpuck_origin_t read[AXRPUCK_ORIGINS];
+    assert(!axrpuck_origins_read(&shared, read));
+    for (int pid = 100; pid < 100 + AXRPUCK_ORIGINS; pid++) axrpuck_origins_write(&shared, pid, (const float *)&world);
+    axrpuck_origins_write(&shared, 100, (const float *)&world);
+    axrpuck_origins_write(&shared, 200, (const float *)&world);
+    assert(axrpuck_origins_read(&shared, read));
+    int found = 0;
+    for (int i = 0; i < AXRPUCK_ORIGINS; i++) { assert(read[i].pid != 101); found += read[i].pid == 100 || read[i].pid == 200; }
+    assert(found == 2 && read[0].place[14] == 2);
     uint64_t four = 4, copy = 0;
     assert(vp_peek((uint64_t)&four, &copy, 8) && copy == 4 && !vp_peek(0, &copy, 8) && !vp_peek(16, &copy, 8));
 }

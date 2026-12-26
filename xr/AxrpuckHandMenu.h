@@ -5,6 +5,8 @@
 // eye tracking: where the head points counts as the gaze.
 #include <simd/simd.h>
 
+#include "AxrpuckKnuckles.h"
+
 enum { VP_MENU_AWAY = 0, VP_MENU_PALM = 1, VP_MENU_BACK = 2 };      /* the last two are Apple's gesture numbers */
 typedef struct { int state; int wait, lost; } vp_hand_menu_t;
 
@@ -30,17 +32,42 @@ static int vp_hand_menu_step(vp_hand_menu_t *m, bool tracked, bool pinched, floa
     if (++m->lost > (near && look > 0.85f ? 36 : 12)) *m = (vp_hand_menu_t){ 0 };     /* half a second for turning it over */
     return m->state;
 }
-/* Where the menu hangs: a little above the palm and towards the head, upright, facing the head. */
-static simd_float4x4 vp_hand_menu_place(simd_float3 palm, simd_float3 head) {
-    const simd_float3 to = head - palm;
-    const simd_float3 z = simd_length_squared(to) > 1e-6f ? simd_normalize(to) : (simd_float3){ 0, 0, 1 };
-    simd_float3 x = simd_cross((simd_float3){ 0, 1, 0 }, z);
-    x = simd_length_squared(x) > 1e-4f ? simd_normalize(x) : (simd_float3){ 1, 0, 0 };
-    const simd_float3 y = simd_cross(z, x), p = palm + 0.05f * y + 0.03f * z;
-    return (simd_float4x4){ { simd_make_float4(x, 0), simd_make_float4(y, 0), simd_make_float4(z, 0), simd_make_float4(p, 1) } };
+/* Where the menu hangs and how it is turned, as in Apple's own input session (nis::MauiAnchorPose::update_anchor_pose and its defaults in
+ * 24N124): from the index finger's knuckle, in the hand's own axes and for a finger of 10 cm; beside the fingertips for an open palm, above
+ * the knuckles for the back of the hand. It faces the head; its top is where the fingers point. angle: between palm and head, degrees. */
+static simd_float4x4 vp_hand_menu_place(const axrpuck_knuckles_hand_t *k, bool right, float angle, simd_float3 head) {
+    const simd_float3 wrist = { k->wrist[0], k->wrist[1], k->wrist[2] }, index = { k->index[0], k->index[1], k->index[2] };
+    const simd_float3 little = { k->little[0], k->little[1], k->little[2] };
+    const simd_float3 back = wrist - 0.5f * (index + little);           /* towards the wrist */
+    const simd_float3 out = simd_normalize(simd_cross(back, little - index)), side = simd_normalize(simd_cross(out, back)), down = simd_normalize(back);
+    const float size = k->finger / 0.1f, hand = right ? 1.0f : -1.0f, t = simd_clamp((angle - 10.0f) / 120.0f, 0.0f, 1.0f);
+    const simd_float3 palm = -0.050f * side - 0.060f * hand * out - 0.065f * down;
+    const simd_float3 over = (-0.0225f - 0.015f / size) * side - 0.070f * hand * out - 0.070f * down;
+    const simd_float3 p = index + size * simd_mix(palm, over, (simd_float3){ t, t, t });
+    const simd_float3 z = simd_normalize(head - p);
+    simd_float3 x = simd_cross(index - wrist, z);
+    x = simd_length_squared(x) > 1e-8f ? simd_normalize(x) : (simd_float3){ 1, 0, 0 };
+    return (simd_float4x4){ { simd_make_float4(x, 0), simd_make_float4(simd_cross(z, x), 0), simd_make_float4(z, 0), simd_make_float4(p, 1) } };
+}
+/* The model's noise must not shake it: slow changes are followed slowly, quick ones at once. */
+static simd_float4x4 vp_hand_menu_calm(simd_float4x4 from, simd_float4x4 to) {
+    const float gone = simd_distance(from.columns[3].xyz, to.columns[3].xyz), t = simd_clamp(gone / 0.03f, 0.12f, 1.0f);
+    const simd_float4x4 mixed = simd_linear_combination(1 - t, from, t, to);
+    const simd_float3 z = simd_normalize(mixed.columns[2].xyz), x = simd_normalize(simd_cross(mixed.columns[1].xyz, z));
+    return (simd_float4x4){ { simd_make_float4(x, 0), simd_make_float4(simd_cross(z, x), 0), simd_make_float4(z, 0), mixed.columns[3] } };
+}
+/* The turn that brings from to to, before q. */
+static simd_float4 vp_turn_towards(simd_float4 q, simd_float3 from, simd_float3 to) {
+    const float v[4] = { q.x, q.y, q.z, q.w };
+    const simd_float3 axis = simd_cross(from, to);
+    const simd_float4 d = simd_normalize(simd_make_float4(axis, 1.0f + simd_dot(from, to)));
+    const float a[4] = { d.x, d.y, d.z, d.w };
+    float r[4];
+    vphone_openxr_quat_mul(a, v, r);
+    return (simd_float4){ r[0], r[1], r[2], r[3] };
 }
 
-static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; } s_menu;
+static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int held[2]; } s_menu;
 
 static bool vp_peek(uint64_t at, void *out, size_t size) {
     vm_size_t got = 0;
@@ -89,23 +116,27 @@ static id vp_menu_handler(id driver) {
 static void vp_hand_menu(id driver, simd_float4 base, const float head_q[4], const vphone_openxr_pose_packet_t *pkt, const bool tracked[2]) {
     const simd_float3 head = base.xyz + (simd_float3){ pkt->head_pos[0], pkt->head_pos[1], pkt->head_pos[2] };
     const simd_float3 ahead = vp_turn(head_q, (simd_float3){ 0, 0, -1 });
+    const char *const page = (const char *)vp_xr_get_shm();
+    axrpuck_knuckles_hand_t knuckles[2] = { 0 };
+    if (!page || !axrpuck_knuckles_read((const axrpuck_knuckles_t *)(page + AXRPUCK_KNUCKLES_AT), knuckles)) memset(knuckles, 0, sizeof(knuckles));
+    if (s_menu.aims) s_menu.aims--;
     for (int h = 0; h < 2; h++) {
         const vphone_openxr_hand_t *const hand = &pkt->hands[h];
         vp_hand_menu_t *const m = &s_menu.hand[h];
         const int before = m->state;
-        simd_float3 palm = { 0, 0, 0 };
+        const bool pinched = (hand->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0;
         float facing = 0, look = 0, away = 0, q[4];
-        const bool known = tracked[h] && vphone_openxr_quat_normalize(hand->palm_quat, q);
+        const bool known = tracked[h] && knuckles[h].finger > 0.03f && vphone_openxr_quat_normalize(hand->palm_quat, q);
         if (known) {
-            palm = base.xyz + (simd_float3){ hand->palm_pos[0], hand->palm_pos[1], hand->palm_pos[2] };
-            const simd_float3 to = palm - head;
+            const simd_float3 palm = base.xyz + (simd_float3){ hand->palm_pos[0], hand->palm_pos[1], hand->palm_pos[2] }, to = palm - head;
             away = simd_length(to);
             if (away > 0.01f) {
                 look = simd_dot(ahead, to / away);
                 facing = simd_dot(vp_turn(q, (simd_float3){ 0, -1, 0 }), -to / away);       /* OpenXR: +Y comes out of the hand's back */
             }
+            if (before != VP_MENU_AWAY) look = fmaxf(look, simd_dot(ahead, simd_normalize(s_menu.place[h].columns[3].xyz - head)));
         }
-        const int now = vp_hand_menu_step(m, known, (hand->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0, facing, look, away);
+        const int now = vp_hand_menu_step(m, known, pinched, facing, look, away);
         if (now == VP_MENU_AWAY && before == VP_MENU_AWAY) continue;
         const id handler = vp_menu_handler(driver);
         if (!handler) return;
@@ -113,13 +144,52 @@ static void vp_hand_menu(id driver, simd_float4 base, const float head_q[4], con
             s_menu.told++;
             vp_xr_log("hand menu: %s hand %s", h ? "right" : "left", now == VP_MENU_PALM ? "open" : now == VP_MENU_BACK ? "turned over" : "away");
         }
-        if (!known && now != VP_MENU_AWAY) continue;                /* it stays where it was */
-        static simd_float4x4 place[2];
-        if (known) place[h] = vp_hand_menu_place(palm, head);
+        if (known && (!pinched || before == VP_MENU_AWAY)) {        /* it stands still while it is pressed, and while the hand is lost */
+            axrpuck_knuckles_hand_t k = knuckles[h];
+            for (int i = 0; i < 3; i++) { k.wrist[i] += base[i]; k.index[i] += base[i]; k.little[i] += base[i]; }
+            const simd_float4x4 place = vp_hand_menu_place(&k, h != 0, acosf(simd_clamp(facing, -1.0f, 1.0f)) * 57.29578f, head);
+            s_menu.place[h] = before == VP_MENU_AWAY ? place : vp_hand_menu_calm(s_menu.place[h], place);
+        }
+        if (now != VP_MENU_AWAY && pinched) { s_menu.aims = 4; s_menu.aim = s_menu.place[h].columns[3].xyz; }     /* and a moment longer */
         for (int gesture = VP_MENU_PALM; gesture <= VP_MENU_BACK; gesture++) {
             ((void (*)(id, SEL, uint64_t, uint64_t, const simd_float4x4 *, float, float, uint64_t))objc_msgSend)(
                 handler, sel_registerName("handleMauiGesture:phase:pose:progress:anchorNormalizedMotion:forHand:"), (uint64_t)gesture,
-                now == gesture ? 3 : 0, &place[h], now == gesture ? 1.0f : 0.0f, 0.0f, (uint64_t)h);
+                now == gesture ? 3 : 0, &s_menu.place[h], now == gesture ? 1.0f : 0.0f, 0.0f, (uint64_t)h);
         }
     }
+}
+
+/* A pinch while the menu is there presses it, wherever the head points and the fingers are (Apple: mauiInputRayOverride). So the gaze goes to
+ * the menu for the pinch, and the pinch is told two pictures later, when it is there. Not before: the menu turns away under a resting gaze. */
+static bool vp_hand_menu_pinch(int h, bool pinched) {
+    if (!pinched) s_menu.held[h] = 0;
+    else if (s_menu.held[h] < 3) s_menu.held[h] = s_menu.hand[h].state == VP_MENU_AWAY ? 3 : s_menu.held[h] + 1;
+    return s_menu.held[h] >= 3;
+}
+typedef struct { uint64_t unused[2]; simd_float4 place, turn; uint64_t rest[2]; } vp_gaze_state_t;
+_Static_assert(sizeof(vp_gaze_state_t) == 64, "24N124");
+static struct { void (*orig)(id, SEL, id, id); void (*get)(void *, vp_gaze_state_t *); void (*set)(void *, const vp_gaze_state_t *); ptrdiff_t provider; } s_gaze;
+static void vp_hook_gaze(id self, SEL _cmd, id headset, id frame) {
+    s_gaze.orig(self, _cmd, headset, frame);
+    void *const provider = s_menu.aims ? *(void **)((char *)(void *)self + s_gaze.provider) : NULL;
+    if (!provider) return;
+    vp_gaze_state_t state;
+    s_gaze.get(provider, &state);
+    const simd_float3 to = s_menu.aim - state.place.xyz;
+    const float q[4] = { state.turn.x, state.turn.y, state.turn.z, state.turn.w };
+    const simd_float3 ahead = vp_turn(q, (simd_float3){ 0, 0, -1 });
+    if (simd_length(to) < 0.05f || simd_dot(ahead, simd_normalize(to)) < 0.5f) return;
+    state.turn = vp_turn_towards(state.turn, ahead, simd_normalize(to));
+    s_gaze.set(provider, &state);
+}
+static void vp_gaze_install(void) {
+    const Class cls = objc_getClass("RSGazeInputProvider");
+    const Method m = cls ? class_getInstanceMethod(cls, sel_registerName("headsetDidUpdate:withFrameDescription:")) : NULL;
+    const Ivar provider = cls ? class_getInstanceVariable(cls, "_poseProvider") : NULL;
+    s_gaze.get = (void (*)(void *, vp_gaze_state_t *))dlsym(RTLD_DEFAULT, "RCPInputPoseProviderGetState");
+    s_gaze.set = (void (*)(void *, const vp_gaze_state_t *))dlsym(RTLD_DEFAULT, "RCPInputPoseProviderSetState");
+    if (!m || !provider || !s_gaze.get || !s_gaze.set) { vp_xr_log("hand menu: the gaze cannot be aimed"); return; }
+    s_gaze.provider = ivar_getOffset(provider);
+    s_gaze.orig = (void (*)(id, SEL, id, id))method_getImplementation(m);
+    method_setImplementation(m, (IMP)vp_hook_gaze);
 }

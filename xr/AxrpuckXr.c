@@ -2289,6 +2289,7 @@ static void vp_set_re_entity_world_pose(void *entity, vp_re_pose_f pose) {
 }
 
 #include "AxrpuckHandMenu.h"
+#include "AxrpuckOrigin.h"
 
 static void vp_update_simulated_hands(id driver) {
     if (!driver || !s_sel_naturalInputController || !s_re_transform_set_world_pose) {
@@ -2327,7 +2328,8 @@ static void vp_update_simulated_hands(id driver) {
         if (!hand_provider) {
             continue;
         }
-        const vphone_openxr_hand_t *hd = &pkt.hands[h];
+        vphone_openxr_hand_t told = pkt.hands[h];
+        const vphone_openxr_hand_t *hd = &told;
         bool tracked = hands_valid &&
                        ((hd->flags & VPHONE_OPENXR_HAND_FLAG_TRACKED) != 0u) &&
                        vphone_openxr_pos_valid(hd->index_tip_pos) &&
@@ -2335,6 +2337,9 @@ static void vp_update_simulated_hands(id driver) {
                        vphone_openxr_pos_valid(hd->palm_pos);
 
         followed[h] = tracked;
+        if (!vp_hand_menu_pinch((int)h, tracked && (hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u)) {
+            told.flags &= ~VPHONE_OPENXR_HAND_FLAG_PINCHED;
+        }
         if (tracked) {
             bool pinched = ((hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u);
             if (!s_hand_driven_by_xr[h]) {
@@ -2430,6 +2435,8 @@ static void vp_try_swizzle_natural_input_driver(void) {
         m_update, (IMP)vp_hook_RSSyntheticNaturalInputDriver_headsetDidUpdate);
 
     vp_xr_log("swizzled RSSyntheticNaturalInputDriver for OpenXR hand tracking");
+    vp_gaze_install();
+    vp_origin_install();
 }
 
 static void vp_try_swizzle_simulated_headset(void) {

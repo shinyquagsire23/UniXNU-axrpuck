@@ -112,7 +112,10 @@ next_action = ["Make backboardd's pictures cheaper, so that it keeps the full ra
 evidence = [
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
   { kind = "source", reference = "xr/AxrpuckMove.h", result = "Composite that follows the head's place. Measured 2026-12-25 with a made-up head swinging 5 cm either way at 1.5 Hz: Settings, 2 m away, goes 41.3 px either way, as when it is drawn there (41.4), and is right 52 ms after its pose, when it is lit. The GPU needs about 2 ms for it. Geometry checked by test_layer_move, test_places and test_light in xr/tests." },
-  { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The hand menu on an open palm and its back, through visionOS's own input handler; seen on 2026-12-25 with a made-up hand, a pinch on it opened the Control Center. Not yet tried with a real hand." },
+  { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The hand menu on an open palm and its back, through visionOS's own input handler, placed as Apple's input session does; a pinch presses it wherever the fingers are. The gesture came up with a real hand on 2026-12-25; the placement and the press were seen with a made-up hand." },
+  { kind = "source", reference = "xr/AxrpuckKnuckles.h", result = "The joints the hand menu hangs on, from the program that feeds the poses." },
+  { kind = "source", reference = "xr/AxrpuckOrigin.h", result = "Reads where visionOS puts an app's space, for the service that gives apps their hands; joints were in place with the head more than a metre away and turned by 40 degrees." },
+  { kind = "source", reference = "xr/AxrpuckOrigins.h", result = "The memory those places are shared in." },
   { kind = "source", reference = "xr/AxrpuckFrames.h", result = "Compositor frames counted from the panel's refreshes; checked on the host by test_frames in xr/tests, and worn on 2026-12-24 at 90 Hz: 90 composites a second in the Home View." },
 ]
 
