@@ -18,6 +18,8 @@ static struct {
 } s_move;
 typedef struct {bool ready, moves; uint32_t mode; vphone_openxr_frame_stamp_t stamp; axrpuck_view drawn[5]; bool known[5], placed[5]; axrpuck_view shown;} vp_move_plan_t;
 static struct {bool valid, placed; uint64_t frame; float p[3];} s_move_told[5];
+// The right eye of the last picture: what it was made of, to draw it again from another place while its layers are there.
+static struct {bool valid; size_t count; axrpuck_moves moves; axrpuck_view shown, drawn[5]; bool inverted[5]; id pictures[5], depths[5];} s_move_last;
 static struct {uint32_t pictures, moved, lost, slow, slower; double took, worst, way, furthest;} s_move_sum;
 
 #include "AxrpuckDepth.h"
@@ -107,9 +109,43 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
     plan->ready = true;
 }
 
+static void vp_move_draw(id encoder, const axrpuck_moves *moves, const id *pictures, const id *depths, size_t count) {
+    ((void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentBytes:length:atIndex:"), moves, sizeof *moves, 0);
+    for (size_t n = 0; n < count; n++)
+        ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentTexture:atIndex:"), pictures[n], n);
+    for (size_t n = 0; n < count; n++)
+        if (depths[n]) ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentTexture:atIndex:"), depths[n], 5 + n);
+    ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3);
+}
+// The right eye's picture again, into `to` (of the composite's format), with the eye at `seat` (axrpuck_view_from). False: not possible.
+static bool vp_move_again(id commands, id to, const float seat[3]) {
+    if (!s_move_last.valid || !s_move.pipeline[s_move_last.count - 1]) return false;
+    const float side = 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M;
+    const axrpuck_view shown = axrpuck_view_from(&s_move_last.shown, side, seat);
+    axrpuck_moves moves = s_move_last.moves;
+    for (size_t n = 0; n < s_move_last.count; n++) {
+        float kept[3];      // at's fourth column is not the view's
+        for (int k = 0; k < 3; k++) kept[k] = moves.layer[n].at[k][3];
+        axrpuck_layer_move(&s_move_last.drawn[n], &shown, side, s_cur_right_tangents, s_move_last.inverted[n], &moves.layer[n]);
+        for (int k = 0; k < 3; k++) moves.layer[n].at[k][3] = kept[k];
+    }
+    id pass = vp_send((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
+    id colour = vp_send_u(vp_send(pass, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+    vp_set_id(colour, "setTexture:", to);
+    vp_set_u(colour, "setLoadAction:", 0);      // every pixel is written
+    vp_set_u(colour, "setStoreAction:", 1);
+    id encoder = colour ? ((id (*)(id, SEL, id))objc_msgSend)(commands, sel_registerName("renderCommandEncoderWithDescriptor:"), pass) : nil;
+    if (!encoder) return false;
+    vp_set_id(encoder, "setRenderPipelineState:", s_move.pipeline[s_move_last.count - 1]);
+    vp_move_draw(encoder, &moves, s_move_last.pictures, s_move_last.depths, s_move_last.count);
+    ((void (*)(id, SEL))objc_msgSend)(encoder, s_sel_endEncoding);
+    return true;
+}
+
 static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const vp_move_plan_t *plan, vp_rt_pair_t *out) {
     static const uint8_t order[5] = {4, 1, 0, 2, 3};    // from the farthest, as wakeboardd's; the intermission (layer 0's place) is last
     const axrpuck_places_t *places = vp_places();
+    s_move_last.valid = false;
     if (!plan->ready || !places) return false;
     size_t layers[5], count = 0;
     for (int i = 0; i < 5; i++) if (desc[0x80u + order[i]]) layers[count++] = order[i];
@@ -139,6 +175,10 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
             axrpuck_layer_move(&drawn, &plan->shown, (eye ? 0.5f : -0.5f) * VPHONE_OPENXR_DEFAULT_IPD_M,
                                eye ? s_cur_right_tangents : s_cur_left_tangents, layer[0x1a2u] != 0u, out);
             if (!moved) memset(out->shift, 0, sizeof out->shift);
+            if (eye) {
+                s_move_last.drawn[n] = drawn;
+                s_move_last.inverted[n] = layer[0x1a2u] != 0u;
+            }
             out->at[0][3] = *(const float *)(layer + 0x80u);
             out->at[1][3] = i == 4 ? 0 : 1;             // layer 4 is an environment: all round, and far away where it has no depth
             if (i != 4) {
@@ -198,15 +238,15 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
         for (uint32_t eye = 0; eye < 2u; eye++) {
             ((void (*)(id, SEL, vp_mtl_viewport_t))objc_msgSend)(encoder, sel_registerName("setViewport:"),
                                                                  (vp_mtl_viewport_t){eye * (double)(width / 2), 0, (double)(width / 2), (double)height, 0, 1});
-            ((void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentBytes:length:atIndex:"),
-                                                                                 &moves[eye], sizeof moves[eye], 0);
-            for (size_t n = 0; n < count; n++)
-                ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentTexture:atIndex:"), pictures[eye][n], n);
-            for (size_t n = 0; n < count; n++)
-                if (depths[eye][n]) ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentTexture:atIndex:"), depths[eye][n], 5 + n);
-            ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3);
+            vp_move_draw(encoder, &moves[eye], pictures[eye], depths[eye], count);
         }
         ((void (*)(id, SEL))objc_msgSend)(encoder, s_sel_endEncoding);
+        s_move_last.moves = moves[1];
+        s_move_last.shown = plan->shown;
+        s_move_last.count = count;
+        memcpy(s_move_last.pictures, pictures[1], sizeof pictures[1]);
+        memcpy(s_move_last.depths, depths[1], sizeof depths[1]);
+        s_move_last.valid = true;       // until the caller lets the layers go
         (void)vp_stamp_texture_via_metal_blit(metal_ctx, target, &plan->stamp, commands);
         const uint64_t from = mach_absolute_time();
         out->a = mach_continuous_time();

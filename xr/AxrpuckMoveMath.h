@@ -53,6 +53,15 @@ static inline void axrpuck_layer_move(const axrpuck_view *drawn, const axrpuck_v
     }
     out->shift[3] = c[2];
 }
+// The view whose eye at `side` is at `seat` instead (right, up, back, in metres from the eyes' middle in the head's axes).
+static inline axrpuck_view axrpuck_view_from(const axrpuck_view *shown, float side, const float seat[3]) {
+    const float way[3] = {seat[0] - side, seat[1], seat[2]};
+    float m[3][3];
+    axrpuck_view out = *shown;
+    axrpuck_view_matrix(shown->q, m);
+    for (int i = 0; i < 3; i++) out.p[i] += m[i][0] * way[0] + m[i][1] * way[1] + m[i][2] * way[2];
+    return out;
+}
 // The place in the drawn picture, as the shader finds it.
 static inline void axrpuck_layer_seen(const axrpuck_layer *l, const float uv[2], float distance, float out[2]) {
     float h[3];

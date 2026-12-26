@@ -1310,6 +1310,46 @@ static void test_room(void) {
     axrpuck_room_look(turned, turned, 0.0314925f, tangents, 2, &v);
     assert(axrpuck_room_seen(&v, uv, again) && fabsf(again[0] - before) < 1e-4f);
 }
+/* Things near and far, drawn for the right eye and drawn again from the camera's place, are where the camera has them, at any distance. */
+static void test_room_near(void) {
+    const float tangents[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f}, side = 0.0315f;
+    const float eye[4] = {-0.000225f, -0.004876f, -0.015878f, 0.999862f}, place[3] = {0.031870f, 0.015727f, -0.036706f};     /* JPL */
+    float jpl[3][3], axes[3][3];
+    axrpuck_view_matrix(eye, jpl);
+    axrpuck_view head = {{0.1f, -0.2f, 0.05f, 0.97f}, {0.3f, 1.4f, -0.2f}}, old = {{0.12f, -0.17f, 0.04f, 0.97f}, {0.32f, 1.39f, -0.21f}};
+    assert(vphone_openxr_quat_normalize(head.q, head.q) && vphone_openxr_quat_normalize(old.q, old.q));
+    axrpuck_view_matrix(head.q, axes);
+    const axrpuck_view shown = axrpuck_view_from(&head, side, axrpuck_room_seat);
+    axrpuck_room_view v, wall;
+    axrpuck_room_look(head.q, head.q, side, tangents, INFINITY, &v);
+    axrpuck_room_look(head.q, head.q, side, tangents, 2, &wall);
+    for (int n = 0; n < 27; n++) {
+        const float far = (const float[]){0.36f, 0.7f, 3}[n / 9];
+        const float at[3] = {((float)(n % 3) - 1) * 0.3f * far, ((float)(n / 3 % 3) - 1) * 0.15f * far, far};        /* from the right eye: right, down, ahead */
+        float p[3], point[3], uv[2], before[2], from[2], where[2];
+        for (int i = 0; i < 3; i++) p[i] = place[i] + jpl[0][i] * at[0] + jpl[1][i] * at[1] + jpl[2][i] * at[2];
+        for (int i = 0; i < 3; i++) point[i] = head.p[i] + axes[i][0] * (side + at[0]) - axes[i][1] * at[1] - axes[i][2] * at[2];
+        const float flat = hypotf(p[0], p[1]), a = atan2f(flat, p[2]), s = a * a;
+        const float bent = a * (1 + 0.35959877f * s - 0.32440686f * s * s + 1.16763906f * s * s * s - 0.82427505f * s * s * s * s);
+        const float want[2] = {951.069127f * (bent * p[0] / flat - 0.00509575f) + 1000.059160f, 951.499815f * (bent * p[1] / flat - 0.00169641f) + 758.795202f};
+        seen(&shown, side, point, tangents, uv);
+        /* The picture drawn again has the thing there: it takes it from where the older picture has it. */
+        axrpuck_layer m;
+        axrpuck_layer_move(&old, &shown, side, tangents, 0, &m);
+        float back[3][3], depth = 0;
+        axrpuck_view_matrix(old.q, back);
+        for (int i = 0; i < 3; i++) depth -= back[i][2] * (point[i] - old.p[i]);
+        axrpuck_layer_seen(&m, uv, depth, from);
+        seen(&old, side, point, tangents, before);
+        assert(fabsf(from[0] - before[0]) < 2e-4f && fabsf(from[1] - before[1]) < 2e-4f);
+        axrpuck_room_seen(&v, uv, where);
+        assert(fabsf(where[0] * AXRPUCK_ROOM_WIDE + AXRPUCK_ROOM_LEFT - want[0]) < 12 && fabsf(where[1] * (AXRPUCK_ROOM_HIGH + 1) - 1 + AXRPUCK_ROOM_TOP - want[1]) < 12);
+        if (far > 0.5f) continue;
+        seen(&head, side, point, tangents, uv);         /* as it was before: far off */
+        axrpuck_room_seen(&wall, uv, where);
+        assert(fabsf(where[0] * AXRPUCK_ROOM_WIDE + AXRPUCK_ROOM_LEFT - want[0]) > 50);
+    }
+}
 static void test_places(void) {
     static axrpuck_places_t s;
     float p[3];
@@ -1454,6 +1494,7 @@ int main(void) {
     test_layer_turn();
     test_layer_move();
     test_room();
+    test_room_near();
     test_places();
     test_light();
     test_frames();

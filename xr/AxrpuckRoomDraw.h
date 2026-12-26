@@ -4,7 +4,7 @@
 #include <notify.h>
 
 static struct {
-    id device, pipeline, texture[3];
+    id device, pipeline, texture[3], drawn;     // drawn: what visionOS drew, as seen from the camera
     struct AxrpuckRoomHead head[3];
     _Atomic uint32_t turn;          // goes up whenever the room begins or ceases to be wanted
     _Atomic uint32_t latest;        // which has the newest picture, from 1, + 4 x the turn it came in
@@ -134,10 +134,22 @@ static bool vp_room_draw(id commands, id finished, id to, uintptr_t width, const
     id device = vp_send(finished, "device"), behind = s_room.texture[latest - 1];
     const uintptr_t format = (uintptr_t)vp_send(to, "pixelFormat");
     if (!vp_room_pipeline(device, format)) return false;
+    if (!s_room.drawn && vp_send(finished, "pixelFormat") == vp_send(to, "pixelFormat")) {
+        id descriptor = ((id (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, bool))objc_msgSend)((id)objc_getClass("MTLTextureDescriptor"),
+            sel_registerName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), format, width, (uintptr_t)vp_send(finished, "height"), false);
+        vp_set_u(descriptor, "setUsage:", 5);
+        vp_set_u(descriptor, "setStorageMode:", 2 /* private */);
+        s_room.drawn = ((id (*)(id, SEL, id))objc_msgSend)(device, sel_registerName("newTextureWithDescriptor:"), descriptor);
+    }
+    const bool there = s_room.drawn && vp_move_again(commands, s_room.drawn, axrpuck_room_seat);
+    static int s_told = -1;
+    if (s_told != there) vp_xr_log("room: drawn from the %s", there ? "camera's place" : "right eye's place, near things will not fit");
+    s_told = there;
     axrpuck_room_view view;
-    axrpuck_room_look(shown, taken, 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M, s_cur_right_tangents, 2, &view);
+    axrpuck_room_look(shown, taken, 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M, s_cur_right_tangents, there ? INFINITY : 2, &view);
     view.more[2] = format != 81 && format != 71;        // the sRGB formats give and take light
-    const uint32_t left = (uint32_t)width;
+    const uint32_t left = there ? 0 : (uint32_t)width;
+    if (there) finished = s_room.drawn;
     id pass = vp_send((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
     id colour = vp_send_u(vp_send(pass, "colorAttachments"), "objectAtIndexedSubscript:", 0);
     vp_set_id(colour, "setTexture:", to);

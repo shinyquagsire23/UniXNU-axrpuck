@@ -26,8 +26,11 @@ typedef struct __attribute__((aligned(16))) {
 } axrpuck_room_view;
 _Static_assert(sizeof(axrpuck_room_view) == 96, "the shader's structure");
 
+// Where the camera is, from the eyes' middle in the head's axes (right, up, back): -mount' * middle of axrpuck_room_look. A hand at 0.36 m
+// is 150 pixels off for the right eye, so what visionOS drew is drawn again as seen from here (vp_move_again).
+static const float axrpuck_room_seat[3] = {-0.00118f, 0.01483f, -0.03625f};
 // shown, taken: the head's orientations (as in axrpuck_view). side, tangents: as for axrpuck_layer_move. The room is taken for a wall
-// `distance` metres away: the camera is 4 cm in front of the eyes and between them, which shows only on near things.
+// `distance` metres away; INFINITY for a picture drawn from the camera's own place, which is right at every distance.
 static inline void axrpuck_room_look(const float shown[4], const float taken[4], float side, const float tangents[4], float distance, axrpuck_room_view *out) {
     // From the glasses' factory calibration (FRAMES_TLS_GRPC_AND_INTRINSICS.md, sections 4 and 5; its quaternions are JPL's): the head's axes
     // in the camera's, and the eyes' middle there. Both ways to it, by the eyes and by the IMU's THIRD_EYE, agree to 4 mm and 0.3 degrees.
