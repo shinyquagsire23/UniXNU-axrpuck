@@ -25,6 +25,8 @@
 #include "AxrpuckAdsp.h"
 #include "AxrpuckFanCurve.h"
 
+extern "C" void axrpuck_gpu_say(void);     // AxrpuckGpuBoard.cpp
+
 namespace {
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
@@ -190,6 +192,7 @@ void summary() {
     for (unsigned c = 0; c < 3; ++c) deci(text[c], sizeof text[c], controllerMax[c]);
     deci(gpu, sizeof gpu, gpuMax);
     printf("axrpuck thermal: max C tsens0 %s tsens1 %s tsens2 %s gpu %s\n", text[0], text[1], text[2], gpu);
+    axrpuck_gpu_say();
 }
 
 AxrpuckFan gCurve;

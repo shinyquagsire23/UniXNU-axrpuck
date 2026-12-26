@@ -169,10 +169,12 @@ void parseKnobs(Adreno830Board *b)
 }
 
 void flushPending();
+int32_t startResult=-1;    // -1: not started, or still at it
 
 void runAsync(void *,wait_result_t)
 {
     const IOReturn result=adreno830_start(&board);
+    __atomic_store_n(&startResult,int32_t(result==-1?-2:result),__ATOMIC_RELEASE);
     flushPending();
     const Adreno830Status &st=adreno830_status;
     printf("a830: adreno830_start returned %#x (stage %u state %u step %#x reason %u) soc %u feature %#x speed-bin %#x "
@@ -350,6 +352,16 @@ int lineAudit(uint64_t pa,size_t bytes,uint32_t *dirty,uint32_t *stale)
 }
 }
 
+// Why there is no GPU, again and again (AxrpuckThermal.cpp, every 30 s): the driver's own lines come before the USB log can take them.
+extern "C" void axrpuck_gpu_say(void)
+{
+    const int32_t result=__atomic_load_n(&startResult,__ATOMIC_ACQUIRE);
+    if(!result || !__atomic_load_n(&started,__ATOMIC_ACQUIRE))return;
+    const Adreno830Status &st=adreno830_status;
+    printf("a830: %s, %#x: stage %u state %u step %#x reason %u, at %#llx %#llx for %#llx\n",result==-1?"still starting":"NOT STARTED",
+           st.ioreturn,st.stage,st.state,st.step,st.reason,(unsigned long long)st.reg,(unsigned long long)st.value,(unsigned long long)st.expect);
+}
+
 extern "C" void axrpuck_gpu_start(void)
 {
     axrpuck_thermal_start();   // the temperatures and the fan (boot-arg thermal), with or without the GPU
@@ -374,6 +386,7 @@ extern "C" void axrpuck_gpu_start(void)
         if(kernel_thread_start(runAsync,nullptr,&thread)==KERN_SUCCESS) {thread_deallocate(thread);return;}
     }
     const IOReturn result=adreno830_start(&board);
+    __atomic_store_n(&startResult,int32_t(result==-1?-2:result),__ATOMIC_RELEASE);
     flushPending();
     printf("a830: adreno830_start returned %#x\n",result);
 }
