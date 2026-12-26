@@ -56,8 +56,17 @@ int axrpuck_rpmh_vote(const char *name, int arc, uint32_t value, uint32_t mode);
 int axrpuck_rpmh_rail(const char *name, uint32_t mv, uint32_t mode);
 int axrpuck_cmd_db_bcm(const char *name, uint32_t *unit, uint32_t *width);
 int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t buswidth, uint32_t enable);
-/* What the display (who 0) and the CPUs (who 1) need of DDR (MC0) and the LLCC (SH0), in kBps; the larger of the two is voted. */
+/* What the display (who 0), the CPUs (who 1) and the video processor (who 2) need of DDR (MC0) and the LLCC (SH0), in kBps; the largest is voted. */
 int axrpuck_memory_vote(unsigned who, uint32_t ddr, uint32_t llcc);
+/* The secure world's loader for another processor's signed image (thread context; the file must be there already). check parses the file and
+ * calls nothing. load: init_image, mem_setup, the segments into the region, auth_and_reset; shutdown after a failure. 0 or an error. */
+int axrpuck_pas_check(const char *path, uint64_t size);
+int axrpuck_pas_load(const char *path, uint32_t pas, uint64_t base, uint64_t size);
+void axrpuck_pas_shutdown(uint32_t pas);
+/* Two calls of the video processor's driver (VIDEO_CODEC.md): which of its bus addresses are protected content, and its suspend state. */
+int axrpuck_scm_video_memory(uint32_t start, uint32_t bytes, uint32_t nonpixel, uint32_t nonpixel_bytes);
+int axrpuck_scm_video_state(int resume);
+void axrpuck_video_start(void);                /* AxrpuckVideo.cpp: boot-arg vpu */
 // AxrpuckLlcc.cpp: the GPU's system cache slices; its slice id, 0 for none.
 uint32_t axrpuck_llcc_gpu(void);
 /* AxrpuckDp.cpp: the DisplayPort output (boot-arg dp); started with the DSP. */

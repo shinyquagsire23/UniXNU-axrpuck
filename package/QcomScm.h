@@ -12,6 +12,11 @@
 #define QCOM_SCM_PAS_AUTH_AND_RESET 0x05u
 #define QCOM_SCM_PAS_SHUTDOWN 0x06u
 #define QCOM_SCM_PAS_IS_SUPPORTED 0x07u
+/* Outside that service, for the video processor (Linux qcom_scm.c names). */
+#define QCOM_SCM_SVC_BOOT 0x01u
+#define QCOM_SCM_SET_REMOTE_STATE 0x0au
+#define QCOM_SCM_SVC_MP 0x0cu
+#define QCOM_SCM_MP_VIDEO_VAR 0x08u
 #define QCOM_SCM_VAL 0u
 #define QCOM_SCM_RO 1u
 #define QCOM_SCM_RW 2u

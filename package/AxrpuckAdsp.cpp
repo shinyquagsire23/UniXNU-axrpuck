@@ -360,14 +360,16 @@ extern "C" int axrpuck_rpmh_bcm_vote(const char *name, uint32_t kbps, uint32_t b
 
 // MC0 and SH0 hold one active-set vote for all of apps, so the last writer would drop the other's need. Thread context.
 extern "C" int axrpuck_memory_vote(unsigned who, uint32_t ddr, uint32_t llcc) {
-    static uint32_t need[2][2];
+    static uint32_t need[3][2];
     static bool busy;
-    if (who > 1) return -22;
+    if (who > 2) return -22;
     while (__atomic_exchange_n(&busy, true, __ATOMIC_ACQUIRE)) IOSleep(1);
     need[who][0] = ddr;
     need[who][1] = llcc;
-    int rc = axrpuck_rpmh_bcm_vote("MC0", need[0][0] > need[1][0] ? need[0][0] : need[1][0], 4, 0);
-    rc |= axrpuck_rpmh_bcm_vote("SH0", need[0][1] > need[1][1] ? need[0][1] : need[1][1], 16, 0);
+    uint32_t most[2] = {};
+    for (const auto &n : need) for (unsigned i = 0; i < 2; ++i) if (n[i] > most[i]) most[i] = n[i];
+    int rc = axrpuck_rpmh_bcm_vote("MC0", most[0], 4, 0);
+    rc |= axrpuck_rpmh_bcm_vote("SH0", most[1], 16, 0);
     __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
     return rc;
 }
@@ -394,14 +396,16 @@ int loadState() {
 
 // ---- secure world calls (PAS; lab log 33 rule 3) ----
 struct ScmResult {int64_t x0; uint64_t x1;};
-ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c) {
+uint32_t gScmBusy;  // one call at a time, with its resumes: the DSP's thread and the video processor's (AxrpuckVideoIris.cpp) both make them
+ScmResult scmCall(uint32_t service, uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     ScmResult result = {-1, 0};
     for (unsigned busy = 0; busy < 20; ++busy) {
-        uint64_t function = qcom_scm_fn(QCOM_SCM_SVC_PIL, command), session = 0;
+        while (__atomic_exchange_n(&gScmBusy, 1u, __ATOMIC_ACQUIRE)) IOSleep(1);
+        uint64_t function = qcom_scm_fn(service, command), session = 0;
         unsigned resumes = 0;
         for (;;) {
             register uint64_t x0 __asm__("x0") = function, x1 __asm__("x1") = arginfo, x2 __asm__("x2") = a, x3 __asm__("x3") = b,
-                              x4 __asm__("x4") = c, x5 __asm__("x5") = 0, x6 __asm__("x6") = session, x7 __asm__("x7") = 0;
+                              x4 __asm__("x4") = c, x5 __asm__("x5") = d, x6 __asm__("x6") = session, x7 __asm__("x7") = 0;
             __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7)
                              :: "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
             result = {(int64_t)x0, x1};
@@ -409,9 +413,14 @@ ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64
             function = QCOM_SCM_INTERRUPTED;  // resume the interrupted call in its session
             session = x6;
         }
+        __atomic_store_n(&gScmBusy, 0u, __ATOMIC_RELEASE);
         if (result.x0 != QCOM_SCM_V2_EBUSY) break;
         IOSleep(30);
     }
+    return result;
+}
+ScmResult scm(uint32_t command, uint32_t arginfo, uint64_t a, uint64_t b, uint64_t c) {
+    const ScmResult result = scmCall(QCOM_SCM_SVC_PIL, command, arginfo, a, b, c, 0);
     native_adsp_stats[13] = (int32_t)result.x0;
     native_adsp_stats[14] = (int32_t)result.x1;
     return result;
@@ -762,6 +771,54 @@ extern "C" int axrpuck_adsp_send(AxrpuckAdspChannel *c, const void *data, uint32
     return 0;
 }
 
+// ---- the same service for another processor's image (the video processor's: AxrpuckVideo.cpp, AxrpuckVideoIris.cpp) ----
+namespace {
+// Reads the file and checks that it fits the region; on success the image is the caller's to release.
+int openFor(Image &image, const char *path, uint64_t size) {
+    const int rc = openImage(image, path);
+    if (rc) return rc;
+    const uint64_t span = qcom_mdt_span(&image.mdt);
+    printf("axrpuck pas: %s: %llu bytes, %u segments, %#llx in memory, %s\n", path, image.size, image.mdt.count, span,
+           image.mdt.relocatable ? "relocatable" : "at a fixed address");
+    if (span <= size) return 0;
+    release(image);
+    return -27;
+}
+}  // namespace
+extern "C" int axrpuck_pas_check(const char *path, uint64_t size) {
+    Image *image = IOMallocType(Image);
+    const int rc = openFor(*image, path, size);
+    if (!rc) release(*image);
+    IOFreeType(image, Image);
+    return rc;
+}
+extern "C" int axrpuck_pas_load(const char *path, uint32_t pas, uint64_t base, uint64_t size) {
+    Image *image = IOMallocType(Image);
+    int rc = openFor(*image, path, size);
+    if (!rc) {
+        rc = authenticateHeader(*image, pas, base);
+        const bool known = !rc || rc == -2;   // the secure world has the header
+        if (!rc) rc = loadSegments(*image, base, size);
+        if (!rc && !scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), pas, 0, 0))) rc = -3;
+        if (rc) printf("axrpuck pas %u: failed (%d) x0 %d x1 %d\n", pas, rc, native_adsp_stats[13], native_adsp_stats[14]);
+        if (rc && known) axrpuck_pas_shutdown(pas);
+        release(*image);
+    }
+    IOFreeType(image, Image);
+    return rc;
+}
+extern "C" void axrpuck_pas_shutdown(uint32_t pas) {scm(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), pas, 0, 0);}
+extern "C" int axrpuck_scm_video_memory(uint32_t start, uint32_t bytes, uint32_t nonpixel, uint32_t nonpixel_bytes) {
+    const ScmResult r = scmCall(QCOM_SCM_SVC_MP, QCOM_SCM_MP_VIDEO_VAR, qcom_scm_args(4, 0, 0, 0), start, bytes, nonpixel, nonpixel_bytes);
+    if (!scmOk(r)) printf("axrpuck scm: video memory x0 %lld x1 %llu\n", r.x0, r.x1);
+    return scmOk(r) ? 0 : -5;
+}
+extern "C" int axrpuck_scm_video_state(int resume) {
+    const ScmResult r = scmCall(QCOM_SCM_SVC_BOOT, QCOM_SCM_SET_REMOTE_STATE, qcom_scm_args(2, 0, 0, 0), resume ? 1 : 0, 0, 0, 0);
+    if (!scmOk(r)) printf("axrpuck scm: video %s x0 %lld x1 %llu\n", resume ? "resume" : "suspend", r.x0, r.x1);
+    return scmOk(r) ? 0 : -5;
+}
+
 // Started from the display probe's late probe (AxrpuckDisplayProbe.cpp) with boot argument adsp=1 or 2.
 extern "C" void axrpuck_adsp_start(void) {
     unsigned mode = 0;
@@ -777,6 +834,7 @@ extern "C" void axrpuck_adsp_start(void) {
         axrpuck_dp_audio_start();
         axrpuck_usb_host_start();
         axrpuck_wireless_start();
+        axrpuck_video_start();
     }
     thread_t thread = nullptr;
     if (!gClientLock || kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
