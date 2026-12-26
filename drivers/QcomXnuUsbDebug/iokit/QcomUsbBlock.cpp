@@ -551,8 +551,8 @@ struct {
   uint64_t asked;               // written by the control worker: the FRAME argument; 0: nothing asked
   qcom_usb_framebuffer source;
   uint32_t *row;                // one line of the scanout, behind the pixels (the kernel's __DATA has no room for it)
-  uint8_t *pixels;              // packed RGB888, the whole scanout and up to one sector of padding; never freed
-  size_t capacity;
+  uint8_t *pixels;              // packed RGB888, the whole scanout and up to one sector of padding; kept until a larger one is asked for
+  size_t capacity, rowBytes;
   uint32_t id, left, reduction; // of the frames still to take
   uint32_t width, height, sectors, sent;  // of the frame being sent; sent == sectors: none
   uint32_t taken;
@@ -626,9 +626,13 @@ void sendFramePiece()
     if (!qcom_usb_debug_framebuffer(&frames.source) || (uintptr_t(frames.source.pixels) | frames.source.stride) & 15 ||
         frames.source.stride < ((frames.source.width * 4 + 15) & ~15u))
       return endFrames("not available");
-    if (!frames.pixels) {
-      frames.capacity = (size_t(frames.source.width) * frames.source.height * 3 + UXBK_SECTOR_BYTES - 1) & ~size_t(UXBK_SECTOR_BYTES - 1);
-      frames.pixels = static_cast<uint8_t *>(IOMallocData(frames.capacity + frames.source.stride));
+    // The display changes its size when it goes from the firmware's picture to its own: room for this one, a line included.
+    const size_t want = (size_t(frames.source.width) * frames.source.height * 3 + UXBK_SECTOR_BYTES - 1) & ~size_t(UXBK_SECTOR_BYTES - 1);
+    if (!frames.pixels || want > frames.capacity || frames.source.stride > frames.rowBytes) {
+      if (frames.pixels) IOFreeData(frames.pixels, frames.capacity + frames.rowBytes);
+      frames.capacity = want;
+      frames.rowBytes = frames.source.stride;
+      frames.pixels = static_cast<uint8_t *>(IOMallocData(frames.capacity + frames.rowBytes));
       if (!frames.pixels) return endFrames("without memory");
       frames.row = reinterpret_cast<uint32_t *>(frames.pixels + frames.capacity);  // whole sectors, so aligned
     }
