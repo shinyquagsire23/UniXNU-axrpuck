@@ -31,6 +31,8 @@
 #define TOUCH_FAST 40
 #define TOUCH_JUMP 400           // a larger step between two frames is another finger, not movement
 
+enum {AXRPUCK_HID_KEYBOARD = 3};   // the HID device after those of AxrpuckAdsp.h (AXRPUCK_HID_*): keys from the Mac
+
 struct touch_finger {bool down; uint16_t x, y;};
 struct touch_report {uint8_t buttons; int16_t dx, dy; int8_t wheel, pan; uint8_t phase; int16_t scrollX, scrollY;};   // scroll: the fingers' way, counts
 struct touch_state {

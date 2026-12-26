@@ -7,7 +7,8 @@
 //   touch=2  then load the start-up settings and print touch frames
 //   touch=3  (default) then publish the HID pointer (AxrpuckTouchHid.cpp) and feed it (AxrpuckTouchGesture.h); the USB console's
 //            POINTER command (xnu_usb_control.py ... pointer --dx N --dy N --buttons N --count N) feeds the same device from the Mac,
-//            and with --buttons 16/32/64 holds home, volume up or volume down (AxrpuckButtons.cpp)
+//            and with --buttons 16/32/64 holds home, volume up or volume down (AxrpuckButtons.cpp); --buttons 8 is a key instead:
+//            --dx its usage (page 7), --dy the modifiers' bits, --count how long it is held in steps of 8 ms
 //
 // Protocol (behaviour of the vendor driver iqs9150.ko; register names from the IQS9150 data sheet): 16-bit register addresses, low
 // byte first. The controller opens a communication window by pulling the ready line low; a write to 0xEEEE closes it. All settings are
@@ -215,7 +216,7 @@ extern "C" IOService *axrpuck_hid_publish(int kind) {
         if (attached) device->detach(resource);
         OSSafeReleaseNULL(device);
     }
-    static const char *const names[] = {"pointer", "keys", "dial"};
+    static const char *const names[] = {"pointer", "keys", "dial", "keyboard"};
     printf("axrpuck hid: %s %s (resource %d attached %d)\n", names[kind], started ? "published" : "failed", resource != nullptr, attached);
     OSSafeReleaseNULL(resource);
     return device;
@@ -278,6 +279,25 @@ int inject(uint64_t argument) {
 // the other way.
 uint32_t gLogs = 0;
 bool gSwiping;
+// One step of a key from the Mac: down with the first report, up with the last. False: ask again later, the keyboard is still being made.
+bool sendKey(uint64_t argument, uint64_t ns) {
+    static IOService *keyboard;
+    static uint64_t ready;
+    static bool tried, down;
+    if (!tried) {
+        tried = true;
+        keyboard = axrpuck_hid_publish(AXRPUCK_HID_KEYBOARD);
+        ready = ns + 1500000000;    // the system's driver has to find it
+    }
+    if (!keyboard) return true;
+    if (ns < ready) return false;
+    const bool last = (argument & 0xff) <= 1;
+    if (down && !last) return true;
+    uint8_t bytes[8] = {1, last ? uint8_t(0) : uint8_t(argument >> 32), last ? uint8_t(0) : uint8_t(argument >> 48)};
+    down = !last;
+    if (const int rc = axrpuck_hid_submit(keyboard, bytes)) printf("axrpuck touch: key rc %#x\n", rc);
+    return true;
+}
 void sendInjected() {
     static uint64_t last;
     static bool turned;
@@ -287,6 +307,10 @@ void sendInjected() {
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     if (ns - last < 8000000) return;
     last = ns;
+    if (argument >> 27 & 1) {
+        if (sendKey(argument, ns)) __atomic_store_n(&gInjected, (argument & 0xff) > 1 ? argument - 1 : 0, __ATOMIC_RELEASE);
+        return;
+    }
     axrpuck_buttons_inject(uint32_t(argument >> 28) & 7);   // buttons 0x10 home, 0x20 volume up, 0x40 volume down
     const bool turn = argument >> 31 & 1;
     if (turn && !turned) printf("axrpuck logs: %s\n", __atomic_xor_fetch(&gLogs, 1, __ATOMIC_RELAXED) ? "on" : "off");

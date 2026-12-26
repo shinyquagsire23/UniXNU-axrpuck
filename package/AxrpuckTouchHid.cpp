@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The puck's HID devices for visionOS, one class with three descriptors (AxrpuckAdsp.h AXRPUCK_HID_*):
+// The puck's HID devices for visionOS, one class with four descriptors (AxrpuckAdsp.h AXRPUCK_HID_*):
 //   pointer  the trackpad (boot-arg touch=3): a relative pointer with two buttons, wheel and pan. visionOS has no service filter for
 //            touchpad finger collections of unknown vendors, so AxrpuckTouchGesture.h turns the touches into pointer reports.
 //   keys     home as consumer Menu, the volume pair, and the top button as consumer Power (AxrpuckButtons.cpp)
 //   dial     the Digital Crown's turn: a wheel in a built-in device of usage page 0xff0b, usage 1, which SurfBoard matches
+//   keyboard keys from the Mac, for tests (AxrpuckTouch.cpp); published with the first one, for visionOS hides its own keyboard while
+//            another is there
 // Built by scripts/axrpuck_hid.py against the public IOHIDFamily headers and bound to the collection's own IOHIDDevice; the pattern is
 // UniXNU-sheng's KeyboardCover.cpp.
 #include <IOKit/IOLib.h>
@@ -52,11 +54,17 @@ const uint8_t kDial[] = {
     0x05, 0x10, 0x09, 0x01, 0xa1, 0x00,
     0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,  // wheel
 };
+const uint8_t kKeyboard[] = {
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01,                                                  // keyboard, report 1
+    0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,  // the eight modifiers
+    0x19, 0x00, 0x29, 0xdd, 0x15, 0x00, 0x26, 0xdd, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xc0,  // one key
+};
 struct Kind {const uint8_t *descriptor; uint32_t descriptorBytes, reportBytes; const char *transport, *product; uint32_t productId; bool builtIn;};
 const Kind kKinds[] = {
     {kPointer, sizeof kPointer, 8, "I2C", "Puck Trackpad", 0x9150, false},
     {kKeys, sizeof kKeys, 2, "SPMI", "Puck Buttons", 0x9151, true},
     {kDial, sizeof kDial, 2, "SPMI", "Puck Dial", 0x9152, true},
+    {kKeyboard, sizeof kKeyboard, 3, "USB", "Puck Keyboard", 0x9153, false},
 };
 IOHIDEventService *findEventService(IOService *from, unsigned depth) {   // retained
     IOHIDEventService *found = nullptr;
