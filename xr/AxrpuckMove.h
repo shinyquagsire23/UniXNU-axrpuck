@@ -12,9 +12,9 @@ static const unsigned char s_move_lib[] = {
 #include "AxrpuckMoveLib.inc"
 };
 static struct {
-    id device, library, pipeline[5];
+    id device, library, pipeline[5], seat;     // seat: one layer from the camera's place, over what is there
     uintptr_t format;
-    bool failed;
+    bool failed, seat_failed;
 } s_move;
 typedef struct {bool ready, moves; uint32_t mode; vphone_openxr_frame_stamp_t stamp; axrpuck_view drawn[5]; bool known[5], placed[5]; axrpuck_view shown;} vp_move_plan_t;
 static struct {bool valid, placed; uint64_t frame; float p[3];} s_move_told[5];
@@ -61,6 +61,8 @@ static bool vp_move_pipelines(id device, uintptr_t format) {
         ok = s_move.pipeline[i] != nil;
     }
     if (vertex) objc_release(vertex);
+    if (s_move.seat) objc_release(s_move.seat);
+    s_move.seat = nil;
     s_move.format = format;
     s_move.failed = !ok;
     if (ok) vp_xr_log("move: ready, format %lu", (unsigned long)format);
@@ -117,27 +119,60 @@ static void vp_move_draw(id encoder, const axrpuck_moves *moves, const id *pictu
         if (depths[n]) ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentTexture:atIndex:"), depths[n], 5 + n);
     ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3);
 }
+static bool vp_move_seat_pipeline(uintptr_t format) {
+    if (s_move.seat) return true;
+    if (s_move.seat_failed || !s_move.library) return false;
+    id error = nil;
+    id vertex = ((id (*)(id, SEL, id))objc_msgSend)(s_move.library, sel_registerName("newFunctionWithName:"), vp_string("move_vertex"));
+    id fragment = ((id (*)(id, SEL, id))objc_msgSend)(s_move.library, sel_registerName("newFunctionWithName:"), vp_string("seat_fragment"));
+    id d = vp_send(vp_send((id)objc_getClass("MTLRenderPipelineDescriptor"), "alloc"), "init");
+    vp_set_id(d, "setVertexFunction:", vertex);
+    vp_set_id(d, "setFragmentFunction:", fragment);
+    id colour = vp_send_u(vp_send(d, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+    vp_set_u(colour, "setPixelFormat:", format);
+    vp_set_u(colour, "setBlendingEnabled:", 1);
+    vp_set_u(colour, "setSourceRGBBlendFactor:", 1 /* one */);
+    vp_set_u(colour, "setSourceAlphaBlendFactor:", 1);
+    vp_set_u(colour, "setDestinationRGBBlendFactor:", 5 /* one minus source alpha */);
+    vp_set_u(colour, "setDestinationAlphaBlendFactor:", 5);
+    if (vertex && fragment) s_move.seat = ((id (*)(id, SEL, id, id *))objc_msgSend)(s_move.device, sel_registerName("newRenderPipelineStateWithDescriptor:error:"), d, &error);
+    if (d) objc_release(d);
+    if (fragment) objc_release(fragment);
+    if (vertex) objc_release(vertex);
+    s_move.seat_failed = !s_move.seat;
+    vp_xr_log("move: from the camera's place %s %s", s_move.seat ? "ready" : "not possible", error ? vp_error_text(error) : "");
+    return s_move.seat != nil;
+}
 // The right eye's picture again, into `to` (of the composite's format), with the eye at `seat` (axrpuck_view_from). False: not possible.
 static bool vp_move_again(id commands, id to, const float seat[3]) {
-    if (!s_move_last.valid || !s_move.pipeline[s_move_last.count - 1]) return false;
+    if (!s_move_last.valid || !vp_move_seat_pipeline(s_move.format)) return false;
     const float side = 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M;
     const axrpuck_view shown = axrpuck_view_from(&s_move_last.shown, side, seat);
-    axrpuck_moves moves = s_move_last.moves;
-    for (size_t n = 0; n < s_move_last.count; n++) {
-        float kept[3];      // at's fourth column is not the view's
-        for (int k = 0; k < 3; k++) kept[k] = moves.layer[n].at[k][3];
-        axrpuck_layer_move(&s_move_last.drawn[n], &shown, side, s_cur_right_tangents, s_move_last.inverted[n], &moves.layer[n]);
-        for (int k = 0; k < 3; k++) moves.layer[n].at[k][3] = kept[k];
-    }
     id pass = vp_send((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
     id colour = vp_send_u(vp_send(pass, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+    const float *const behind = s_move_last.moves.background;
     vp_set_id(colour, "setTexture:", to);
-    vp_set_u(colour, "setLoadAction:", 0);      // every pixel is written
+    vp_set_u(colour, "setLoadAction:", 2);      // begins with the background
     vp_set_u(colour, "setStoreAction:", 1);
+    ((void (*)(id, SEL, vp_mtl_clear_t))objc_msgSend)(colour, sel_registerName("setClearColor:"), (vp_mtl_clear_t){behind[0], behind[1], behind[2], behind[3]});
     id encoder = colour ? ((id (*)(id, SEL, id))objc_msgSend)(commands, sel_registerName("renderCommandEncoderWithDescriptor:"), pass) : nil;
     if (!encoder) return false;
-    vp_set_id(encoder, "setRenderPipelineState:", s_move.pipeline[s_move_last.count - 1]);
-    vp_move_draw(encoder, &moves, s_move_last.pictures, s_move_last.depths, s_move_last.count);
+    void (*const bytes)(id, SEL, const void *, uintptr_t, uintptr_t) = (void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend;
+    void (*const texture)(id, SEL, id, uintptr_t) = (void (*)(id, SEL, id, uintptr_t))objc_msgSend;
+    vp_set_id(encoder, "setRenderPipelineState:", s_move.seat);
+    for (size_t n = 0; n < s_move_last.count; n++) {
+        axrpuck_layer layer = s_move_last.moves.layer[n];
+        float kept[3];      // at's fourth column is not the view's
+        for (int k = 0; k < 3; k++) kept[k] = layer.at[k][3];
+        axrpuck_layer_move(&s_move_last.drawn[n], &shown, side, s_cur_right_tangents, s_move_last.inverted[n], &layer);
+        for (int k = 0; k < 3; k++) layer.at[k][3] = kept[k];
+        const float how[4] = {0.15f /* metres: nothing is nearer */, 1, 0, 0};
+        bytes(encoder, sel_registerName("setFragmentBytes:length:atIndex:"), &layer, sizeof layer, 0);
+        bytes(encoder, sel_registerName("setFragmentBytes:length:atIndex:"), how, sizeof how, 1);
+        texture(encoder, sel_registerName("setFragmentTexture:atIndex:"), s_move_last.pictures[n], 0);
+        if (s_move_last.depths[n]) texture(encoder, sel_registerName("setFragmentTexture:atIndex:"), s_move_last.depths[n], 1);
+        ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3);
+    }
     ((void (*)(id, SEL))objc_msgSend)(encoder, s_sel_endEncoding);
     return true;
 }

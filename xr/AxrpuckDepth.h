@@ -2,7 +2,9 @@
 // How far away things are in a drawn picture, from backboardd to wakeboardd. Both hold a shared depth texture for it, but the GPU's depth
 // unit draws into no linear memory, so NativeMetal gives each process an image of its own and the shared surface stays empty. Here
 // backboardd writes every such picture that a pass has stored into that surface, a quarter as wide and high (AXR_DEPTH_STEP), slice below
-// slice, as 32-bit floats; wakeboardd's composite (AxrpuckMove.h) reads it there. Included by AxrpuckXr.c.
+// slice, as 32-bit floats (and more while somebody records); wakeboardd's composite (AxrpuckMove.h) reads it there. Included by AxrpuckXr.c.
+#include "AxrpuckRoom.h"
+#include <notify.h>
 #include <objc/runtime.h>
 
 enum {AXR_DEPTH_STEP = 4, AXR_DEPTH32 = 252, AXR_R32F = 55};
@@ -40,7 +42,19 @@ static id vp_depth_small(id depth, uintptr_t usage) {
 // backboardd's half: a pass that keeps such a depth picture is noted at its command buffer, which copies it at the end.
 static id (*s_orig_render_encoder)(id, SEL, id);
 static void (*s_orig_commit)(id, SEL);
-static id s_depth_pipeline;
+static id s_depth_pipeline[3];      // depth_small, and while somebody records with the room behind: depth_fine, depth_tiles (seat_fragment)
+
+static bool vp_depth_wanted(void) {
+    static int s_token = -1;
+    static atomic_bool s_wanted;
+    static atomic_int s_state;      // 0: not registered, 1: being so, 2: is
+    int none = 0, changed = 0;
+    if (atomic_compare_exchange_strong(&s_state, &none, 1)) atomic_store(&s_state, notify_register_check(AXRPUCK_ROOM_WANTED, &s_token) == NOTIFY_STATUS_OK ? 2 : 1);
+    uint64_t state = 0;
+    if (atomic_load(&s_state) == 2 && notify_check(s_token, &changed) == NOTIFY_STATUS_OK && changed && notify_get_state(s_token, &state) == NOTIFY_STATUS_OK)
+        atomic_store(&s_wanted, state != 0);
+    return atomic_load(&s_wanted);
+}
 
 static id vp_hook_render_encoder(id self, SEL _cmd, id pass) {
     id attachment = vp_send(pass, "depthAttachment"), depth = vp_send(attachment, "texture");
@@ -59,11 +73,20 @@ static void vp_hook_commit(id self, SEL _cmd) {
         if (small && encoder) {
             const uint32_t rows = (uint32_t)(uintptr_t)vp_send(depth, "height") / AXR_DEPTH_STEP;
             const vp_mtl_size_t grid = {(uintptr_t)vp_send(depth, "width") / AXR_DEPTH_STEP, rows, (uintptr_t)vp_send(depth, "arrayLength")}, group = {16, 4, 1};
-            vp_set_id(encoder, "setComputePipelineState:", s_depth_pipeline);
+            vp_set_id(encoder, "setComputePipelineState:", s_depth_pipeline[0]);
             ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setTexture:atIndex:"), depth, 0);
             ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setTexture:atIndex:"), small, 1);
             ((void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("setBytes:length:atIndex:"), &rows, sizeof rows, 0);
             ((void (*)(id, SEL, vp_mtl_size_t, vp_mtl_size_t))objc_msgSend)(encoder, sel_registerName("dispatchThreads:threadsPerThreadgroup:"), grid, group);
+            if (grid.depth == 2 && vp_depth_wanted()) {
+                const uint32_t size[2] = {(uint32_t)grid.width, rows};
+                const vp_mtl_size_t grids[2] = {{grid.width * 2, rows * 2u, 1}, {(grid.width + 15) / 16, (rows + 15u) / 16u, 1}};
+                ((void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("setBytes:length:atIndex:"), size, sizeof size, 0);
+                for (int i = 0; i < 2; i++) {
+                    vp_set_id(encoder, "setComputePipelineState:", s_depth_pipeline[1 + i]);
+                    ((void (*)(id, SEL, vp_mtl_size_t, vp_mtl_size_t))objc_msgSend)(encoder, sel_registerName("dispatchThreads:threadsPerThreadgroup:"), grids[i], group);
+                }
+            }
         }
         vp_send(encoder, "endEncoding");
         objc_autoreleasePoolPop(pool);
@@ -80,18 +103,21 @@ static void vp_depth_install(void) {
     dispatch_data_t data = dispatch_data_create(s_move_lib, sizeof s_move_lib, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     id library = device ? ((id (*)(id, SEL, id, id *))objc_msgSend)(device, sel_registerName("newLibraryWithData:error:"), (id)(void *)data, &error) : nil;
     dispatch_release(data);
-    id function = library ? ((id (*)(id, SEL, id))objc_msgSend)(library, sel_registerName("newFunctionWithName:"), vp_string("depth_small")) : nil;
-    if (function) s_depth_pipeline = ((id (*)(id, SEL, id, id *))objc_msgSend)(device, sel_registerName("newComputePipelineStateWithFunction:error:"), function, &error);
+    static const char *const names[3] = {"depth_small", "depth_fine", "depth_tiles"};
+    for (int i = 0; i < 3; i++) {
+        id function = library ? ((id (*)(id, SEL, id))objc_msgSend)(library, sel_registerName("newFunctionWithName:"), vp_string(names[i])) : nil;
+        if (function) s_depth_pipeline[i] = ((id (*)(id, SEL, id, id *))objc_msgSend)(device, sel_registerName("newComputePipelineStateWithFunction:error:"), function, &error);
+        if (function) objc_release(function);
+    }
     Method render = buffer ? class_getInstanceMethod(object_getClass(buffer), sel_registerName("renderCommandEncoderWithDescriptor:")) : NULL;
     Method commit = buffer ? class_getInstanceMethod(object_getClass(buffer), sel_registerName("commit")) : NULL;
-    if (s_depth_pipeline && render && commit) {
+    if (s_depth_pipeline[0] && s_depth_pipeline[1] && s_depth_pipeline[2] && render && commit) {
         s_orig_commit = (void (*)(id, SEL))method_getImplementation(commit);
         s_orig_render_encoder = (id (*)(id, SEL, id))method_getImplementation(render);
         method_setImplementation(commit, (IMP)vp_hook_commit);
         method_setImplementation(render, (IMP)vp_hook_render_encoder);
     }
     vp_xr_log("depth: %s in %s", s_orig_commit ? "copied for the compositor" : "not copied", buffer ? object_getClassName(buffer) : "no buffer");
-    if (function) objc_release(function);
     if (library) objc_release(library);
     if (queue) objc_release(queue);
     objc_autoreleasePoolPop(pool);

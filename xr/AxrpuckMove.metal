@@ -74,6 +74,70 @@ fragment float4 move_##n(Corner in [[stage_in]], constant Moves &m [[buffer(0)]]
 }
 MOVE(1) MOVE(2) MOVE(3) MOVE(4) MOVE(5)
 
+// AxrpuckRoomDraw.h: one layer as seen from the camera, 5 cm from the eye that drew it. A hand's joints are 150 pixels elsewhere then, too far
+// for the tries above, so each pixel's line of sight is followed from `how.x` metres away to the farthest until it meets something.
+// The depth picture then holds two more for the right eye (AxrpuckDepth.h): beside the small ones one of half the size, and below them the
+// nearest of every 16 x 16 of the small one's and those around. Those say from where on to look.
+static float distance_of(constant Layer &l, float v) {return v > 0 ? (l.depth.y - v * l.depth.w) / (v * l.depth.z - l.depth.x) : 0;}
+static float distance_fine(texture2d<float> depth, constant Layer &l, float2 uv) {
+    const float around = distance_at(depth, l, uv);     // the nearest within a few pixels
+    if (around <= 0) return 0;
+    const float v = depth.read(uint2(uv * l.guess.zw * 2 + float2(l.guess.z, 0))).x;
+    return v > 0 ? distance_of(l, v) : around;          // a window's soft edge has no depth
+}
+static float distance_first(texture2d<float> depth, constant Layer &l, float2 a, float2 b) {
+    const int steps = clamp(int(length((b - a) * l.guess.zw) / 16) + 1, 1, 12);
+    float nearest = 0;
+    for (int i = 0; i <= steps; ++i) {
+        const float2 at = clamp(mix(a, b, float(i) / steps), 0, 0.9999f) * l.guess.zw / 16;
+        nearest = max(nearest, depth.read(uint2(at) + uint2(0, uint(l.guess.w) * 2)).x);
+    }
+    return distance_of(l, nearest);
+}
+fragment float4 seat_fragment(Corner in [[stage_in]], constant Layer &l [[buffer(0)]], constant float4 &how [[buffer(1)]],
+                              texture2d_array<float> layer [[texture(0)]], texture2d<float> depth [[texture(1)]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    const float3 p = float3(in.uv, 1);
+    const float3 far = float3(dot(l.at[0].xyz, p), dot(l.at[1].xyz, p), dot(l.at[2].xyz, p));
+    float2 from = seen(far, l.shift, l.guess.x);
+    bool met = l.at[2].w < 0 || l.at[1].w == 0;         // without depth, or all round: also where it says nothing
+    const float some = l.at[2].w >= 0 ? distance_first(depth, l, seen(far, l.shift, how.x), far.xy / far.z) : 0;
+    if (some > 0) {
+        const float start = max(how.x, some * 0.97f), first = 1 / (start + l.shift.w);
+        const float2 way = (seen(far, l.shift, start) - far.xy / far.z) * l.guess.zw;
+        const int steps = clamp(int(length(way) * how.y) + 1, 2, 160);
+        float before = start, hidden = 0;
+        // Beyond the farthest only to get out from behind something.
+        for (int i = 1; i <= steps || (hidden > 0 && i <= 2 * steps); ++i) {
+            const float k = first * (1 - float(i) / steps), d = i < steps ? 1 / k - l.shift.w : 1e6f;
+            const float3 h = far + l.shift.xyz * (far.z * k);
+            const float2 here = h.xy / h.z;
+            const float there = distance_fine(depth, l, here);
+            if (there > 0 && there < d) {
+                if (i <= steps && there >= before * 0.98f - 0.01f) {          // met since the last step, if it is seen at that distance
+                    const float2 at = seen(far, l.shift, there);
+                    const float again = distance_fine(depth, l, at);
+                    if (abs(again - there) < 0.02f * there) {
+                        from = seen(far, l.shift, again);
+                        met = true;
+                        break;
+                    }
+                }
+                if (hidden > 0 && there > hidden * 1.05f + 0.01f) {     // met it behind something nearer: what is next to that
+                    const float3 on = h - l.shift.xyz * (far.z * first / steps);    // a step on, clear of its rim
+                    from = on.xy / on.z;
+                    met = true;
+                    break;
+                }
+                hidden = there;
+            } else hidden = 0;
+            before = d;
+        }
+    }
+    const bool inside = met && far.z > 0 && (l.at[1].w == 0 || all(from >= 0 && from <= 1));
+    return layer.sample(smooth, from, 0, level(0)) * (inside ? l.at[0].w : 0.0f);
+}
+
 // AxrpuckDepth.h: a depth picture with a quarter of the rows and columns, one eye's rows below the other's. Of each place and those around
 // it the nearest: the soft edge of a window has colour but no depth, and would be left behind where the window was drawn.
 kernel void depth_small(depth2d_array<float> from [[texture(0)]], texture2d<float, access::write> to [[texture(1)]],
@@ -83,6 +147,22 @@ kernel void depth_small(depth2d_array<float> from [[texture(0)]], texture2d<floa
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) nearest = max(nearest, from.read(uint2(clamp(int2(at.xy * 4 + 2) + int2(x, y) * 4, int2(0), last)), at.z));
     to.write(float4(nearest), uint2(at.x, at.y + at.z * rows));
+}
+
+// The two for seat_fragment. size: columns and rows of a small one.
+kernel void depth_fine(depth2d_array<float> from [[texture(0)]], texture2d<float, access::write> to [[texture(1)]],
+                       constant uint2 &size [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    float nearest = 0;      // of the four pixels, so that the rim of a thing goes with it
+    for (uint i = 0; i < 4; ++i) nearest = max(nearest, from.read(at * 2 + uint2(i & 1, i >> 1), 1));
+    to.write(float4(nearest), at + uint2(size.x, 0));
+}
+kernel void depth_tiles(depth2d_array<float> from [[texture(0)]], texture2d<float, access::write> to [[texture(1)]],
+                        constant uint2 &size [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+    float nearest = 0;
+    for (int y = -9; y < 25; ++y)
+        for (int x = -9; x < 25; ++x)
+            nearest = max(nearest, from.read(uint2(clamp(int2(at) * 16 + int2(x, y), int2(0), int2(size) - 1)) * 4 + 2, 1));
+    to.write(float4(nearest), at + uint2(0, size.y * 2));
 }
 
 // AxrpuckRoomDraw.h: one eye of the finished picture with the room behind it. The camera's lens as in axrpuck_room_seen.

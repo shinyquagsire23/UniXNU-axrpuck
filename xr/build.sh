@@ -9,6 +9,8 @@ OS=$1; rm -rf "$2/tools" "$2/bundle"; mkdir -p "$2/tools" "$2/bundle"; OUT=$(cd 
 cd "$(dirname "$0")"
 xcrun --sdk macosx clang -arch arm64 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -lobjc -o "$OUT/tests" tests/VisionOSXRTests.c
 "$OUT/tests"
+xcrun --sdk macosx clang -arch arm64 -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation -framework Metal -o "$OUT/seat" tests/SeatPicture.m
+"$OUT/seat" AxrpuckMove.metal
 LIB=libaxrpuckxr.dylib
 HOME_DIR=/System/Library/Extensions/NativeAdrenoMetal.bundle
 xcrun --sdk xros clang -target arm64e-apple-xros27.0 -Os -Wall -Wextra -Werror -Wno-unused-parameter -dynamiclib \
