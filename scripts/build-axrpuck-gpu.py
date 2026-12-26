@@ -36,6 +36,7 @@ sys.path.insert(0, str(DEVICE / 'scripts'))
 import axrpuck_aes  # noqa: E402
 import axrpuck_hid  # noqa: E402
 import axrpuck_glasses  # noqa: E402
+import axrpuck_video  # noqa: E402
 import axrpuck_wireless  # noqa: E402
 import axrpuck_xhci  # noqa: E402
 WORKSPACE = DEVICE.parents[1]
@@ -276,6 +277,8 @@ def main():
     objects += axrpuck_glasses.build(compile_board, record, DEVICE / 'package/AxrpuckGlassesUsb.cpp', OUT / 'glasses')
     # wifi=<n>, bt=<n>: the WCN7850 on PCIe 0 and its UART (package/AxrpuckWcn*.cpp, AxrpuckPcie.cpp, AxrpuckWifi.cpp, AxrpuckBluetooth.cpp).
     objects += axrpuck_wireless.build(compile_board, lambda s, o, f: compile_c(s, o, BSD_RECORD, f), record, OUT / 'wireless', target)
+    # vpu=<n>: the video processor (package/AxrpuckVideo.cpp); its driver only with AXRPUCK_IRIS.
+    objects += axrpuck_video.build(compile_board, lambda s, o, f: compile_c(s, o, C_RECORD, f), record, OUT / 'video')
     # The software AES provider AppleImage4 needs (component SoftwareAES, started by package/AxrpuckAes.cpp), bound to the collection's
     # IOAESAccelerator.
     compile_board(record, DEVICE / 'package/AxrpuckAes.cpp', OUT / 'AxrpuckAes.o')

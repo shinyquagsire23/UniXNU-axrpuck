@@ -2,3 +2,5 @@
 # None. The firmware runs no stock Qualcomm DXEs and XNU loads no device firmware yet.
 # Optional, for Wi-Fi and Bluetooth (WIFI_BLUETOOTH.md): amss, m3, bdwlan and regdb of the WCN7850, hmtbtfw20.tlv and hmtnv20.* from the user's
 # own puck; scripts/stage-wireless-firmware.py prints their lengths and SHA-256. The board data differs between devices, so none is pinned here.
+# Optional, for the video codecs (VIDEO_CODEC.md): vpu33_4v.mbn of the user's own puck (signed for it, PAS 9); scripts/stage-video-firmware.py
+# checks it and prints its length and SHA-256. Not pinned: it changes with Android's version.
