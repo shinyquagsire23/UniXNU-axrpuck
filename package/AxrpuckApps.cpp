@@ -3,7 +3,7 @@
 // none of the three calls does anything, and the kernel accepts no code hashes after its start (niobe-apps-trust.patch).
 //
 //   kern.axrpuck_apps_file    in {u32 id, u32 count, u64 lba}, out count * 512 bytes of the file the Mac has waiting (id 0: what it is)
-//   kern.axrpuck_apps_report  in {u32 id, u32 state} and up to 511 bytes of text for the Mac
+//   kern.axrpuck_apps_report  in {u32 id, u32 state} and up to 511 bytes of text for the Mac; from state 3 on up to 32 KiB and 1 sector of a file
 //   kern.axrpuck_apps_trust   in up to 512 code hashes of 20 bytes, which may run from now until the next start
 //
 // Each needs root and the entitlement com.unixnu.puck.apps. The file comes over USB alone (UXBK PACKAGE and REPORT, UxbkProtocol.h);
@@ -25,7 +25,7 @@ void read_random(void *buffer, u_int bytes);
 }
 
 namespace {
-constexpr uint32_t kSector = 512, kMostSectors = 256, kHash = 20, kEntry = 24, kModuleHeader = 24, kMostHashes = 512;
+constexpr uint32_t kSector = 512, kMostSectors = 256, kPieceSectors = 65, kHash = 20, kEntry = 24, kModuleHeader = 24, kMostHashes = 512;
 constexpr uint32_t kMostModules = 256;  // for one start: each stays in memory
 
 int refused()
@@ -66,13 +66,15 @@ static int appsReport SYSCTL_HANDLER_ARGS {
     struct {uint32_t id, state;} head;
     int error = refused();
     if (error) return error;
-    if (req->newlen < sizeof head || req->newlen > sizeof head + kSector - 1) return EINVAL;
+    if (req->newlen < sizeof head || req->newlen > sizeof head + kPieceSectors * kSector) return EINVAL;
     const size_t length = req->newlen - sizeof head;
     if ((error = SYSCTL_IN(req, &head, sizeof head))) return error;
-    char *text = static_cast<char *>(IOMallocZeroData(kSector));
+    if (head.state <= 2 && length >= kSector) return EINVAL;
+    const uint32_t sectors = length <= kSector ? 1 : uint32_t((length + kSector - 1) / kSector);
+    char *text = static_cast<char *>(IOMallocZeroData(sectors * kSector));
     if (!text) return ENOMEM;
-    if (!length || !(error = SYSCTL_IN(req, text, length))) error = errnoOf(qcom_usb_block_package(true, head.id, head.state, 1, text));
-    IOFreeData(text, kSector);
+    if (!length || !(error = SYSCTL_IN(req, text, length))) error = errnoOf(qcom_usb_block_package(true, head.id, head.state, sectors, text));
+    IOFreeData(text, sectors * kSector);
     return error;
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_apps_report, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, nullptr, 0, appsReport, "S", "");

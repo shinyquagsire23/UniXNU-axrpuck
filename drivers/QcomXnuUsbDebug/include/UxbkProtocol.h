@@ -110,7 +110,7 @@ static inline uint32_t uxbk_request_encode(uint8_t *out, uint32_t op, uint32_t t
 {
     unsigned i;
     if (op < UXBK_OP_INFO || op > UXBK_OP_REPORT || count > UXBK_MAX_SECTORS ||
-        (op != UXBK_OP_INFO && op != UXBK_OP_FLUSH && !count) || (op == UXBK_OP_REPORT && count != 1) ||
+        (op != UXBK_OP_INFO && op != UXBK_OP_FLUSH && !count) || (op == UXBK_OP_REPORT && count != 1 && lba <= UXBK_REPORT_FAILED) ||
         ((op == UXBK_OP_INFO || op == UXBK_OP_FLUSH) && (count || lba))) return 0;
     for (i = 0; i < UXBK_HEADER_BYTES; i++) out[i] = 0;
     uxbk_put32(out, UXBK_MAGIC); uxbk_put16(out + 4, UXBK_VERSION); uxbk_put16(out + 6, op);

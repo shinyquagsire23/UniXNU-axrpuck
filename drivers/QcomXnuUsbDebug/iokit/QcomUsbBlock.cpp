@@ -831,7 +831,7 @@ IOReturn QcomUsbBlock::doSynchronize(UInt64, UInt64, IOOptionBits)
 // requests go in between. data: count sectors, count at most UXBK_MAX_SECTORS.
 extern "C" IOReturn qcom_usb_block_package(bool report, uint32_t id, uint64_t lba, uint32_t count, void *data)
 {
-  if (!data || !count || count > UXBK_MAX_SECTORS || (report && count != 1)) return kIOReturnBadArgument;
+  if (!data || !count || count > UXBK_MAX_SECTORS || (report && count != 1 && lba <= UXBK_REPORT_FAILED)) return kIOReturnBadArgument;
   if (state() != kOnline || !bridge.device) return kIOReturnNotReady;
   Pending *p = static_cast<Pending *>(IOMallocZero(sizeof(Pending)));
   if (!p) return kIOReturnNoMemory;
