@@ -5,7 +5,7 @@
 #import <Metal/Metal.h>
 #include "../AxrpuckMoveMath.h"
 enum {W = 1920, H = 1200, STEP = 4};
-static const float kSide = 0.0315f, kSeat[3] = {-0.00118f, 0.01483f, -0.03625f}, kTangents[4] = {0.75f, 0.75f, 0.47f, 0.47f}, kNear = 0.1f;
+static const float kSide = 0.0315f, kSeat[3] = {-0.00336f, 0.01472f, -0.03176f}, kTangents[4] = {0.75f, 0.75f, 0.47f, 0.47f}, kNear = 0.1f;
 static float ball[21][3];
 typedef struct {uint8_t c[4];} pixel;
 // What the eye at `e` sees along (x, y, -1) * d: colour, and the distance d. 0: nothing.

@@ -1278,7 +1278,13 @@ static void test_layer_move(void) {
     axrpuck_layer_move(&drawn, &drawn, 0.03f, tangents, 0, &m);
     for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) assert(fabsf(m.at[i][k] - (i == k)) < 1e-5f && fabsf(m.shift[i]) < 1e-6f);
 }
-/* A thing in the room, seen by the eye and by the camera: the factory's own transform of the right eye into the camera is the judge. */
+/* From where the factory has the colour camera to where it was measured (AxrpuckRoom.h). */
+static void as_measured(float p[3]) {
+    static const float turn[3][3] = {{0.9999769f, -0.0007573f, 0.0067556f}, {0.0006842f, 0.9999412f, 0.0108250f}, {-0.0067634f, -0.0108202f, 0.9999186f}}, shift[3] = {-0.001935f, 0.000195f, -0.000364f};
+    const float q[3] = {p[0] - shift[0], p[1] - shift[1], p[2] - shift[2]};
+    for (int i = 0; i < 3; i++) p[i] = turn[i][0] * q[0] + turn[i][1] * q[1] + turn[i][2] * q[2];
+}
+/* A thing in the room, seen by the eye and by the camera: the factory's own transform of the right eye into the camera is the judge, corrected. */
 static void test_room(void) {
     const float tangents[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f};
     const float eye[4] = {-0.000225f, -0.004876f, -0.015878f, 0.999862f}, place[3] = {0.031870f, 0.015727f, -0.036706f};     /* JPL */
@@ -1292,6 +1298,7 @@ static void test_room(void) {
         const float x = (-tangents[0] + uv[0] * (tangents[0] + tangents[1])) * 2, y = (-tangents[2] + uv[1] * (tangents[2] + tangents[3])) * 2, at[3] = {x, y, 2};
         float p[3];
         for (int i = 0; i < 3; i++) p[i] = place[i] + jpl[0][i] * at[0] + jpl[1][i] * at[1] + jpl[2][i] * at[2];
+        as_measured(p);
         const float flat = hypotf(p[0], p[1]), a = atan2f(flat, p[2]), s = a * a;
         const float bent = a * (1 + 0.35959877f * s - 0.32440686f * s * s + 1.16763906f * s * s * s - 0.82427505f * s * s * s * s);
         const float want[2] = {951.069127f * (bent * p[0] / flat - 0.00509575f) + 1000.059160f, 951.499815f * (bent * p[1] / flat - 0.00169641f) + 758.795202f};
@@ -1335,6 +1342,7 @@ static void test_room_near(void) {
         const float at[3] = {((float)(n % 3) - 1) * 0.3f * far, ((float)(n / 3 % 3) - 1) * 0.15f * far, far};        /* from the right eye: right, down, ahead */
         float p[3], point[3], uv[2], before[2], from[2], where[2];
         for (int i = 0; i < 3; i++) p[i] = place[i] + jpl[0][i] * at[0] + jpl[1][i] * at[1] + jpl[2][i] * at[2];
+        as_measured(p);
         for (int i = 0; i < 3; i++) point[i] = head.p[i] + axes[i][0] * (side + at[0]) - axes[i][1] * at[1] - axes[i][2] * at[2];
         const float flat = hypotf(p[0], p[1]), a = atan2f(flat, p[2]), s = a * a;
         const float bent = a * (1 + 0.35959877f * s - 0.32440686f * s * s + 1.16763906f * s * s * s - 0.82427505f * s * s * s * s);

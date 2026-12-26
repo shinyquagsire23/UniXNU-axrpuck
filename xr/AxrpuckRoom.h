@@ -28,14 +28,17 @@ _Static_assert(sizeof(axrpuck_room_view) == 96, "the shader's structure");
 
 // Where the camera is, from the eyes' middle in the head's axes (right, up, back): -mount' * middle of axrpuck_room_look. A hand at 0.36 m
 // is 150 pixels off for the right eye, so what visionOS drew is drawn again as seen from here (vp_move_again).
-static const float axrpuck_room_seat[3] = {-0.00118f, 0.01483f, -0.03625f};
+static const float axrpuck_room_seat[3] = {-0.00336f, 0.01472f, -0.03176f};
 // shown, taken: the head's orientations (as in axrpuck_view). side, tangents: as for axrpuck_layer_move. The room is taken for a wall
 // `distance` metres away; INFINITY for a picture drawn from the camera's own place, which is right at every distance.
 static inline void axrpuck_room_look(const float shown[4], const float taken[4], float side, const float tangents[4], float distance, axrpuck_room_view *out) {
     // From the glasses' factory calibration (FRAMES_TLS_GRPC_AND_INTRINSICS.md, sections 4 and 5; its quaternions are JPL's): the head's axes
-    // in the camera's, and the eyes' middle there. Both ways to it, by the eyes and by the IMU's THIRD_EYE, agree to 4 mm and 0.3 degrees.
-    static const float mount[3][3] = {{0.999328f, 0.035986f, -0.006947f}, {0.035975f, -0.999351f, -0.001721f}, {-0.007005f, 0.001470f, -0.999974f}};
-    static const float middle[3] = {0.000394f, 0.014805f, -0.036280f};
+    // in the camera's, and the eyes' middle there, by the IMU's THIRD_EYE. Then what these glasses really have, worn: 838 places of a room at
+    // 1 to 1.5 m and 118 on two hands at 0.38 m, each found by both tracking cameras and by this one, were 13 pixels further right and 11
+    // further down than the factory says, near and far. The camera is turned by 0.62, -0.39 and -0.04 degrees and 2 mm to the left; that
+    // leaves 1.5 pixels. The tracked hands fit the tracking cameras' pictures, so it is this camera and not the hands.
+    static const float mount[3][3] = {{0.999230f, 0.036753f, -0.013703f}, {0.036582f, -0.999252f, -0.012550f}, {-0.014154f, 0.012039f, -0.999827f}};
+    static const float middle[3] = {0.002380f, 0.014436f, -0.031978f};
     static const float lens[4] = {951.069127f / AXRPUCK_ROOM_WIDE, 951.499815f / (AXRPUCK_ROOM_HIGH + 1),
         (1000.059160f - AXRPUCK_ROOM_LEFT) / AXRPUCK_ROOM_WIDE, (758.795202f - AXRPUCK_ROOM_TOP + 1) / (AXRPUCK_ROOM_HIGH + 1)};
     static const float bend[4] = {0.35959877f, -0.32440686f, 1.16763906f, -0.82427505f}, offset[4] = {-0.00509575f, -0.00169641f, 0, 0};
