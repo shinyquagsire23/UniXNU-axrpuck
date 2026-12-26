@@ -1490,6 +1490,8 @@ static void vp_report_slices(const uint8_t *desc) {
 
 #include "AxrpuckMove.h"
 
+#include "AxrpuckCapture.h"
+
 static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
     static mach_timebase_info_data_t s_tb = { 0, 0 };
     if (s_tb.denom == 0) {
@@ -1644,6 +1646,8 @@ static uint32_t vp_rt_v201_hmd_composite(void *rthmd, const uint64_t *timings) {
 
     s_metal_end_capture_scope(hmd + 0x36d0);
     if (!moved) vp_stamp_rendered_pose(desc, hmd + 0x36d0, dst_tex, iosurface, aligned ? &aligned_stamp : NULL);
+    id captured = arg3_22 == 0 ? vp_capture_picture(hmd, hmd + 0x36d0, dst_tex) : nil;      /* arg3_22: protected pictures */
+    if (captured) *(id *)(desc + 0x300) = captured;
     s_v201_submit_surface(hmd + 0x3770, iosurface, present_ticks);
 
     uint64_t t_end = mach_absolute_time();
@@ -1965,6 +1969,8 @@ static void vp_init_wakeboardd(void) {
     s_metal_end_capture_scope = (vp_fn_metal_end_capture_scope_t)vp_sign_c_fn(addr_end_cap);
     s_v201_submit_surface = (vp_fn_v201_submit_surface_t)vp_sign_c_fn(addr_submit);
     s_display_tap_composite = (vp_fn_display_tap_composite_t)vp_sign_c_fn(addr_tap);
+    uintptr_t addr_tap_add = vp_find_image_symbol(main_hdr, main_slide, "_rt_channel_rt_to_gp_encoder_display_tap_add_texture");
+    if (addr_tap_add != 0) s_tap_add_texture = (vp_fn_tap_add_texture_t)vp_sign_c_fn(addr_tap_add);
 
     s_addr_orig_vtable = addr_vtable;
     s_addr_gp_hmd = addr_gp_hmd;
