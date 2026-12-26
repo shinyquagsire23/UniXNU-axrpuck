@@ -19,6 +19,8 @@ completion = ["Sources resolve, every selected component has an area, and status
 limits = ["The visionOS profile is not in upstream UniXNU yet.", "feeds.toml resolves the SoC repository from a sibling checkout, not a pinned commit."]
 next_action = ["Submit the visionOS profile upstream and pin UniXNU-niobe-common by commit."]
 evidence = [
+  { kind = "source", reference = "patches/xnu-12377/niobe-outside-apps.patch", result = "With apps=1 the program of an app from the Mac is not marked as a part of the system. On 2026-12-25 visionOS asked the wearer whether a test app may track hands, and took the answer; Apple's own programs keep the mark." },
+  { kind = "source", reference = "patches/xnu-12377/niobe-arkitd.patch", result = "launchd starts com.apple.arkitd only when the image's add-on brings a program of its own for it. Apple's needs hardware the puck lacks and keeps backboardd waiting. Seen on 2026-12-25 with images with and without one." },
   { kind = "source", reference = "board.toml", result = "Component, archive, prelink and identity selection." },
   { kind = "source", reference = "scripts/patch-sandbox-collections.py", result = "Replaces the sandbox profile collections with 24N124's." },
   { kind = "source", reference = "configs/axrpuck_defconfig", result = "A kernel build from an empty output tree passed under visionos-27.2.1-24N124 on 2026-12-22, without warnings in the kernel passes' output." },
@@ -127,6 +129,7 @@ limits = ["No eye or hand tracking.", "The tracker is not in this repository.", 
 next_action = ["Find why the pointer stays hidden."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckTouchHid.cpp", result = "HID pointer service." },
+  { kind = "source", reference = "package/AxrpuckTouch.cpp", result = "Pointer moves and keys from the Mac over the USB console, for tests; the keyboard is published with the first key." },
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The glasses' motion sensor over USB; kern.axrpuck_head and kern.axrpuck_refresh give userspace the head's pose, place and speed and the panel's refresh." },
   { kind = "source", reference = "package/AxrpuckHeadPlace.h", result = "Head position between the tracker's results; worn with 6DoF on 2026-12-23, without visible overshoot." },

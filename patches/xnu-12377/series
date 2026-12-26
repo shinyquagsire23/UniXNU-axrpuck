@@ -79,3 +79,7 @@ niobe-emulate-fjcvtzs.patch
 niobe-apps-trust.patch
 # An outside app no longer cuts every program off the local network (the glasses are on a USB network link).
 niobe-necp-signing-identifier.patch
+# Apple's arkitd stays off; a stand-in in the image's add-on is started.
+niobe-arkitd.patch
+# Apps from the Mac are not a part of the system: visionOS asks before they get hands or cameras.
+niobe-outside-apps.patch

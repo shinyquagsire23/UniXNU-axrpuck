@@ -1,0 +1,72 @@
+niobe-arkitd.patch: launchd starts com.apple.arkitd only where the image's add-on brings a program for it (tools/arkitd). Apple's own waits
+for cameras this board lacks and keeps backboardd waiting; so, without one, the job is off (niobe-launchd-disable.patch).
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9279,6 +9279,34 @@
+ 	return 1;
+ }
+ 
++/* Whether this image's add-on brings `name`: files of an earlier image's stay on Data. */
++static int
++niobe_addon_brings(const char *name)
++{
++	const uint8_t *addon = NULL;
++	uint64_t bytes = 0, at = 24;
++	uint32_t count = 0;
++	if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &bytes) || bytes < 24) {
++		return 0;
++	}
++	memcpy(&count, addon + 8, 4);
++	for (uint32_t i = 0; i < count && bytes - at >= 24; i++) {
++		uint32_t name_bytes = 0;
++		uint64_t packed = 0;
++		memcpy(&name_bytes, addon + at, 4);
++		memcpy(&packed, addon + at + 16, 8);
++		at += 24;
++		if (name_bytes > 160 || packed > INT32_MAX || bytes - at < ((name_bytes + 7) & ~7ULL) + ((packed + 7) & ~7ULL)) {
++			return 0;
++		}
++		if (name_bytes == strlen(name) + 1 && !memcmp(addon + at, name, name_bytes)) {
++			return 1;
++		}
++		at += ((name_bytes + 7) & ~7ULL) + ((packed + 7) & ~7ULL);
++	}
++	return 0;
++}
++
+ static void
+ niobe_bridge_launchd_disable(proc_t p, user_addr_t scratch)
+ {
+@@ -9287,6 +9315,14 @@
+ 	    "<plist version=\"1.0\">\n<dict>\n</dict>\n</plist>\n";
+ 	char arg[256];
+ 	if (!PE_parse_boot_argn("niobe-launchd-disable", arg, sizeof(arg)) || !arg[0]) {
++		return;
++	}
++	/* Always: Apple's own arkitd waits for realitycamerad (above). An image that brings a stand-in for it has the job on. */
++	static const char arkit[] = "com.apple.arkitd";
++	const int own_arkit = niobe_addon_brings("tools/arkitd");
++	printf("niobe bridge: %s\n", own_arkit ? "own arkitd, on" : "no arkitd");
++	if (strlcat(arg, ",com.apple.arkitd", sizeof(arg)) >= sizeof(arg)) {
++		printf("niobe bridge: launchd disable: too many labels\n");
+ 		return;
+ 	}
+ 	vfs_context_t ctx = vfs_context_current();
+@@ -9372,13 +9408,14 @@
+ 				memmove(at, after, length - (size_t)(after - text) + 1);
+ 				length -= (size_t)(after - at);
+ 			}
+-			/* Then one true entry before the last </dict>. */
++			/* Then one entry, true but for our own arkitd, before the last </dict>. */
+ 			char *last = NULL;
+ 			for (char *find = text; (find = strnstr(find, "</dict>", length - (size_t)(find - text))); find++) {
+ 				last = find;
+ 			}
+ 			char entry[192];
+-			size_t entry_size = (size_t)snprintf(entry, sizeof(entry), "\t<key>%s</key>\n\t<true/>\n", label);
++			size_t entry_size = (size_t)snprintf(entry, sizeof(entry), "\t<key>%s</key>\n\t<%s/>\n", label,
++			    own_arkit && !strcmp(label, arkit) ? "false" : "true");
+ 			if (!why && !last) {
+ 				why = "no </dict>";
+ 			} else if (!why && length + entry_size >= cap) {

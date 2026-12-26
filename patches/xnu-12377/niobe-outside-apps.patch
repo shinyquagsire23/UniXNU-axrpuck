@@ -1,0 +1,58 @@
+niobe-outside-apps.patch: an app that came over the cable (apps=1) is no part of the system, so that visionOS asks the wearer about hands
+and cameras for it. tccd refuses that for programs from a trust module (platform-binary-denied).
+
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -3762,7 +3762,33 @@
+ out:
+ 	if (vn_path) {
+ 		zfree(ZV_NAMEI, vn_path);
++	}
++}
++
++/*
++ * niobe: is this the program of an app that the Mac put here (apps=1)? Its code hash is in a trust module like those of the system, which
++ * would make it a part of the system: tccd then refuses it hands or camera without asking the wearer. Apple's own apps lie in the same place
++ * and stay what they are. Only programs come here; their libraries keep the mark, without which AMFI would not map them.
++ */
++static bool
++niobe_outside_app(struct vnode *vp, struct cs_blob *blob)
++{
++	static const char place[] = "/private/var/containers/Bundle/Application/", apple[] = "com.apple.";
++	const char *identity = csblob_get_identity(blob);
++	uint32_t apps = 0;
++	bool outside = false;
++
++	if (identity == NULL || strncmp(identity, apple, sizeof(apple) - 1) == 0 ||
++	    !PE_parse_boot_argn("apps", &apps, sizeof(apps)) || apps != 1) {
++		return false;
++	}
++	char *path = zalloc_flags(ZV_NAMEI, Z_WAITOK);
++	int length = MAXPATHLEN;
++	if (vn_getpath(vp, path, &length) == 0) {
++		outside = strncmp(path, place, sizeof(place) - 1) == 0;
+ 	}
++	zfree(ZV_NAMEI, path);
++	return outside;
+ }
+ 
+ static load_return_t
+@@ -3917,7 +3943,17 @@
+ 			panic("success, but no blob!");
+ 		}
+ 
+-		result->csflags |= blob->csb_flags;
++		unsigned int niobe_flags = blob->csb_flags;
++		if (blob->csb_platform_binary && niobe_outside_app(vp, blob)) {
++			struct cs_blob_platform_flags outside = blob->csb_platform_flags;
++			outside.csb_platform_binary = 0;
++			outside.csb_platform_path = 0;
++			zalloc_ro_update_field(ZONE_ID_CS_BLOB, blob, csb_platform_flags, &outside);
++		}
++		if (!blob->csb_platform_binary) {
++			niobe_flags &= ~(CS_PLATFORM_BINARY | CS_PLATFORM_PATH);
++		}
++		result->csflags |= niobe_flags;
+ 		result->platform_binary = blob->csb_platform_binary;
+ 		result->cs_end_offset = blob->csb_end_offset;
+ 	}
