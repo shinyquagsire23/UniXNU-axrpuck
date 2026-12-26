@@ -13,4 +13,13 @@ struct AxrpuckSmmuDomain {bool live; unsigned slot, cb; uint16_t asid; uint32_t 
 bool axrpuck_smmu_attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32_t t0sz, bool master_reset, AxrpuckSmmuDomain *domain);
 struct AxrpuckSmmuFault {uint32_t fsr, fsynr; uint64_t address;};
 AxrpuckSmmuFault axrpuck_smmu_fault(const AxrpuckSmmuDomain *domain);
+bool axrpuck_smmu_matched(const char *name, uint16_t sid);   /* read only: whether an entry covers the stream already; prints each */
+
+/* One bank for several streams of one master, over tables that change while it runs (the video processor's): the bank, its ASID and the
+ * match entries are chosen like above, `program` sets the bank up and enables it through `va` (it may fail; an errno below 0), and only then
+ * do the streams lead there. Until then they fault, as before. Refuses a stream that is matched already. The bank stays until a reset. */
+enum {AXRPUCK_SMMU_SHARED = 4};
+struct AxrpuckSmmuShared {unsigned bank, asid, output_bits, count, slots[AXRPUCK_SMMU_SHARED]; uint32_t base; volatile uint8_t *va; uint32_t bytes;};
+typedef int (*AxrpuckSmmuProgram)(void *context, const AxrpuckSmmuShared *shared);
+int axrpuck_smmu_share(const char *name, const uint16_t *sids, unsigned count, AxrpuckSmmuProgram program, void *context, AxrpuckSmmuShared *shared);
 #endif

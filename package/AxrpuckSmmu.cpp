@@ -23,7 +23,8 @@ void wr64(uint32_t offset, uint64_t value) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-bool attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32_t t0sz, bool reset, AxrpuckSmmuDomain *domain) {
+struct Layout {unsigned nsmr, ncb, ns2; uint32_t shift, pages, gr1, id2;};
+bool layout(const char *name, Layout *l) {
     if (!gVa) {
         IODeviceMemory *memory = IODeviceMemory::withRange(kSmmu, kSmmuBytes);
         IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
@@ -33,9 +34,43 @@ bool attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32
     }
     const uint32_t cr0 = rd(0), id0 = rd(0x20), id1 = rd(0x24), id2 = rd(0x28);
     if ((cr0 >> 3) & 1) {printf("axrpuck smmu %s: extended stream ids, not handled\n", name); return false;}
-    const unsigned nsmr = id0 & 0xff, ncb = id1 & 0xff, ns2 = (id1 >> 16) & 0xff;
-    const uint32_t shift = (id1 >> 31) ? 16 : 12, pages = 2u << ((id1 >> 28) & 7), gr1 = 1u << shift;
-    if (nsmr > 128 || ncb > 128 || (((uint64_t)pages + ncb) << shift) > kSmmuBytes) return false;
+    const uint32_t shift = (id1 >> 31) ? 16 : 12;
+    *l = {id0 & 0xff, id1 & 0xff, (id1 >> 16) & 0xff, shift, 2u << ((id1 >> 28) & 7), 1u << shift, id2};
+    return l->nsmr <= 128 && l->ncb <= 128 && (((uint64_t)l->pages + l->ncb) << shift) <= kSmmuBytes;
+}
+
+// A bank that nothing refers to (`used`: by a stream match entry), whose translation is off and whose fault register is idle, and an ASID
+// no bank holds; ~0 and 0 when there is none.
+void pick(const Layout &l, bool used[128], unsigned *bank, uint16_t *asid) {
+    bool asidUsed[0x100] = {};  // ASIDs 0xfc00..0xfcff
+    for (unsigned i = 0; i < l.ncb; ++i) {
+        const uint32_t cbar = rd(l.gr1 + 4 * i);
+        if (((cbar >> 16) & 3) == 3 && ((cbar >> 8) & 0xff) < l.ncb) used[(cbar >> 8) & 0xff] = true;
+        if (((cbar >> 16) & 3) == 0) continue;
+        const uint32_t base = (l.pages + i) << l.shift;
+        for (uint32_t off = 0x20; off <= 0x28; off += 8) {
+            const uint16_t a = (uint16_t)(rd64(base + off) >> 48);
+            if ((a & 0xff00) == 0xfc00) asidUsed[a & 0xff] = true;
+        }
+    }
+    *bank = ~0u;
+    for (unsigned i = l.ns2; i < l.ncb; ++i) {
+        if (used[i]) continue;
+        const uint32_t base = (l.pages + i) << l.shift;
+        if (rd(base) & 1) continue;
+        if (rd(base + 0x58) & 0xc00001feu) continue;
+        *bank = i;
+        break;
+    }
+    *asid = 0;
+    for (unsigned a = 0xff; a > 0; --a) if (!asidUsed[a]) {*asid = (uint16_t)(0xfc00 | a); break;}
+}
+
+bool attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32_t t0sz, bool reset, AxrpuckSmmuDomain *domain) {
+    Layout l;
+    if (!layout(name, &l)) return false;
+    const unsigned nsmr = l.nsmr, ncb = l.ncb;
+    const uint32_t shift = l.shift, pages = l.pages, gr1 = l.gr1, id2 = l.id2;
     bool used[128] = {};
     const uint32_t match = (uint32_t)mask << 16 | sid;
     unsigned slot = ~0u, left = ~0u;  // left: the boot firmware's entry for this very stream
@@ -52,29 +87,10 @@ bool attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32
         if (!reset || left != ~0u || smr != (0x80000000u | match)) return false;
         left = n;
     }
-    bool asidUsed[0x100] = {};  // ASIDs 0xfc00..0xfcff
-    for (unsigned i = 0; i < ncb; ++i) {
-        const uint32_t cbar = rd(gr1 + 4 * i);
-        if (((cbar >> 16) & 3) == 3 && ((cbar >> 8) & 0xff) < ncb) used[(cbar >> 8) & 0xff] = true;
-        if (((cbar >> 16) & 3) == 0) continue;
-        const uint32_t base = (pages + i) << shift;
-        for (uint32_t off = 0x20; off <= 0x28; off += 8) {
-            const uint16_t a = (uint16_t)(rd64(base + off) >> 48);
-            if ((a & 0xff00) == 0xfc00) asidUsed[a & 0xff] = true;
-        }
-    }
     if (left != ~0u) slot = left;
-    unsigned cb = ~0u;
-    for (unsigned i = ns2; i < ncb; ++i) {
-        if (used[i]) continue;
-        const uint32_t base = (pages + i) << shift;
-        if (rd(base) & 1) continue;
-        if (rd(base + 0x58) & 0xc00001feu) continue;
-        cb = i;
-        break;
-    }
-    uint16_t asid = 0;
-    for (unsigned a = 0xff; a > 0; --a) if (!asidUsed[a]) {asid = (uint16_t)(0xfc00 | a); break;}
+    unsigned cb;
+    uint16_t asid;
+    pick(l, used, &cb, &asid);
     if (slot == ~0u || cb == ~0u || !asid) {printf("axrpuck smmu %s: no free slot/bank/asid (%u %u %#x)\n", name, slot, cb, asid); return false;}
     const uint32_t base = (pages + cb) << shift;
     wr(gr1 + 0x800 + 4 * cb, 1);                                       // CBA2R: VA64
@@ -106,7 +122,78 @@ bool attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32
            rd(0x800 + 4 * slot), cb, base, asid, rd64(base + 0x20));
     return true;
 }
+
+int share(const char *name, const uint16_t *sids, unsigned count, AxrpuckSmmuProgram program, void *context, AxrpuckSmmuShared *shared) {
+    static const uint8_t kOutput[8] = {32, 36, 40, 42, 44, 48};
+    Layout l;
+    if (!layout(name, &l)) return -19;
+    if (!count || count > AXRPUCK_SMMU_SHARED || l.shift != 12) return -22;
+    bool used[128] = {};
+    AxrpuckSmmuShared s = {};
+    unsigned found = 0;
+    for (unsigned n = 0; n < l.nsmr; ++n) {
+        const uint32_t smr = rd(0x800 + 4 * n), s2cr = rd(0xc00 + 4 * n);
+        if (!(smr >> 31)) {if (found < count) s.slots[found++] = n; continue;}
+        if ((s2cr & 0xff) < l.ncb) used[s2cr & 0xff] = true;
+        for (unsigned i = 0; i < count; ++i) {
+            if ((sids[i] ^ smr) & ~(smr >> 16) & 0x7fff) continue;
+            printf("axrpuck smmu %s: smr[%u] %#x already covers stream %#x (s2cr %#x)\n", name, n, smr, sids[i], s2cr);
+            return -16;
+        }
+    }
+    uint16_t asid;
+    pick(l, used, &s.bank, &asid);
+    s.asid = asid;
+    s.output_bits = kOutput[(l.id2 >> 4) & 7];
+    s.count = count;
+    s.base = (l.pages + s.bank) << l.shift;
+    s.va = gVa;
+    s.bytes = kSmmuBytes;
+    if (found < count || s.bank == ~0u || !asid || !s.output_bits) {
+        printf("axrpuck smmu %s: no free slot/bank/asid (%u %u %#x), output %u bits\n", name, found, s.bank, asid, s.output_bits);
+        return -28;
+    }
+    const int rc = program(context, &s);
+    if (rc) {printf("axrpuck smmu %s: bank %u not programmed (%d)\n", name, s.bank, rc); return rc;}
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t smr = 0x80000000u | sids[i];
+        wr(0xc00 + 4 * s.slots[i], s.bank);                            // S2CR: translate via the bank
+        wr(0x800 + 4 * s.slots[i], smr);
+        if (rd(0xc00 + 4 * s.slots[i]) == s.bank && rd(0x800 + 4 * s.slots[i]) == smr) continue;
+        printf("axrpuck smmu %s: stream %#x readback mismatch\n", name, sids[i]);
+        for (unsigned j = 0; j <= i; ++j) {
+            wr(0x800 + 4 * s.slots[j], 0);
+            wr(0xc00 + 4 * s.slots[j], 2u << 16);                      // fault
+        }
+        return -5;
+    }
+    *shared = s;
+    printf("axrpuck smmu %s: %u streams from %#x live: smr slot %u, bank %u (%#x), asid %#x, output %u bits\n", name, count, sids[0],
+           s.slots[0], s.bank, s.base, s.asid, s.output_bits);
+    return 0;
+}
 }  // namespace
+
+bool axrpuck_smmu_matched(const char *name, uint16_t sid) {
+    Layout l;
+    bool found = false;
+    if (!layout(name, &l)) return false;
+    for (unsigned n = 0; n < l.nsmr; ++n) {
+        const uint32_t smr = rd(0x800 + 4 * n);
+        if (!(smr >> 31) || ((sid ^ smr) & ~(smr >> 16) & 0x7fff)) continue;
+        printf("axrpuck smmu %s: smr[%u] %#x covers stream %#x (s2cr %#x)\n", name, n, smr, sid, rd(0xc00 + 4 * n));
+        found = true;
+    }
+    return found;
+}
+
+int axrpuck_smmu_share(const char *name, const uint16_t *sids, unsigned count, AxrpuckSmmuProgram program, void *context,
+                       AxrpuckSmmuShared *shared) {
+    while (__atomic_exchange_n(&gBusy, 1u, __ATOMIC_ACQUIRE)) IOSleep(1);
+    const int rc = share(name, sids, count, program, context, shared);
+    __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
+    return rc;
+}
 
 bool axrpuck_smmu_attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32_t t0sz, bool master_reset,
                          AxrpuckSmmuDomain *domain) {
