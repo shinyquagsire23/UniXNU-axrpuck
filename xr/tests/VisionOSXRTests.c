@@ -1345,6 +1345,30 @@ static void test_frames(void) {
     assert(axr_frames_next(&f, start + 960, last, 0, &next, &after) == 0 && next.frame == 778 + 200000 + gap);
 }
 
+static void test_hand_menu(void) {
+    vp_hand_menu_t m = { 0 };
+    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, -0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);   /* the back alone: no menu */
+    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.80f, 0.4f) == VP_MENU_AWAY);    /* not looked at */
+    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);     /* busy pinching */
+    for (int i = 0; i < 7; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
+    assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    for (int i = 0; i < 50; i++) assert(vp_hand_menu_step(&m, true, true, 0.0f, 0.5f, 0.4f) == VP_MENU_PALM);       /* a pinch keeps it */
+    for (int i = 0; i < 20; i++) assert(vp_hand_menu_step(&m, true, false, 0.0f, 0.99f, 0.4f) == VP_MENU_PALM);     /* turning over */
+    assert(vp_hand_menu_step(&m, true, false, -0.9f, 0.99f, 0.4f) == VP_MENU_BACK);
+    assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    for (int i = 0; i < 12; i++) assert(vp_hand_menu_step(&m, false, false, 0, 0, 0) == VP_MENU_PALM);
+    assert(vp_hand_menu_step(&m, false, false, 0, 0, 0) == VP_MENU_AWAY);
+    /* A palm held up before the face: turned a quarter about x, its -Y points back at the head. */
+    const float up[4] = { -0.70710678f, 0, 0, 0.70710678f };
+    const simd_float3 n = vp_turn(up, (simd_float3){ 0, -1, 0 });
+    assert(fabsf(n.z - 1) < 1e-5f && fabsf(n.x) < 1e-5f && fabsf(n.y) < 1e-5f);
+    const simd_float4x4 at = vp_hand_menu_place((simd_float3){ 0.1f, 1.4f, -0.4f }, (simd_float3){ 0.1f, 1.4f, 0 });
+    assert(fabsf(at.columns[3].y - 1.45f) < 1e-5f && fabsf(at.columns[3].z + 0.37f) < 1e-5f && fabsf(at.columns[2].z - 1) < 1e-5f);
+    assert(fabsf(simd_determinant(at) - 1) < 1e-5f);
+    uint64_t four = 4, copy = 0;
+    assert(vp_peek((uint64_t)&four, &copy, 8) && copy == 4 && !vp_peek(0, &copy, 8) && !vp_peek(16, &copy, 8));
+}
+
 int main(void) {
     /* Without VPHONE_OPENXR_MARKER_PATH present on the host, init routines stand down cleanly. */
     vp_init_wakeboardd();
@@ -1359,6 +1383,7 @@ int main(void) {
     test_rendered_pose_stamp_and_latched_shm();
     test_simulated_headset_swizzle();
     test_hand_entity_poses();
+    test_hand_menu();
     test_layer_turn();
     test_layer_move();
     test_places();

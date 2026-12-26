@@ -2288,6 +2288,8 @@ static void vp_set_re_entity_world_pose(void *entity, vp_re_pose_f pose) {
     s_re_transform_set_world_pose(transform, pose);
 }
 
+#include "AxrpuckHandMenu.h"
+
 static void vp_update_simulated_hands(id driver) {
     if (!driver || !s_sel_naturalInputController || !s_re_transform_set_world_pose) {
         return;
@@ -2301,6 +2303,7 @@ static void vp_update_simulated_hands(id driver) {
     vp_xr_packet_status_t status = vp_fetch_active_xr_packet(&pkt, hq);
     if (status == VP_XR_PACKET_CONTENDED && s_was_xr_pose_active) {
         pkt = s_last_valid_xr_pkt;
+        memcpy(hq, s_last_valid_head_q, sizeof(hq));
         status = VP_XR_PACKET_ACTIVE;
     }
     pthread_mutex_unlock(&s_headset_pose_lock);
@@ -2317,6 +2320,7 @@ static void vp_update_simulated_hands(id driver) {
     bool hands_valid = (status == VP_XR_PACKET_ACTIVE) &&
                        ((pkt.flags & VPHONE_OPENXR_FLAG_HANDS_VALID) != 0u);
 
+    bool followed[2] = { false, false };
     for (size_t h = 0u; h < 2u; h++) {
         id hand_provider = ((id (*)(id, SEL))objc_msgSend)(
             nic, (h == VPHONE_OPENXR_HAND_LEFT) ? s_sel_leftHand : s_sel_rightHand);
@@ -2330,6 +2334,7 @@ static void vp_update_simulated_hands(id driver) {
                        vphone_openxr_pos_valid(hd->thumb_tip_pos) &&
                        vphone_openxr_pos_valid(hd->palm_pos);
 
+        followed[h] = tracked;
         if (tracked) {
             bool pinched = ((hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u);
             if (!s_hand_driven_by_xr[h]) {
@@ -2362,6 +2367,9 @@ static void vp_update_simulated_hands(id driver) {
             ((void (*)(id, SEL, bool))objc_msgSend)(hand_provider, s_sel_setPinched, false);
             ((void (*)(id, SEL, bool))objc_msgSend)(hand_provider, s_sel_setActive, false);
         }
+    }
+    if (status == VP_XR_PACKET_ACTIVE) {
+        vp_hand_menu(driver, base_pos, hq, &pkt, followed);
     }
 }
 
