@@ -141,12 +141,14 @@ static bool vp_room_draw(id commands, id finished, id to, uintptr_t width, const
         vp_set_u(descriptor, "setStorageMode:", 2 /* private */);
         s_room.drawn = ((id (*)(id, SEL, id))objc_msgSend)(device, sel_registerName("newTextureWithDescriptor:"), descriptor);
     }
-    const bool there = s_room.drawn && vp_move_again(commands, s_room.drawn, axrpuck_room_seat);
+    float square[4];
+    axrpuck_square_view(s_cur_right_tangents, (float)width, (float)(uintptr_t)vp_send(finished, "height"), square);
+    const bool there = s_room.drawn && vp_move_again(commands, s_room.drawn, axrpuck_room_seat, square);
     static int s_told = -1;
     if (s_told != there) vp_xr_log("room: drawn from the %s", there ? "camera's place" : "right eye's place, near things will not fit");
     s_told = there;
     axrpuck_room_view view;
-    axrpuck_room_look(shown, taken, 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M, s_cur_right_tangents, there ? INFINITY : 2, &view);
+    axrpuck_room_look(shown, taken, 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M, there ? square : s_cur_right_tangents, there ? INFINITY : 2, &view);
     view.more[2] = format != 81 && format != 71;        // the sRGB formats give and take light
     const uint32_t left = there ? 0 : (uint32_t)width;
     if (there) finished = s_room.drawn;

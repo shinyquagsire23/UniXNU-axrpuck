@@ -58,6 +58,12 @@ static inline void axrpuck_layer_move(const axrpuck_view *drawn, const axrpuck_v
                                       axrpuck_layer *out) {
     axrpuck_layer_look(drawn, shown, side, tangents, tangents, inverted, out);
 }
+// An eye's view in square pixels, for a picture of width x height: the display's are 7 % wider than high, and so were people in recordings.
+// As wide as the eye sees; what is above and below that is cut off a recording (1080 of 1200 rows).
+static inline void axrpuck_square_view(const float eye[4], float width, float height, float out[4]) {
+    const float more = (eye[0] + eye[1]) * height / (width * (eye[2] + eye[3]));
+    out[0] = eye[0]; out[1] = eye[1]; out[2] = eye[2] * more; out[3] = eye[3] * more;
+}
 // The view whose eye at `side` is at `seat` instead (right, up, back, in metres from the eyes' middle in the head's axes).
 static inline axrpuck_view axrpuck_view_from(const axrpuck_view *shown, float side, const float seat[3]) {
     const float way[3] = {seat[0] - side, seat[1], seat[2]};

@@ -143,8 +143,8 @@ static bool vp_move_seat_pipeline(uintptr_t format) {
     vp_xr_log("move: from the camera's place %s %s", s_move.seat ? "ready" : "not possible", error ? vp_error_text(error) : "");
     return s_move.seat != nil;
 }
-// The right eye's picture again, into `to` (of the composite's format), with the eye at `seat` (axrpuck_view_from). False: not possible.
-static bool vp_move_again(id commands, id to, const float seat[3]) {
+// The right eye's picture again, into `to` (of the composite's format), with the eye at `seat` (axrpuck_view_from) and a view of `tangents`. False: not possible.
+static bool vp_move_again(id commands, id to, const float seat[3], const float tangents[4]) {
     if (!s_move_last.valid || !vp_move_seat_pipeline(s_move.format)) return false;
     const float side = 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M;
     const axrpuck_view shown[2] = {axrpuck_view_from(&s_move_last.shown, -side, seat), axrpuck_view_from(&s_move_last.shown, side, seat)};
@@ -167,7 +167,7 @@ static bool vp_move_again(id commands, id to, const float seat[3]) {
             axrpuck_layer layer = s_move_last.moves[eye].layer[n];
             float kept[3];      // at's fourth column is not the view's
             for (int k = 0; k < 3; k++) kept[k] = layer.at[k][3];
-            axrpuck_layer_look(&s_move_last.drawn[n], &shown[eye], eye ? side : -side, eye ? s_cur_right_tangents : s_cur_left_tangents, s_cur_right_tangents,
+            axrpuck_layer_look(&s_move_last.drawn[n], &shown[eye], eye ? side : -side, eye ? s_cur_right_tangents : s_cur_left_tangents, tangents,
                                s_move_last.inverted[eye][n], &layer);
             for (int k = 0; k < 3; k++) layer.at[k][3] = k < 2 ? kept[k] : s_move_last.row[eye][n];
             const uintptr_t at = eye ? 0 : 2;

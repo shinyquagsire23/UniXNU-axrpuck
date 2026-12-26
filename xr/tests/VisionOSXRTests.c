@@ -1312,6 +1312,13 @@ static void test_room(void) {
 }
 /* Things near and far, drawn for the right eye and drawn again from the camera's place, are where the camera has them, at any distance. */
 static void test_room_near(void) {
+    {
+        const float eye[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f};
+        float square[4];
+        axrpuck_square_view(eye, 1920, 1200, square);
+        assert(square[0] == eye[0] && square[1] == eye[1] && fabsf((square[0] + square[1]) / 1920 - (square[2] + square[3]) / 1200) < 1e-7f);
+        assert(fabsf(square[2] / square[3] - eye[2] / eye[3]) < 1e-5f && (square[2] + square[3]) * 0.9f < eye[2] + eye[3]);   // 1080 rows are all seen
+    }
     const float tangents[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f}, side = 0.0315f;
     const float eye[4] = {-0.000225f, -0.004876f, -0.015878f, 0.999862f}, place[3] = {0.031870f, 0.015727f, -0.036706f};     /* JPL */
     float jpl[3][3], axes[3][3];
