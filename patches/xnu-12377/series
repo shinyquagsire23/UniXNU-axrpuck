@@ -95,3 +95,5 @@ niobe-fewer-tlb-waits.patch
 niobe-batched-cache-modes.patch
 # Words changed after the signature check: Apple's clock conversions hold a 24 MHz clock, this board's runs at 19.2 MHz.
 niobe-clock-fixups.patch
+# Interrupts off for too long: who, instead of a panic.
+niobe-interrupt-report.patch

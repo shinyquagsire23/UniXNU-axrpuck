@@ -1,0 +1,156 @@
+# Interrupts kept off for over 0.625 ms stopped the system (seen twice on 2026-12-27, at 754 and 898 us) without a word on who did it. Such
+# stretches, and those over half of that, are noted with their backtrace and printed every 30 s instead.
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -55,6 +55,8 @@
+ 
+ #include <mach/machine.h>
+ #include <mach/machine/sdt.h>
++#include <kern/backtrace.h>
++#include <mach/vm_param.h>
+ 
+ #if !HAS_CONTINUOUS_HWCLOCK
+ extern uint64_t mach_absolutetime_asleep;
+@@ -900,7 +902,92 @@
+ 	thread->machine.int_handler_addr = (uintptr_t)NULL;
+ 	thread->machine.int_vector = (uintptr_t)NULL;
+ }
++
++#if DEVELOPMENT || DEBUG
++/*
++ * niobe-interrupt-report.patch: who kept interrupts off for half the limit or longer. Interrupts are still off here, so this only takes
++ * notes; niobe_masked_report() prints them every 30 s. A stretch over the limit is reported too, instead of stopping the system.
++ */
++#define NIOBE_MASKED_NOTES 32
++#define NIOBE_MASKED_FRAMES 10
++static struct niobe_masked_note {
++	uint64_t duration, thread, at;
++	uintptr_t handler, on[NIOBE_MASKED_FRAMES];
++	uint32_t cpu;
++	_Atomic uint32_t ready;
++} niobe_masked_notes[NIOBE_MASKED_NOTES];
++static _Atomic uint32_t niobe_masked_half, niobe_masked_over;
++static _Atomic uint64_t niobe_masked_longest;
++
++OS_NOINLINE
++static void
++niobe_masked_take(thread_t thread, uint64_t duration, uint64_t timeout, bool handler)
++{
++	struct niobe_masked_note *note = NULL;
+ 
++	os_atomic_inc(&niobe_masked_half, relaxed);
++	if (duration >= timeout) {
++		os_atomic_inc(&niobe_masked_over, relaxed);
++	}
++	os_atomic_max(&niobe_masked_longest, duration, relaxed);
++	/* 0 free, 1 being written, 2 to be printed. The last four places are for those over the limit. */
++	for (uint32_t i = 0; i < NIOBE_MASKED_NOTES - (duration >= timeout ? 0 : 4); i++) {
++		if (os_atomic_cmpxchg(&niobe_masked_notes[i].ready, 0, 1, acquire)) {
++			note = &niobe_masked_notes[i];
++			break;
++		}
++	}
++	if (note == NULL) {
++		return;
++	}
++	note->duration = duration;
++	note->thread = thread_tid(thread);
++	note->at = mach_absolute_time();
++	note->cpu = (uint32_t)cpu_number();
++	note->handler = handler ? thread->machine.int_handler_addr : 0;
++	for (uint32_t i = 0; i < NIOBE_MASKED_FRAMES; i++) {
++		note->on[i] = 0;
++	}
++	(void) backtrace(&note->on[0], NIOBE_MASKED_FRAMES, NULL, NULL);
++	os_atomic_store(&note->ready, 2, release);
++}
++
++extern void niobe_top_report(unsigned int shown);
++extern void niobe_masked_report(void);
++/* Addresses are relative to niobe_top_report, as in the "niobe kernel" lines. */
++void
++niobe_masked_report(void)
++{
++	const uintptr_t from = (uintptr_t)VM_KERNEL_STRIP_PTR(&niobe_top_report);
++	uint64_t longest, ns, at;
++
++	if (os_atomic_load(&niobe_masked_half, relaxed) == 0) {
++		return;
++	}
++	absolutetime_to_nanoseconds(os_atomic_load(&niobe_masked_longest, relaxed), &longest);
++	printf("niobe masked: %u times half the limit or more, %u over it, longest %llu us\n", os_atomic_load(&niobe_masked_half, relaxed),
++	    os_atomic_load(&niobe_masked_over, relaxed), longest / 1000);
++	for (uint32_t i = 0; i < NIOBE_MASKED_NOTES; i++) {
++		struct niobe_masked_note *note = &niobe_masked_notes[i];
++		char line[220];
++		int n = 0;
++
++		if (os_atomic_load(&note->ready, acquire) != 2) {
++			continue;
++		}
++		line[0] = '\0';
++		for (uint32_t k = 0; k < NIOBE_MASKED_FRAMES && note->on[k] != 0 && n < (int)sizeof(line) - 14; k++) {
++			n += snprintf(line + n, sizeof(line) - (size_t)n, " %ld", (long)((uintptr_t)VM_KERNEL_STRIP_PTR(note->on[k]) - from));
++		}
++		absolutetime_to_nanoseconds(note->duration, &ns);
++		absolutetime_to_nanoseconds(note->at, &at);
++		printf("niobe masked: %llu us at %llu ms cpu %u thread %llu handler %ld at%s\n", ns / 1000, at / 1000000, note->cpu, note->thread,
++		    note->handler != 0 ? (long)(note->handler - from) : 0, line);
++		os_atomic_store(&note->ready, 0, release);
++	}
++}
++#endif /* DEVELOPMENT || DEBUG */
++
+ #ifndef KASAN
+ 
+ #define PREFIX_STRING_SIZE 256
+@@ -991,6 +1078,16 @@
+ 
+ 	kern_timeout_end(&thread->machine.int_timeout, flags);
+ 
++#if DEVELOPMENT || DEBUG
++	/* Stackshots keep their own limit and its panic. */
++	if (int_flags != INT_MASK_IS_STACKSHOT) {
++		const uint64_t gross = kern_timeout_gross_duration(&thread->machine.int_timeout);
++
++		if (__improbable(gross >= timeout / 2 && interrupt_masked_debug_mode)) {
++			niobe_masked_take(thread, gross, timeout, (int_flags & INT_MASK_FROM_HANDLER) != 0);
++		}
++	} else
++#endif
+ 	if (__improbable(interrupt_masked_debug_mode &&
+ 	    kern_timeout_gross_duration(&thread->machine.int_timeout)
+ 	    >= timeout * debug_cpu_performance_degradation_factor)) {
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2068,6 +2068,7 @@
+ extern void niobe_dump_task_threads(task_t task, const char *name, int pid);
+ extern void niobe_top_report(unsigned int shown);
+ extern void niobe_profile_hot(void);
++extern void niobe_masked_report(void);
+ static char niobe_stacks_names[64];
+ 
+ static int
+@@ -2130,8 +2131,20 @@
+ 				niobe_profile_hot();
+ 			}
+ 		}
++#if (DEVELOPMENT || DEBUG) && SCHED_HYGIENE_DEBUG
++		niobe_masked_report();
++#endif
+ 		clock_interval_to_deadline(every, NSEC_PER_SEC, &deadline);
+ 	}
++#if (DEVELOPMENT || DEBUG) && SCHED_HYGIENE_DEBUG
++	/* The other reports end after half an hour, this one does not. */
++	for (;;) {
++		assert_wait_deadline((event_t)&niobe_stacks_names, THREAD_UNINT, deadline);
++		thread_block(THREAD_CONTINUE_NULL);
++		niobe_masked_report();
++		clock_interval_to_deadline(30, NSEC_PER_SEC, &deadline);
++	}
++#endif
+ }
+ 
+ void niobe_stacks_start(void);
