@@ -1,7 +1,8 @@
 niobe-clock-fixups.patch: change words of a signed file after a page passed its signature check, from a table in the boot payload's GPU addon
 ("native4k/<CDHash hex>.fix", scripts/add-clock-fixups.py), on top of native-text-fixup.patch. Apple's libraries convert clock ticks with the
 constants of a 24 MHz clock; this board's runs at 19.2 MHz. Without it Task.sleep(for:) takes a quarter of the uptime too long, and films
-follow a sound clock at 80 percent. A page read again from the disk is checked and changed again.
+follow a sound clock at 80 percent. A page read again from the disk is checked and changed again: a changed page gets no bit in the
+file's validation bitmap, which would let it skip both.
 
 --- a/bsd/sys/ubc_internal.h
 +++ b/bsd/sys/ubc_internal.h
@@ -143,3 +144,28 @@ follow a sound clock at 80 percent. A page read again from the disk is checked a
  	for (uint32_t i = 0; i < cs_text_fixup_count; i++) {
  		const struct cs_text_fixup *f = &cs_text_fixups[i];
  		if (f->offset < page_offset || f->offset + f->length > page_offset + PAGE_SIZE) {
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -8914,6 +8914,7 @@
+ 	memory_object_t         pager;
+ 	struct vnode            *vnode;
+ 	int                     validated, tainted, nx;
++	bool                    fixed = false;
+ 
+ 	assert(page->vmp_busy);
+ 	object = VM_PAGE_OBJECT(page);
+@@ -8957,11 +8958,13 @@
+ 	if (validated == VMP_CS_ALL_TRUE && tainted == VMP_CS_ALL_FALSE &&
+ 	    cs_text_fixup_page(vnode, mo_offset, (void *)phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT)) != 0) {
+ 		cache_sync_page(VM_PAGE_GET_PHYS_PAGE(page));
++		fixed = true;
+ 	}
+ #endif
+ 
+ #if CHECK_CS_VALIDATION_BITMAP
+-	if (page->vmp_cs_validated == VMP_CS_ALL_TRUE &&
++	/* niobe-clock-fixups.patch: with its bit set, a page read again is taken as checked and would keep the words of the file. */
++	if (!fixed && page->vmp_cs_validated == VMP_CS_ALL_TRUE &&
+ 	    page->vmp_cs_tainted == VMP_CS_ALL_FALSE) {
+ 		vnode_pager_cs_check_validation_bitmap(object->pager,
+ 		    mo_offset,

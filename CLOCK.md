@@ -19,7 +19,8 @@ before and after in a small emulator and stops at anything it does not understan
 
 `niobe-clock-fixups.patch` finds a file's table when its signature is added and changes the words of a page right after the page passed its signature check, the way
 UniXNU's `native-text-fixup.patch` does for its boot arguments. A page that is dropped and read again is checked and changed again, so every process has the right code at
-any time. The log says `clock fixups: N words for HASH` per file.
+any time. For that a changed page must not get its bit in the file's validation bitmap: XNU takes a page with that bit as checked and skips the step that
+changes it. Until 2026-12-27 it got the bit, and the fault came back for all programs once the pages had been dropped (`vfs_purge`; low memory can do it too). The log says `clock fixups: N words for HASH` per file.
 
 `setHostClock` in `package/AxrpuckAudio.cpp`, which changed one of these numbers at run time, finds it changed already. It stays for images without the table.
 
