@@ -13,7 +13,7 @@ struct Layer {
 };
 struct Moves {
     float4 background;
-    float4 how;     // x: 1 shows the distances instead (a test)
+    float4 how;     // x: 1 shows the distances instead (a test); y: how many layers, for the hands
     Layer layer[5];
 };
 struct Corner {
@@ -35,11 +35,9 @@ static float distance_at(texture2d<float> depth, constant Layer &l, float2 uv) {
     const float v = depth.read(uint2(uv * l.guess.zw + float2(0, l.at[2].w))).x;
     return v > 0 ? (l.depth.y - v * l.depth.w) / (v * l.depth.z - l.depth.x) : 0;
 }
-static float4 over(float4 below, constant Layer &l, texture2d_array<float> layer, texture2d<float> depth, float2 uv, float show) {
-    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-    const float3 p = float3(uv, 1);
-    const float3 far = float3(dot(l.at[0].xyz, p), dot(l.at[1].xyz, p), dot(l.at[2].xyz, p));
-    float2 from = seen(far, l.shift, l.guess.x);
+// Where in the drawn picture what this pixel shows is, and its distance there; 0: unknown.
+static float looked_up(constant Layer &l, texture2d<float> depth, float3 far, thread float2 &from) {
+    from = seen(far, l.shift, l.guess.x);
     float d = l.guess.x;
     if (l.at[2].w >= 0) {
         // A pixel shows what is at distance d when the drawn picture has just that where such a thing comes from. Near things first.
@@ -59,6 +57,14 @@ static float4 over(float4 below, constant Layer &l, texture2d_array<float> layer
             }
         }
     }
+    return d;
+}
+static float4 over(float4 below, constant Layer &l, texture2d_array<float> layer, texture2d<float> depth, float2 uv, float show) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    const float3 p = float3(uv, 1);
+    const float3 far = float3(dot(l.at[0].xyz, p), dot(l.at[1].xyz, p), dot(l.at[2].xyz, p));
+    float2 from;
+    const float d = looked_up(l, depth, far, from);
     const bool inside = far.z > 0 && (l.at[1].w == 0 || all(from >= 0 && from <= 1));
     const float4 c = layer.sample(smooth, from, 0, level(0)) * (inside ? l.at[0].w : 0.0f);
     if (show > 0) return d > 0 ? float4(float3(d / 5.1f), 1) : below;
@@ -73,6 +79,62 @@ fragment float4 move_##n(Corner in [[stage_in]], constant Moves &m [[buffer(0)]]
     return c; \
 }
 MOVE(1) MOVE(2) MOVE(3) MOVE(4) MOVE(5)
+
+// AxrpuckHands.h: a hand over all that, but behind what is nearer.
+struct Bone {float4 a, b;};     // the ends in the eye's axes, w: their radii
+struct Hand {float4 rect, view, how; Bone bone[28]; uint2 cell[12 * 8];};      // cell: a bit for each bone near it, and which part of rect
+struct Part {
+    float4 position [[position]];
+    float2 uv;
+    uint near [[flat]];
+};
+vertex Part hands_vertex(uint i [[vertex_id]], uint n [[instance_id]], constant Hand &h [[buffer(0)]]) {    // a strip of two triangles for each cell
+    const uint2 cell = h.cell[n];
+    const float2 uv = mix(h.rect.xy, h.rect.zw, float2(cell.y % 12 + (i & 1), cell.y / 12 + (i >> 1)) / float2(12, 8));
+    return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv, cell.x};
+}
+fragment float4 hands_fragment(Part in [[stage_in]], constant Moves &m [[buffer(0)]], constant Hand &h [[buffer(1)]],
+                               array<texture2d<float>, 5> depth [[texture(5)]]) {
+    const float3 ray = normalize(float3(h.view.x + in.uv.x * h.view.z, h.view.y - in.uv.y * h.view.w, -1));
+    float covered = 0, nearest = 1e6f, all = 0;
+    float3 facing = 0;
+    for (uint left = in.near; left; left &= left - 1) {
+        const uint i = ctz(left);
+        const float3 a = h.bone[i].a.xyz, along = h.bone[i].b.xyz - a;
+        // The two places closest to each other, on the bone's axis and on the ray.
+        const float b = dot(ray, along), c = max(dot(along, along), 1e-8f), d = dot(ray, a), e = dot(along, a);
+        const float u = saturate((b * d - e) / max(c - b * b, 1e-3f * c));
+        const float3 axis = a + u * along;
+        const float s = dot(ray, axis), size = mix(h.bone[i].a.w, h.bone[i].b.w, u);
+        const float3 off = ray * s - axis;
+        const float beside = length(off), inside = saturate(0.5f + (size - beside) / (h.how.y * s));
+        if (inside <= 0) continue;
+        const float up = sqrt(max(size * size - beside * beside, 0.0f)), front = s - up;
+        covered = max(covered, inside);
+        if (front < nearest) {      // the nearest one counts, with soft folds where two meet
+            const float less = exp(max((front - nearest) * 700, -80.0f));
+            facing *= less;
+            all *= less;
+            nearest = front;
+        }
+        const float weight = inside * exp(max((nearest - front) * 700, -80.0f));
+        facing += weight * (off - ray * up) / size;
+        all += weight;
+    }
+    if (covered <= 0) discard_fragment();
+    const float ahead = nearest * -ray.z;
+    for (int n = 0; n < int(m.how.y); ++n) {
+        constant Layer &l = m.layer[n];
+        const float3 p = float3(in.uv, 1);
+        const float3 far = float3(dot(l.at[0].xyz, p), dot(l.at[1].xyz, p), dot(l.at[2].xyz, p));
+        float2 from;
+        const float d = l.at[2].w >= 0 && far.z > 0 ? looked_up(l, depth[n], far, from) : 0;
+        if (d > 0) covered *= 1 - l.at[0].w * smoothstep(0.015f, 0.03f, ahead - d);     // a finger goes a little into what it presses
+    }
+    const float light = saturate(-dot(facing / max(all, 1e-6f), ray));
+    // Dim, for the real hand is seen through it. This is light: the picture is an sRGB one.
+    return float4(float3(0.105f, 0.112f, 0.130f) * (0.2f + 0.8f * light), 1) * (covered * h.how.x);
+}
 
 // AxrpuckRoomDraw.h: one layer as seen from the camera, 5 cm from the eye that drew it. A hand's joints are 150 pixels elsewhere then, too far
 // for the tries above, so each pixel's line of sight is followed from `how.x` metres away to the farthest until it meets something.

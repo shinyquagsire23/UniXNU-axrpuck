@@ -20,7 +20,7 @@ extern "C" {
 #define VPHONE_OPENXR_DAEMON_LOG_PATH "/var/mobile/Library/Caches/vphone-openxr-daemon.log"
 #define VPHONE_OPENXR_HOOK_LOG_PATH "/var/mobile/Library/Caches/vphone-visionosxr.log"
 #define VPHONE_OPENXR_MARKER_PATH "/usr/lib/vphone-visionos-openxr"
-#define VPHONE_OPENXR_SHM_TOTAL_SIZE 4096u
+#define VPHONE_OPENXR_SHM_TOTAL_SIZE 8192u
 
 #define VPHONE_OPENXR_MAGIC 0x56505852u /* 'VPXR' */
 #define VPHONE_OPENXR_VERSION 2u

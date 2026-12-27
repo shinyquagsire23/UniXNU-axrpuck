@@ -11,6 +11,8 @@ xcrun --sdk macosx clang -arch arm64 -O1 -Wall -Wextra -Werror -Wno-unused-param
 "$OUT/tests"
 xcrun --sdk macosx clang -arch arm64 -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation -framework Metal -o "$OUT/seat" tests/SeatPicture.m
 "$OUT/seat" AxrpuckMove.metal
+xcrun --sdk macosx clang -arch arm64 -O2 -Wall -Wextra -Werror -fobjc-arc -framework Foundation -framework Metal -o "$OUT/hands" tests/HandsPicture.m
+"$OUT/hands" AxrpuckMove.metal
 LIB=libaxrpuckxr.dylib
 HOME_DIR=/System/Library/Extensions/NativeAdrenoMetal.bundle
 xcrun --sdk xros clang -target arm64e-apple-xros27.0 -Os -Wall -Wextra -Werror -Wno-unused-parameter -dynamiclib \
