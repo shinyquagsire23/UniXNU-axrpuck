@@ -30,7 +30,8 @@ The bring-up workspace's `tools/puck_clock` is a check app: timers, `Task.sleep`
 On the puck, before and after: one second of `Task.sleep` had not come back after 30 s at 17 minutes of uptime, now 1.03 s. The sound clock against the host clock:
 4.190 s in 3.352 s, now 4.201 s in 4.201 s. A 60 Hz film in Safari: about 48 pictures a second with a gap of 0.3 s every 1.5 s, now 60 with none over 0.11 s.
 
-The first boot with the table went off without a word 169 s after its start. The second one, the same image, did not. The cause is not known.
+The first boot with the table went off without a word 169 s after its start. Two more boots of the same image did not, one of
+them with the same steps. The cause is not known.
 
 ## Not covered
 
