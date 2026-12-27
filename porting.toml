@@ -246,15 +246,16 @@ evidence = [
 id = "power"
 status = "planned"
 components = []
-paths = ["package/AxrpuckThermal.cpp", "package/AxrpuckFanCurve.h", "package/AxrpuckAdsp.cpp", "package/AxrpuckAdspFirmware.c", "package/AxrpuckQrtr.c", "package/Qcom*", "scripts/add-adsp-firmware.py"]
+paths = ["package/AxrpuckBattery.*", "package/AxrpuckThermal.cpp", "package/AxrpuckFanCurve.h", "package/AxrpuckAdsp.cpp", "package/AxrpuckAdspFirmware.c", "package/AxrpuckQrtr.c", "package/Qcom*", "scripts/add-adsp-firmware.py"]
 inputs = ["Battery and charging under PMIC and ADSP firmware; Gunyah owns reset and the watchdog."]
 configuration = ["thermal=2 reads the temperature sensors and drives the fan; reset goes through PSCI."]
 procedure = ["Boot with thermal=2 and watch the temperature and fan log."]
-findings = ["The fan follows the hottest sensor. Its controller was left looking for two fans and ran the one there is at full speed; it now gets the vendor's setup.", "The SPMI arbiter drops commands while it is busy, which left the fan off on about half of the boots until the start retried them.", "The display and the CPUs share one RPMh vote for memory speed, so the driver sends the larger of the two needs.", "Long runs drain the battery even on wall power.", "The DSP thread's RPMh window also serves the Wi-Fi and Bluetooth rails (area wireless); those votes are off until wcn-allow permits them."]
+findings = ["The audio DSP's charger firmware answers questions about the battery on the channel of the USB-C ports (owner 32778). Its USB answer covers one port only and stays 0 while the battery charges from the other, so charging counts as plugged in.", "The fan follows the hottest sensor. Its controller was left looking for two fans and ran the one there is at full speed; it now gets the vendor's setup.", "The SPMI arbiter drops commands while it is busy, which left the fan off on about half of the boots until the start retried them.", "The display and the CPUs share one RPMh vote for memory speed, so the driver sends the larger of the two needs.", "Long runs drain the battery even on wall power.", "The DSP thread's RPMh window also serves the Wi-Fi and Bluetooth rails (area wireless); those votes are off until wcn-allow permits them."]
 completion = ["Charging, thermal control, reset and shutdown work under visionOS."]
-limits = ["No battery reporting, charge control or sleep."]
-next_action = ["Find why the battery drains on wall power."]
+limits = ["The battery is only read: no charge control, no sleep."]
+next_action = ["Find why the battery drains on wall power; the log now has the current."]
 evidence = [
+  { kind = "source", reference = "package/AxrpuckBattery.cpp", result = "Level, state, voltage, current, temperature and capacity as an IOPMPowerSource. On 2026-12-26 IOPSCopyPowerSourcesInfo gave visionOS programs 100 of 100, charging, AC Power." },
   { kind = "source", reference = "package/AxrpuckThermal.cpp", result = "Temperature sensors and fan control; its 30 s line also carries the GPU's start failure." },
   { kind = "source", reference = "package/AxrpuckAdsp.cpp", result = "ADSP start and the RPMh votes for rails, bandwidth and memory speed. Also loads the video processor's firmware (PAS 9) and makes its memory votes; one SCM call at a time. In use together with the ADSP, the display and USB on 2026-12-26." },
 ]

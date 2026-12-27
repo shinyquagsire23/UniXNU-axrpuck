@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "AxrpuckAdsp.h"
+#include "AxrpuckBattery.h"
 
 extern int printf(const char *, ...);
 extern uint64_t mach_absolute_time(void);
@@ -243,6 +244,7 @@ static void state(void *context, int up)
             printf("axrpuck ucsi: PPM_RESET sent\n");
         }
     } else gUcState = UC_OFF;
+    axrpuck_battery_link(gChannel, up);
     gChanged = 1;
 }
 
@@ -260,6 +262,10 @@ static void receive(void *context, const uint8_t *data, uint32_t length)
     const uint32_t owner = le32(data), opcode = le32(data + 8);
     if (owner == OWNER_UC && gUcsi) {
         ucsi_receive(data, length, opcode);
+        return;
+    }
+    if (owner == AXRPUCK_BATTERY_OWNER) {
+        axrpuck_battery_receive(data, length);
         return;
     }
     if (owner != OWNER_USBC_PAN) {
@@ -320,11 +326,13 @@ void axrpuck_altmode_start(void)
     if (!PE_parse_boot_argn("ucsi", &gUcsi, sizeof gUcsi)) gUcsi = 0;
     if (gDelaySeconds) printf("axrpuck altmode: PAN_EN %s%d s after channel up\n", gDelaySeconds < 0 ? "never; " : "", gDelaySeconds);
     gChannel = axrpuck_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, NULL);
+    axrpuck_battery_start();
     printf("axrpuck altmode: channel %s\n", gChannel ? "registered" : "refused");
 }
 
 void axrpuck_altmode_report(void)
 {
+    axrpuck_battery_tick();
     if (gUcReadAt && mach_absolute_time() >= gUcReadAt) {
         gUcReadAt = 0;
         ucsi_read();

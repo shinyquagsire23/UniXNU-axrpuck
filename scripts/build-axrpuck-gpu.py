@@ -50,6 +50,9 @@ ADSP_C_SOURCES = ('QcomGlink', 'QcomSmem', 'QcomSmp2p', 'QcomMdt', 'QcomQrtr', '
                   'AxrpuckGpr', 'AxrpuckAudioReach', 'AxrpuckDpAudioRegs')
 RECORD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 OUT = ROOT / 'build/axrpuck-gpu'
+# The kernel's code has to end below the collection's data, and since v534 it does so without a page to spare: what does not run for every
+# picture or sample is compiled for size.
+FAST = ('AxrpuckDp', 'AxrpuckGlassesUsb', 'AxrpuckMove', 'QcomGlink', 'AxrpuckAudio', 'AxrpuckDpAudio', 'AxrpuckAes', 'NativeAES')
 ARCHIVE = ROOT / 'build/adreno830/libAdreno830.a'
 VIEW = ROOT / 'build/adreno830-tree'
 WARNINGS = ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-c99-designator', '-Wno-reorder-init-list',
@@ -139,7 +142,7 @@ def compile_board(record, source, obj, extra=()):
             command.append(value)
         i += 1
     command += ['-I', str(DEVICE / 'package'), '-I', str(DRIVER), '-I', str(DRIVER / 'platform/sm8750'), '-I', str(OUT),
-                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *extra, *WARNINGS]
+                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *(() if source.stem in FAST else ('-Oz',)), *extra, *WARNINGS]
     obj.unlink(missing_ok=True)
     result = subprocess.run(command, cwd=record['directory'], capture_output=True, text=True)
     output = (result.stdout + result.stderr).strip()
@@ -167,7 +170,7 @@ def compile_c(source, obj, recipe=C_RECORD, extra=()):
             command.append(value)
         i += 1
     command += ['-Wall', '-Wextra', '-Werror', '-mgeneral-regs-only', '-I', str(DEVICE / 'package'),
-                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *extra]
+                '-I', str(ROOT / '.cache/xnu-work/osfmk'), *(() if source.stem in FAST else ('-Oz',)), *extra]
     obj.unlink(missing_ok=True)
     result = subprocess.run(command, cwd=record['directory'], capture_output=True, text=True)
     output = (result.stdout + result.stderr).strip()
@@ -261,9 +264,9 @@ def main():
     # cf=<n>: the CPU frequency domains (package/AxrpuckCpuFreq.cpp).
     # llcc=<n>: the system cache (package/AxrpuckLlcc.cpp).
     # touch=<n>: the trackpad (package/AxrpuckTouch.cpp). buttons=<n>: the Digital Crown's stand-in (package/AxrpuckButtons.cpp).
-    # apps=1: apps sent over the debug link (package/AxrpuckApps.cpp).
+    # apps=1: apps sent over the debug link (package/AxrpuckApps.cpp). The battery (package/AxrpuckBattery.cpp).
     for stem in ('AxrpuckI2c', 'AxrpuckThermal', 'AxrpuckCpuFreq', 'AxrpuckLlcc', 'AxrpuckTouch',
-                 'AxrpuckButtons', 'AxrpuckApps'):
+                 'AxrpuckButtons', 'AxrpuckApps', 'AxrpuckBattery'):
         compile_board(record, DEVICE / 'package' / (stem + '.cpp'), OUT / (stem + '.o'))
         objects.append(OUT / (stem + '.o'))
     # The HID devices of the trackpad and the buttons (package/AxrpuckTouchHid.cpp), bound to the collection's IOHIDDevice.
