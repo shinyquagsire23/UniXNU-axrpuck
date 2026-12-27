@@ -109,6 +109,14 @@ unsigned int dwc3_max_speed(const struct dwc3 *dev);
 void dwc3_limit_speed(struct dwc3 *dev, unsigned int speed);
 unsigned int dwc3_super_speed(const struct dwc3 *dev);
 int dwc3_super_link_up(struct dwc3 *dev);
+/* Transfers completed since the present connection began: the vendor function's when there is one, otherwise the console's. */
+uint32_t dwc3_data_transfers(const struct dwc3 *dev);
+/* A block reset by the platform between two dwc3_reinit calls also resets what the boot firmware had set: FIFO sizes, bus bursts and
+ * thresholds. With SuperSpeed on offer they are kept at dwc3_init and written back. Returns how many the last dwc3_reinit had to write
+ * back; found receives up to DWC3_KEPT values as they were before that, in the order of dwc3_kept_offset. */
+#define DWC3_KEPT 10u
+uint32_t dwc3_kept_offset(unsigned int index);
+unsigned int dwc3_kept_restored(const struct dwc3 *dev, uint32_t found[DWC3_KEPT]);
 
 /* Optional vendor bulk function (the UXBK block bridge).
  *

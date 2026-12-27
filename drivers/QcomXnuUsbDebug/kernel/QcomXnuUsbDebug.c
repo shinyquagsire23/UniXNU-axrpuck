@@ -1147,6 +1147,7 @@ static int poll_owned(void) { return poll_owned_budget(1); }
  * While SuperSpeed is offered, attempts 3 and 4 are stage 4 instead: the same, but the board leaves the USB3 PHY and its clock in use.
  * From attempt 5 on only high speed is offered, with stage 3, until the next boot. */
 #define LINK_SUPER_ATTEMPTS 4u
+#define LINK_DATA_SECONDS 5u
 #define LINK_STALL_SECONDS 2u
 #define LINK_RETRY_SECONDS 4u
 #define LINK_ATTEMPTS 40u
@@ -1165,7 +1166,8 @@ __attribute__((weak)) void qcom_usb_debug_board_link_note(const char *line, size
 static struct {
     uint64_t stall_since, last_attempt, detached_at, attach_at;
     uint32_t frame;
-    unsigned int seen, attempts, recoveries, detached, speed;
+    unsigned int seen, attempts, recoveries, detached, speed, data_seen, dataless;
+    uint64_t data_since;
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
     uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd, observe_setups, observe_failures, observe_pollerr;
@@ -1270,6 +1272,21 @@ static void link_recover_owned(unsigned int attempt)
     p = append_text(p, " pollerr "); p = append_decimal(p, usb_poll_errors);
     p = append_text(p, " last "); p = append_signed(p, usb_poll_last_error);
     p = append_text(p, " recov "); p = append_decimal(p, usb_recoveries);
+    if (dwc3_max_speed(native.core)) {
+        uint32_t found[DWC3_KEPT];
+        const unsigned int restored = dwc3_kept_restored(native.core, found);
+        if (restored) {
+            char kept[320], *k = append_text(kept, "QCOM USB LINK written back ");
+            k = append_decimal(k, restored);
+            k = append_text(k, " registers; found");
+            for (i = 0; i < DWC3_KEPT; i++) {
+                k = append_text(k, " 0x"); k = append_hex(k, dwc3_kept_offset(i));
+                k = append_text(k, "=0x"); k = append_hex(k, found[i]);
+            }
+            *k++ = '\n';
+            (void)backlog_write(kept, (size_t)(k - kept));
+        }
+    }
     p = append_text(p, " board "); p = append_signed(p, rc);
     *p++ = ' ';
     for (i = 0; board[i] && p < line + sizeof(line) - 2; i++) *p++ = board[i];
@@ -1394,6 +1411,22 @@ static void link_watch_owned(void)
         link.beaconing = link.observing = link.detached = link_hold = 0;
         link.usbin_and = 0xffu;
         link.usbin_or = link.usbin_error = 0;
+        /* A SuperSpeed link can be up, answer control requests and carry no data (seen on 2026-12-27 after a block reset). Once data has
+         * moved before, five seconds without any on a new connection count as lost: once more at SuperSpeed, then at high speed. */
+        if (dwc3_data_transfers(native.core)) {
+            link.data_seen = 1;
+            link.data_since = 0;
+        } else if (link.data_seen && dwc3_super_speed(native.core)) {
+            if (!link.data_since) link.data_since = now;
+            else if (now - link.data_since > frequency * LINK_DATA_SECONDS) {
+                link.data_since = 0;
+                link.dataless++;
+                link_line("up but without data, times", link.dataless, 0);
+                link.attempts = link.dataless > 1u ? LINK_SUPER_ATTEMPTS + 1u : 3u;
+                link_recover_owned(link.attempts);
+                link.last_attempt = link.stall_since = counter();
+            }
+        }
         return;
     }
     if (!link.seen) return;

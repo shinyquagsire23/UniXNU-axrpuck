@@ -59,7 +59,7 @@
 
 ## CDC 与 XNU 接入
 
-通用 DWC3 core 采用无分配轮询模型、一个 CDC ACM 功能，当前参考端点为 notification IN `0x81`、bulk OUT `0x02`、bulk IN `0x82`。提供 full/high-speed 描述符，主动禁用 SuperSpeed，降低首轮 PHY 和链路范围。
+通用 DWC3 core 采用无分配轮询模型、一个 CDC ACM 功能，当前参考端点为 notification IN `0x81`、bulk OUT `0x02`、bulk IN `0x82`。提供 full/high-speed 描述符；仅当 SoC 配置定义 `QUD_SUPERSPEED`（目前只有 Niobe）时才提供 SuperSpeed，其余平台保持禁用。
 
 先在独立 UEFI 候选接收固定测试行，再验证 ExitBootServices 与 MMU 切换后的内存/控制器所有权。XNU 阶段通过原生映射、缓存和计时回调重建自己的上下文。保留图形控制台，将 USB 作为额外日志出口。
 
@@ -116,7 +116,7 @@ VID/PID 必须非零，每个字符串为 1 至 31 个可打印 ASCII 字符。�
 
 ### 共享核心范围与验证
 
-当前描述符提供 full/high speed，禁用 SuperSpeed；实现不负责 PHY 冷启动、板级电源策略或休眠恢复。缓存同步回调必须覆盖非一致 DMA 的 clean/invalidate 和屏障要求，调用方还需验证映射与 TRB 缓存行隔离。
+当前描述符提供 full/high speed；SuperSpeed 仅在 `QUD_SUPERSPEED` 平台启用，并继承启动固件已运行的 USB3 PHY（`qcom-usb-ss=0` 关闭，`1` 为 5 Gbit/s，默认 10 Gbit/s，失败时回退到 high speed）；实现不负责 PHY 冷启动、板级电源策略或休眠恢复。缓存同步回调必须覆盖非一致 DMA 的 clean/invalidate 和屏障要求，调用方还需验证映射与 TRB 缓存行隔离。
 
 [tests/test_dwc3.c](../tests/test_dwc3.c) 在没有 `QUD_SOC_HEADER` 的情况下运行，检查描述符、不同标识的实例、字符串复制、非法标识的 MMIO 前拒绝及控制传输。`tests/check.py` 还以相同条件编译 ARM64 ELF/COFF 对象，并核查无外部运行库导入。高通平台和 XNU 接口另有各自测试。
 
