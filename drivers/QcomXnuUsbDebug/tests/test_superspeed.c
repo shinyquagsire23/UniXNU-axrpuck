@@ -230,18 +230,6 @@ int main(void)
     connect(DWC3_DSTS_HIGHSPEED);
     setup(0, 9, 1, 0, 0); accepted(); assert(dwc3_configured(dev));
     dwc3_limit_speed(dev, 5); assert(dwc3_max_speed(dev) == 0);
-    /* A block reset of the controller takes the firmware's set-up with it: dwc3_reinit writes it back, and says so. */
-    hardware(0x33313130, 781, 781); regs[DWC3_GSBUSCFG0 / 4] = 0xe; regs[DWC3_GRXFIFOSIZ(0) / 4] = 0x385;
-    assert(!init(all) && !dwc3_start(dev) && dwc3_kept_restored(dev, 0) == 0);
-    connect(DWC3_DSTS_SUPERSPEED_PLUS); assert(!dwc3_data_transfers(dev));
-    setup(0, 9, 1, 0, 0); accepted(); assert(!dwc3_data_transfers(dev));
-    assert(!dwc3_vendor_submit(dev, 1, window, window_bus, 32)); complete(7, 0); assert(dwc3_data_transfers(dev) == 1);
-    (void)dwc3_soft_disconnect(dev);
-    hardware(0x33313130, 42, 42);
-    assert(!dwc3_reinit(dev, 0));
-    { uint32_t found[DWC3_KEPT]; assert(dwc3_kept_restored(dev, found) == 4 && found[3] == 42 && dwc3_kept_offset(3) == DWC3_GTXFIFOSIZ(3)); }
-    assert(regs[DWC3_GTXFIFOSIZ(2) / 4] == 781 && regs[DWC3_GTXFIFOSIZ(3) / 4] == 781 && regs[DWC3_GSBUSCFG0 / 4] == 0xe && regs[DWC3_GRXFIFOSIZ(0) / 4] == 0x385);
-    assert(!dwc3_start(dev)); connect(DWC3_DSTS_SUPERSPEED_PLUS); assert(!dwc3_data_transfers(dev));
     puts("PASS: recovery at SuperSpeed, the same device at high speed, and the fallback");
     return 0;
 }

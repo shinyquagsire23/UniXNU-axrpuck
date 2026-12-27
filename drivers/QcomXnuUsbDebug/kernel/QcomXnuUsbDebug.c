@@ -350,6 +350,9 @@ static uint64_t usb_recover_at;
 /* Boot-arg qcom-usb-link-park=1: on the first link loss, take the pull-up away (RUN_STOP off) and never reconnect or
  * recover. A test of who holds the line after a re-attach: if the host still sees a device, it is not this controller. */
 static unsigned int link_park, link_parked;
+/* qcom-usb-link-test=N, for tests: N seconds after the link came up the attach sequence of a replugged cable runs, N seconds after that
+ * the fallback to high speed. */
+static unsigned int link_test, link_tests;
 /* link_hold: the watchdog owns the pull-up (detached, waiting for the charger, or signalling), so a failed poll must not
  * put the device back on the bus. link_beacon (qcom-usb-link-beacon=1): after a failed re-attach, report what the
  * device saw by switching the pull-up in a slow pattern the host can time (see link_beacon_owned). */
@@ -957,6 +960,7 @@ int qcom_usb_debug_init(void)
         int block = 0, park = 0, beacon = 0;
         if (PE_parse_boot_argn("qcom-usb-link-park", &park, sizeof(park)) && park == 1) link_park = 1;
         if (PE_parse_boot_argn("qcom-usb-link-beacon", &beacon, sizeof(beacon)) && beacon == 1) link_beacon = 1;
+        (void)PE_parse_boot_argn("qcom-usb-link-test", &link_test, sizeof(link_test));
         /* Read here, not later: the vendor interface has to be in the descriptors before the host enumerates. */
         if (PE_parse_boot_argn("qcom-usb-block", &block, sizeof(block)) && block == 1)
             features |= DWC3_FEATURE_VENDOR_BULK;
@@ -1144,8 +1148,9 @@ static int poll_owned(void) { return poll_owned_budget(1); }
  * the firmware's block reset and re-init of the controller and PHY. The board hook (weak here; a board archive may
  * define it) gets the stage and reports its registers. Each attempt leaves a line in the backlog, which drains once the
  * host is back.
- * While SuperSpeed is offered, attempts 3 and 4 are stage 4 instead: the same, but the board leaves the USB3 PHY and its clock in use.
- * From attempt 5 on only high speed is offered, with stage 3, until the next boot. */
+ * While SuperSpeed is offered, no attempt goes past stage 2. The boot firmware sets the USB3 PHY up again after the block reset of stage 3,
+ * and nothing here does; a link that the audio DSP dropped came back without any of this (2026-12-27). From attempt 5 on only high speed is
+ * offered, with stage 3 (which moves the controller to the USB2 PHY's clock), until the next boot. */
 #define LINK_SUPER_ATTEMPTS 4u
 #define LINK_DATA_SECONDS 5u
 #define LINK_STALL_SECONDS 2u
@@ -1167,7 +1172,7 @@ static struct {
     uint64_t stall_since, last_attempt, detached_at, attach_at;
     uint32_t frame;
     unsigned int seen, attempts, recoveries, detached, speed, data_seen, dataless;
-    uint64_t data_since;
+    uint64_t data_since, test_since;
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
     uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd, observe_setups, observe_failures, observe_pollerr;
@@ -1217,7 +1222,7 @@ static void link_recover_owned(unsigned int attempt)
     (void)physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &dctl);
     (void)physical_read(0, QUSB_DWC3_BASE + USB_GUSB2PHYCFG, &phycfg);
     if (attempt > LINK_SUPER_ATTEMPTS) dwc3_limit_speed(native.core, 0);
-    else if (stage == 3u && dwc3_max_speed(native.core)) stage = 4u;
+    else if (stage == 3u && dwc3_max_speed(native.core)) stage = 2u;
     off = dwc3_soft_disconnect(native.core);
     /* A detach as the boot firmware sees one (UsbfnDwc3Dxe VbusOverrideOff): the QSCRATCH VBUS/session-valid overrides
      * and the SS lane power-present go off, held for 100 ms with the pull-up off. */
@@ -1272,21 +1277,6 @@ static void link_recover_owned(unsigned int attempt)
     p = append_text(p, " pollerr "); p = append_decimal(p, usb_poll_errors);
     p = append_text(p, " last "); p = append_signed(p, usb_poll_last_error);
     p = append_text(p, " recov "); p = append_decimal(p, usb_recoveries);
-    if (dwc3_max_speed(native.core)) {
-        uint32_t found[DWC3_KEPT];
-        const unsigned int restored = dwc3_kept_restored(native.core, found);
-        if (restored) {
-            char kept[320], *k = append_text(kept, "QCOM USB LINK written back ");
-            k = append_decimal(k, restored);
-            k = append_text(k, " registers; found");
-            for (i = 0; i < DWC3_KEPT; i++) {
-                k = append_text(k, " 0x"); k = append_hex(k, dwc3_kept_offset(i));
-                k = append_text(k, "=0x"); k = append_hex(k, found[i]);
-            }
-            *k++ = '\n';
-            (void)backlog_write(kept, (size_t)(k - kept));
-        }
-    }
     p = append_text(p, " board "); p = append_signed(p, rc);
     *p++ = ' ';
     for (i = 0; board[i] && p < line + sizeof(line) - 2; i++) *p++ = board[i];
@@ -1423,6 +1413,16 @@ static void link_watch_owned(void)
                 link.dataless++;
                 link_line("up but without data, times", link.dataless, 0);
                 link.attempts = link.dataless > 1u ? LINK_SUPER_ATTEMPTS + 1u : 3u;
+                link_recover_owned(link.attempts);
+                link.last_attempt = link.stall_since = counter();
+            }
+        }
+        if (link_test && link_tests < 2u) {
+            if (!link.test_since) link.test_since = now;
+            else if (now - link.test_since > frequency * link_test) {
+                link.test_since = 0;
+                link.attempts = link_tests++ ? LINK_SUPER_ATTEMPTS + 1u : 3u;
+                link_line("test: dropping it, attempt", link.attempts, 0);
                 link_recover_owned(link.attempts);
                 link.last_attempt = link.stall_since = counter();
             }

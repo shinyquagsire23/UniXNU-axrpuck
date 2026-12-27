@@ -51,8 +51,7 @@ struct dwc3 {
     uint32_t ep0_events, ep0_not_ready, first_failure; /* dwc3_link_diag; first_failure clears on dwc3_reinit */
     uint8_t max_speed, super_speed, sel_request; /* DCFG speed offered; DSTS speed of a SuperSpeed connection; SET_SEL data expected */
     uint16_t control_packet;
-    uint32_t kept[DWC3_KEPT], found[DWC3_KEPT], data_transfers;
-    uint8_t keeping, restored;
+    uint32_t data_transfers;
     int failed;
     uint32_t events, commands, last_event;
     uint64_t dropped;
@@ -660,21 +659,6 @@ int dwc3_init(void *context, size_t context_bytes,
 }
 /* The controller programming dwc3_init_ex and dwc3_reinit share: halt, core soft reset, the event buffer, device mode
  * at the speed offered, the device events and every endpoint's configuration. */
-static const uint16_t kept_offset[DWC3_KEPT] = {
-    DWC3_GTXFIFOSIZ(0), DWC3_GTXFIFOSIZ(1), DWC3_GTXFIFOSIZ(2), DWC3_GTXFIFOSIZ(3), DWC3_GRXFIFOSIZ(0),
-    DWC3_GSBUSCFG0, DWC3_GSBUSCFG1, DWC3_GTXTHRCFG, DWC3_GRXTHRCFG, DWC3_GUCTL};
-static void restore_kept(struct dwc3 *d)
-{
-    unsigned i;
-    d->restored = 0;
-    if (!d->keeping) return;
-    for (i = 0; i < DWC3_KEPT; i++) {
-        d->found[i] = rd(d, kept_offset[i]);
-        if (d->found[i] == d->kept[i]) continue;
-        wr(d, kept_offset[i], d->kept[i]);
-        d->restored++;
-    }
-}
 static int program(struct dwc3 *d, unsigned interrupts)
 {
     unsigned ep;
@@ -683,7 +667,6 @@ static int program(struct dwc3 *d, unsigned interrupts)
     if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_CSFTRST);
     if (wait_mask(d, DWC3_DCTL, DWC3_DCTL_CSFTRST, 0)) return -3;
-    restore_kept(d);
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
     /* A previous USB owner may have left other interrupters and unacknowledged
      * event counts. Halt precedes replacing any event-DMA mapping. */
@@ -794,7 +777,6 @@ int dwc3_init_ex(void *context, size_t context_bytes,
     if ((features & (DWC3_FEATURE_SUPERSPEED | DWC3_FEATURE_SUPERSPEED_PLUS)) && fifo_holds(d, 0, 512, 1) &&
         fifo_holds(d, 2, 1024, 1) && (!d->vendor || fifo_holds(d, 3, 1024, SUPER_BURST))) {
         d->max_speed = (features & DWC3_FEATURE_SUPERSPEED_PLUS) && d->usb31 ? DWC3_DCFG_SUPERSPEED_PLUS : DWC3_DCFG_SUPERSPEED;
-        { unsigned i; for (i = 0; i < DWC3_KEPT; i++) d->kept[i] = rd(d, kept_offset[i]); d->keeping = 1; }
         /* bcdUSB 2.10 tells a high-speed host that there is a BOS; 3.10 or 3.00 with 2^9-byte control packets at SuperSpeed. */
         d->device_descriptor[2] = 0x10;
         copy(d->super_descriptor, d->device_descriptor, sizeof(d->super_descriptor));
@@ -951,13 +933,6 @@ void dwc3_limit_speed(struct dwc3 *d, unsigned speed)
 }
 unsigned dwc3_super_speed(const struct dwc3 *d) { return d && d->initialized && d->running ? d->super_speed : 0; }
 uint32_t dwc3_data_transfers(const struct dwc3 *d) { return d && d->initialized ? d->data_transfers : 0; }
-uint32_t dwc3_kept_offset(unsigned i) { return i < DWC3_KEPT ? kept_offset[i] : 0; }
-unsigned dwc3_kept_restored(const struct dwc3 *d, uint32_t found[DWC3_KEPT])
-{
-    if (!d || !d->initialized) return 0;
-    if (found) copy(found, d->found, sizeof(d->found));
-    return d->restored;
-}
 int dwc3_super_link_up(struct dwc3 *d) { return dwc3_super_speed(d) && !DWC3_DSTS_USBLNKST(rd(d, DWC3_DSTS)); }
 size_t dwc3_queue(struct dwc3 *d, const void *bytes, size_t count)
 {
