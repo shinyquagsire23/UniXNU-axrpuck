@@ -91,7 +91,7 @@ sample, with process, priority and state, and how busy the CPUs were. DEVELOPMEN
 +		struct niobe_top_entry *e;
 +		void *bsd;
 +
-+		if (count >= NIOBE_TOP_MAX) {
++		if (count >= NIOBE_TOP_MAX || (thread->state & TH_IDLE) != 0) {   /* an idle CPU is not busy */
 +			skipped++;
 +			continue;
 +		}

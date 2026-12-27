@@ -85,3 +85,5 @@ niobe-arkitd.patch
 niobe-outside-apps.patch
 # royad with 4.2 seconds for a screenshot's first picture, made from the system's own and the add-on's delta.
 niobe-royad-addon.patch
+# What paging costs and who holds the wired memory (niobe-top).
+niobe-top-paging.patch

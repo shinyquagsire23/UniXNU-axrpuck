@@ -1,0 +1,74 @@
+niobe: niobe-top=N also prints what the pageout thread sees (cached files, anonymous and available memory, pages read again and compressed since
+the last report) and the largest owners of wired memory: with 36 programs open free memory was 10 MiB while nothing was compressed or closed.
+
+--- a/osfmk/kern/task.c	2026-12-26 16:57:18
++++ b/osfmk/kern/task.c	2026-12-26 16:57:18
+@@ -11019,7 +11019,60 @@
+ }
+ 
+ static uint64_t niobe_hot[3];   /* the busiest user threads of the last report, for niobe_profile_hot */
++
++/*
++ * What the pageout thread sees, and what it did since the last report: pages read from the disk again (pageins) are what a full memory costs
++ * here, where the disk is a Mac at the other end of a cable. "available" is what memorystatus goes by. Then the largest owners of wired memory
++ * (VM_KERN_MEMORY_* number, or the name of a dynamic tag).
++ */
++extern vm_allocation_site_t *vm_allocation_sites[];
++extern kern_return_t host_statistics64(host_t host, host_flavor_t flavor, host_info64_t info, mach_msg_type_number_t *count);
++extern unsigned int memorystatus_available_pages;
++static void
++niobe_top_paging(void)
++{
++	static vm_statistics64_data_t before;
++	vm_statistics64_data_t now = {};
++	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
++	struct { uint64_t bytes; unsigned int tag; } top[8] = {};
++
++	if (host_statistics64(host_self(), HOST_VM_INFO64, (host_info64_t)&now, &count) != KERN_SUCCESS) {
++		return;
++	}
++	printf("niobe mem: active %llu inactive %llu speculative %llu, file %llu anonymous %llu purgeable %llu, available %llu MiB"
++	    "\n",
++	    ptoa_64(now.active_count) >> 20, ptoa_64(now.inactive_count) >> 20, ptoa_64(now.speculative_count) >> 20,
++	    ptoa_64(now.external_page_count) >> 20, ptoa_64(now.internal_page_count) >> 20, ptoa_64(now.purgeable_count) >> 20,
++	    ptoa_64(memorystatus_available_pages) >> 20);
++	printf("niobe mem: since then in %llu out %llu, compressed %llu decompressed %llu MiB, %llu faults\n",
++	    ptoa_64(now.pageins - before.pageins) >> 20,
++	    ptoa_64(now.pageouts - before.pageouts) >> 20, ptoa_64(now.compressions - before.compressions) >> 20,
++	    ptoa_64(now.decompressions - before.decompressions) >> 20, now.faults - before.faults);
++	before = now;
++	for (unsigned int tag = 1; tag < VM_KERN_MEMORY_COUNT - 1; tag++) {
++		vm_allocation_site_t *site = vm_allocation_sites[tag];
++		uint64_t bytes = site != NULL ? site->total : 0;
++		unsigned int k = 8;
+ 
++		while (k > 0 && top[k - 1].bytes < bytes) {
++			k--;
++		}
++		if (k < 8) {
++			memmove(&top[k + 1], &top[k], (8 - k - 1) * sizeof(top[0]));
++			top[k].bytes = bytes;
++			top[k].tag = tag;
++		}
++	}
++	printf("niobe mem: wired by tag");
++	for (unsigned int k = 0; k < 8 && top[k].bytes != 0; k++) {
++		vm_allocation_site_t *site = vm_allocation_sites[top[k].tag];
++		unsigned int length = VM_TAG_NAME_LEN_MAX & (site->flags >> VM_TAG_NAME_LEN_SHIFT);
++
++		printf(" %u%s%.*s %llu,", top[k].tag, length ? ":" : "", (int)MIN(length, 40), length ? (const char *)&site->subtotals[site->subtotalscount] : "", top[k].bytes >> 20);
++	}
++	printf(" MiB\n");
++}
++
+ void niobe_top_report(unsigned int shown);
+ void
+ niobe_top_report(unsigned int shown)
+@@ -11123,6 +11176,7 @@
+ 	before_count = count;
+ 	before_at = at;
+ 	niobe_top_memory(shown);
++	niobe_top_paging();
+ }
+ 
+ /*

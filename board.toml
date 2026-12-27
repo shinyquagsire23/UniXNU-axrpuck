@@ -101,9 +101,10 @@ unique_chip_id = "required"
 # XNU's memory window. The 256 MiB default cannot hold the kernel and a 232 MiB RAM root. 2 GiB fits only above 4 GiB
 # (HLOS_RAM_8 0x8c0000000, 5 GiB, is the first run that large); DarwinBoot picks the largest conventional run. HLOS_RAM_9
 # (0xa00000000, 8 GiB) follows it without a gap, so the run is 13 GiB. XNU's bootstrap tables and address space are made for
-# 10 GiB (patches/xnu-12377/niobe-memory-window.patch). 4 GiB ran out when backboardd compiled its shaders again after a Turnip
-# change (v216); with 5.75 GiB an environment left 7 to 58 MiB free, and the next one did not load (v269).
-owned_memory_size = "0x280000000"
+# 12 GiB (patches/xnu-12377/niobe-memory-window.patch); the 13th is the GPU's pool. 4 GiB ran out when backboardd compiled its shaders again after a Turnip
+# change (v216); with 5.75 GiB an environment left 7 to 58 MiB free, and the next one did not load (v269);
+# with 10 GiB one YouTube page left about 100 MiB (v535).
+owned_memory_size = "0x300000000"
 # DarwinBoot lists the largest free runs outside the window here; the GPU's buffer pool takes one (package/AxrpuckGpuBoard.cpp).
 owned_memory_outside_ranges = 8
 # Bridge root: the OS partition of tools/puck_usbdisk's composite disk (GPT partition GUID uuid5(NS, "partition\0OS\0size")

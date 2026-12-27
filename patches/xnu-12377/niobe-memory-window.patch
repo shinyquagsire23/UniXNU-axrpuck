@@ -1,6 +1,6 @@
-niobe: room for a 10 GiB memory window (board.toml owned_memory_size). With 4 KiB pages one L2 table maps 1 GiB, and the bootstrap
+niobe: room for a 12 GiB memory window (board.toml owned_memory_size). With 4 KiB pages one L2 table maps 1 GiB, and the bootstrap
 tables were sized for 6 GiB. Each GiB of the window takes two of the kernel's 48 GiB of addresses, one for the physical aperture and
-one for the compressor. They come from the zone map, which had 24 GiB of addresses for at most 8 GiB of memory (upstream's macOS
+one for the compressor. They come from the zone map, which had 24 GiB of addresses for at most 8 GiB of memory, and keeps 8 (upstream's macOS
 profile has 16: macos-4k-zone-va-budget.patch).
 
 --- a/osfmk/arm/pmap/pmap.h
@@ -10,7 +10,7 @@ profile has 16: macos-4k-zone-va-budget.patch).
   * The physical and virtual bases may each straddle an extra 1 GiB region.
   */
 -#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 16)
-+/* niobe: a 10 GiB window: two roots, and up to twelve L2 pages for each of the two mappings. */
++/* niobe: a 12 GiB window: two roots, and up to fourteen L2 pages for each of the two mappings. */
 +#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 32)
  #else /* defined(ARM_LARGE_MEMORY) */
  #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
@@ -24,7 +24,7 @@ profile has 16: macos-4k-zone-va-budget.patch).
 -#define ZONE_MAP_VA_SIZE        (24ULL << 30)
 +/* niobe: only addresses, the zones' memory limit stays. The larger window and the compressor (as many addresses as there is
 + * memory) need them, and the GPU's buffers in the shared data range. */
-+#define ZONE_MAP_VA_SIZE        (12ULL << 30)
++#define ZONE_MAP_VA_SIZE        (8ULL << 30)
  #endif
  
  __enum_closed_decl(zm_len_t, uint16_t, {
