@@ -22,6 +22,9 @@ niobe-user-va-47.patch
 niobe-init-backtrace.patch
 niobe-lockdown-mode-public.patch
 niobe-bridge-root.patch
+niobe-builtin-boot-args.patch
+niobe-fairplay-property-fallback.patch
+niobe-vmm-present-proc-filter.patch
 niobe-log-kills.patch
 niobe-spawnattr-27-layout.patch
 niobe-bridge-gpu-addon.patch

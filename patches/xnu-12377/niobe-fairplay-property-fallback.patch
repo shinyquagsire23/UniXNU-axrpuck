@@ -1,0 +1,32 @@
+# Offer missed by-name device-tree lookups to an optional board fallback.
+# The weak default answers nothing; AxrpuckFairPlayIdentity.cpp answers FairPlayIOKit only when fp-identity=1.
+diff --git a/iokit/Kernel/IORegistryEntry.cpp b/iokit/Kernel/IORegistryEntry.cpp
+--- a/iokit/Kernel/IORegistryEntry.cpp
++++ b/iokit/Kernel/IORegistryEntry.cpp
+@@ -40,6 +40,14 @@
+ #include <machine/atomic.h>
+ 
+ #include "IOKitKernelInternal.h"
++#include <ptrauth.h>
++
++extern "C" __attribute__((weak)) OSObject *
++unixnu_dt_property_fallback(const IORegistryEntry *, const char *, const void *)
++{
++	return NULL;
++}
++
+ 
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+@@ -839,6 +847,11 @@
+ 	OSObject * obj = getProperty( tmpKey );
+ 
+ 	tmpKey->release();
++	if (!obj && aKey) {
++		const void * caller = ptrauth_strip(__builtin_return_address(0), ptrauth_key_return_address);
++
++		obj = unixnu_dt_property_fallback(this, aKey, caller);
++	}
+ 	return obj;
+ }
+ 

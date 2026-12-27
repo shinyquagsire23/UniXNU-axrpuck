@@ -33,7 +33,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 87a122f..0284aec 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9100,6 +9100,135 @@ static const char * init_programs[] = {
+@@ -9100,6 +9100,172 @@ static const char * init_programs[] = {
   * 3		2		NA		/usr/appleinternal/sbin/launchd.development
   * 4		3		1		/sbin/launchd
   */
@@ -49,6 +49,40 @@ index 87a122f..0284aec 100644
 +extern int qcom_usb_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size);
 +extern void commpage_update_dyld_flags(uint64_t);
 +extern uint64_t dyld_flags;
++volatile dev_t axrpuck_bridge_data_device = NODEV;
++volatile int axrpuck_bridge_data_stage = 0;
++volatile int axrpuck_bridge_data_status = -1;
++
++static int
++niobe_bridge_data_publish(const char *where, dev_t expected)
++{
++	vnode_t data_root = NULLVP;
++	int error = vnode_lookup(where, 0, &data_root, vfs_context_current());
++	if (!error) {
++		mount_t data_mount = vnode_mount(data_root);
++		vnode_t device_node = vfs_devvp(data_mount);
++		dev_t actual = device_node ? vnode_specrdev(device_node) : NODEV;
++		const bool readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
++		const bool apfs = strncmp(vfs_statfs(data_mount)->f_fstypename, "apfs", MFSNAMELEN) == 0;
++		if (device_node) vnode_put(device_node);
++		vnode_put(data_root);
++		if (actual != expected || readonly || !apfs) {
++			error = EINVAL;
++		} else {
++			axrpuck_bridge_data_device = actual;
++		}
++	}
++	if (error) {
++		axrpuck_bridge_data_stage = 3;
++		axrpuck_bridge_data_status = error;
++		printf("niobe bridge: Data device publication failed: %d\n", error);
++	} else {
++		axrpuck_bridge_data_stage = 4;
++		axrpuck_bridge_data_status = 0;
++	}
++	return error;
++}
++
 +static int
 +niobe_bridge_mount(proc_t p, user_addr_t scratch, const char *arg, const char *where, int flags)
 +{
@@ -94,6 +128,9 @@ index 87a122f..0284aec 100644
 +	}
 +	int32_t result = 0;
 +	error = mount(p, &request, &result);
++	if (!error && strcmp(where, "/private/var") == 0) {
++		error = niobe_bridge_data_publish(where, device);
++	}
 +	printf("niobe bridge: %s %s (%s) on %s flags 0x%x: %d\n", arg, uuid, device_path, where, flags, error);
 +	return error;
 +}
@@ -169,7 +206,7 @@ index 87a122f..0284aec 100644
  void
  load_init_program(proc_t p)
  {
-@@ -9137,6 +9266,12 @@ load_init_program(proc_t p)
+@@ -9137,6 +9303,12 @@ load_init_program(proc_t p)
  	boot_progress_stage("temporary watchdog launch policy ready");
  #endif
  #endif
@@ -182,7 +219,7 @@ index 87a122f..0284aec 100644
  #if CONFIG_MEMORYSTATUS
  	(void) memorystatus_init_at_boot_snapshot();
  #endif /* CONFIG_MEMORYSTATUS */
-@@ -9694,8 +9829,17 @@ process_signature(proc_t p, struct image_params *imgp)
+@@ -9694,8 +9866,17 @@ process_signature(proc_t p, struct image_params *imgp)
  	/* call the launch constraints hook */
  	os_reason_t launch_constraint_reason;
  	if ((error = mac_proc_check_launch_constraints(p, imgp, &launch_constraint_reason)) != 0) {

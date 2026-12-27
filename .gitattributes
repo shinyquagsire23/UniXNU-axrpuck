@@ -1,0 +1,2 @@
+# Unified-diff context prefixes and indented source are patch format, not whitespace errors.
+*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

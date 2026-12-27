@@ -246,8 +246,15 @@ def main():
     objects.append(OUT / 'AxrpuckDpAudio.o')
     # The shared I2C bus (redriver, fan controller) and the temperatures and fan (package/AxrpuckI2c.cpp, AxrpuckThermal.cpp).
     # aks=1: the AppleKeyStore service of the AppleKeyStoreState component (package/AxrpuckKeyStore.cpp).
-    compile_board(record, DEVICE / 'package/AxrpuckKeyStore.cpp', OUT / 'AxrpuckKeyStore.o')
+    compile_board(record, DEVICE / 'package/AxrpuckKeyStore.cpp', OUT / 'AxrpuckKeyStore.o',
+                  ('-I', str(ROOT / 'drivers/AppleKeyStoreState')))
     objects.append(OUT / 'AxrpuckKeyStore.o')
+    # fp-identity=1: FairPlayIOKit-only deterministic identity answers (package/AxrpuckFairPlayIdentity.cpp).
+    compile_board(record, DEVICE / 'package/AxrpuckFairPlayIdentity.cpp', OUT / 'AxrpuckFairPlayIdentity.o')
+    objects.append(OUT / 'AxrpuckFairPlayIdentity.o')
+    # Constant Apple Services policy that does not consume the loader's 1000-byte command line.
+    compile_c(DEVICE / 'package/AxrpuckAppleServicesArgs.c', OUT / 'AxrpuckAppleServicesArgs.o')
+    objects.append(OUT / 'AxrpuckAppleServicesArgs.o')
     # aud=1: the service of the audio server plug-in hal/AxrpuckAudio (package/AxrpuckAudio.cpp).
     compile_board(record, DEVICE / 'package/AxrpuckAudio.cpp', OUT / 'AxrpuckAudio.o')
     objects.append(OUT / 'AxrpuckAudio.o')

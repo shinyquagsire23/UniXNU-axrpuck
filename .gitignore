@@ -2,4 +2,6 @@ __pycache__/
 *.pyc
 .DS_Store
 out/
+*.apk
+*.so
 local.toml
