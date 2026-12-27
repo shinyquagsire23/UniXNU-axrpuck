@@ -100,6 +100,16 @@ void dwc3_link_events(const struct dwc3 *dev, uint32_t out[4]);
 int dwc3_configured(const struct dwc3 *dev);
 uint32_t dwc3_frame(struct dwc3 *dev);
 
+/* SuperSpeed, only with DWC3_FEATURE_SUPERSPEED (5 Gbit/s) or DWC3_FEATURE_SUPERSPEED_PLUS (10 Gbit/s, DWC_usb31 only). The platform
+ * hands over a USB3 PHY that already runs; this code never programs it. The controller itself falls back to high speed when the host
+ * does not answer at SuperSpeed. U1 and U2 are refused, so a configured link stays in U0.
+ * dwc3_max_speed: the highest speed offered, as DCFG counts (0 high speed, 4, 5). dwc3_limit_speed lowers it from the next dwc3_reinit on.
+ * dwc3_super_speed: 0, or the speed of the present connection (4, 5). dwc3_super_link_up: at SuperSpeed and in U0. */
+unsigned int dwc3_max_speed(const struct dwc3 *dev);
+void dwc3_limit_speed(struct dwc3 *dev, unsigned int speed);
+unsigned int dwc3_super_speed(const struct dwc3 *dev);
+int dwc3_super_link_up(struct dwc3 *dev);
+
 /* Optional vendor bulk function (the UXBK block bridge).
  *
  * dwc3_init_ex(..., DWC3_FEATURE_VENDOR_BULK) adds interface 2 (class 0xff, subclass 0x55, protocol 0x42) with
@@ -112,6 +122,8 @@ uint32_t dwc3_frame(struct dwc3 *dev);
  * dwc3_vendor_status. A bus reset, disconnect, SET_CONFIGURATION or dwc3_recover ends both transfers and advances
  * the vendor generation, so a caller can tell an aborted exchange from a slow one. */
 #define DWC3_FEATURE_VENDOR_BULK 1u
+#define DWC3_FEATURE_SUPERSPEED 2u
+#define DWC3_FEATURE_SUPERSPEED_PLUS 4u
 #define DWC3_VENDOR_MAX_BYTES 0x00fff000u
 enum dwc3_vendor_refusal {
     DWC3_VENDOR_OFF = 0,          /* not requested */
@@ -138,7 +150,7 @@ int dwc3_vendor_cancel(struct dwc3 *dev, unsigned int direction_in);
 void dwc3_vendor_status(const struct dwc3 *dev, struct dwc3_vendor_status *status);
 
 /* Descriptor view for host conformance tests and the firmware USB backend.
- * type uses USB descriptor IDs; full_speed selects bulk wMaxPacketSize=64. */
+ * type uses USB descriptor IDs; full_speed 0 is high speed, 1 full speed (bulk wMaxPacketSize 64), 2 SuperSpeed (1024). */
 const void *dwc3_descriptor(const struct dwc3 *dev, unsigned int type, unsigned int index,
                                int full_speed, size_t *length);
 #endif

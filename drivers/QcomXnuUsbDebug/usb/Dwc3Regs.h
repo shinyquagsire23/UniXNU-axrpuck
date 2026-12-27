@@ -213,6 +213,7 @@ typedef uint32_t u32;
 
 #define DWC3_DCFG_SPEED_MASK (7u << 0)
 #define DWC3_DCFG_SUPERSPEED (4u << 0)
+#define DWC3_DCFG_SUPERSPEED_PLUS (5u << 0) /* DWC_usb31 */
 #define DWC3_DCFG_HIGHSPEED  (0u << 0)
 #define DWC3_DCFG_FULLSPEED2 (1u << 0)
 #define DWC3_DCFG_LOWSPEED   (2u << 0)
@@ -300,6 +301,7 @@ typedef uint32_t u32;
 #define DWC3_DSTS_CONNECTSPD (7u << 0)
 
 #define DWC3_DSTS_SUPERSPEED (4u << 0)
+#define DWC3_DSTS_SUPERSPEED_PLUS (5u << 0) /* DWC_usb31 */
 #define DWC3_DSTS_HIGHSPEED  (0u << 0)
 #define DWC3_DSTS_FULLSPEED2 (1u << 0)
 #define DWC3_DSTS_LOWSPEED   (2u << 0)
@@ -616,6 +618,7 @@ union dwc3_event {
 #define DWC3_DEPCFG_EP_NUMBER(n)       (((n) & 0x1f) << 25)
 #define DWC3_DEPCFG_FIFO_NUMBER(n)     (((n) & 0xf) << 17)
 #define DWC3_DEPCFG_MAX_PACKET_SIZE(n) (((n) & 0x7ff) << 3)
+#define DWC3_DEPCFG_BURST_M1(n)        (((n) & 0xf) << 22)
 
 #define DWC3_DEPCFG_INT_NUM(n)          (((n) & 0x1f) << 0)
 #define DWC3_DEPCFG_XFER_COMPLETE_EN    BIT(8)

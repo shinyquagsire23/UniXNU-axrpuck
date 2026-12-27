@@ -37,6 +37,10 @@ def main():
     exe = out / 'generic-dwc3'
     run([host, *base, ROOT / 'tests/test_dwc3.c', ROOT / 'usb/Dwc3.c', '-o', exe])
     checks['generic-dwc3'] = run([exe])
+    # SuperSpeed: descriptors, USB 3 requests, packet sizes and the way back to high speed.
+    exe = out / 'generic-superspeed'
+    run([host, *base, ROOT / 'tests/test_superspeed.c', ROOT / 'usb/Dwc3.c', '-o', exe])
+    checks['generic-superspeed'] = run([exe])
     # UXBK block bridge: composite descriptors, vendor endpoints on caller buffers, protocol codec.
     exe = out / 'generic-block'
     run([host, *base, ROOT / 'tests/test_block.c', ROOT / 'usb/Dwc3.c', '-o', exe])

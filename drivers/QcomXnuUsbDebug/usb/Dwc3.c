@@ -20,6 +20,8 @@
 #define TX_BYTES DWC3_TX_BYTES
 #define COMMAND_POLLS 10000u
 #define CONFIG_ACTION_MODIFY (2u << 30)
+/* Packets in a row on the vendor endpoints at SuperSpeed. */
+#define SUPER_BURST 4u
 
 enum control_state {
     CTRL_SETUP, CTRL_IN_WAIT, CTRL_IN_ACTIVE, CTRL_OUT_WAIT, CTRL_OUT_ACTIVE,
@@ -44,10 +46,12 @@ struct dwc3 {
     uint32_t link_events[4]; /* USB reset, connect done, disconnect, last connect speed (dwc3_link_events) */
     uint32_t setups, command_failures; /* SETUP packets received, endpoint commands that failed (dwc3_link_counts) */
     uint32_t ep0_events, ep0_not_ready, first_failure; /* dwc3_link_diag; first_failure clears on dwc3_reinit */
+    uint8_t max_speed, super_speed, sel_request; /* DCFG speed offered; DSTS speed of a SuperSpeed connection; SET_SEL data expected */
+    uint16_t control_packet;
     int failed;
     uint32_t events, commands, last_event;
     uint64_t dropped;
-    uint8_t device_descriptor[18], manufacturer[64], product[64], serial[64];
+    uint8_t device_descriptor[18], super_descriptor[18], manufacturer[64], product[64], serial[64];
     /* Optional vendor function. ep_limit is 6 without it, so the CDC-only device never touches EP 6/7. */
     uint8_t vendor, ep_limit, interfaces;
     uint32_t vendor_state, vendor_generation, vendor_fifo;
@@ -105,6 +109,36 @@ static const uint8_t vother_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 7)};
 static const uint8_t vother_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 7)};
 static const uint8_t vqualifier[] = {10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0};
 _Static_assert(sizeof(vconfig_hs) == 98 && sizeof(config_hs) == 67, "configuration descriptor lengths");
+/* SuperSpeed: 1024-byte packets, a companion after every endpoint, power in units of 8 mA. */
+#define COMPANION(burst, interval) 6, 0x30, burst, 0, interval, 0
+#define SUPER_CDC_BYTES \
+    9, 4, 0, 0, 1, 2, 2, 1, 0, \
+    5, 0x24, 0, 0x10, 1, \
+    5, 0x24, 1, 0, 1, \
+    4, 0x24, 2, 2, \
+    5, 0x24, 6, 0, 1, \
+    7, 5, 0x81, 3, 16, 0, 10, COMPANION(0, 16), \
+    9, 4, 1, 0, 2, 0x0a, 0, 0, 0, \
+    7, 5, 0x02, 2, 0, 4, 0, COMPANION(0, 0), \
+    7, 5, 0x82, 2, 0, 4, 0, COMPANION(0, 0)
+static const uint8_t config_ss[] = {9, 2, 85, 0, 2, 1, 0, 0x80, 12, SUPER_CDC_BYTES};
+static const uint8_t vconfig_ss[] = {
+    9, 2, 128, 0, 3, 1, 0, 0x80, 12,
+    8, 0x0b, 0, 2, 2, 2, 1, 0,
+    SUPER_CDC_BYTES,
+    9, 4, 2, 0, 2, 0xff, 0x55, 0x42, 0,
+    7, 5, 0x03, 2, 0, 4, 0, COMPANION(SUPER_BURST - 1, 0),
+    7, 5, 0x83, 2, 0, 4, 0, COMPANION(SUPER_BURST - 1, 0)};
+_Static_assert(sizeof(config_ss) == 85 && sizeof(vconfig_ss) == 128, "SuperSpeed configuration lengths");
+/* Binary object store: USB 2.0 extension (no LPM), SuperSpeed (full, high and 5 Gbit/s; the longest U1 and U2 exit times, so a host has
+ * no reason to use them) and, for 10 Gbit/s, SuperSpeedPlus with one symmetric lane. */
+#define BOS_BYTES(total, count) \
+    5, 15, total, 0, count, \
+    7, 0x10, 2, 0, 0, 0, 0, \
+    10, 0x10, 3, 0, 0x0e, 0, 1, 0x0a, 0xff, 0x07
+static const uint8_t bos_ss[] = {BOS_BYTES(22, 2)};
+static const uint8_t bos_ssp[] = {BOS_BYTES(42, 3), 20, 0x10, 10, 0, 1, 0, 0, 0, 0, 0x11, 0, 0, 0x30, 0x40, 0x0a, 0, 0xb0, 0x40, 0x0a, 0};
+_Static_assert(sizeof(bos_ss) == 22 && sizeof(bos_ssp) == 42, "BOS lengths");
 static const uint8_t language[] = {4, 3, 9, 4};
 /* Per-instance fixed storage; identity does not retain caller pointers. */
 static size_t identity_chars(const char *text)
@@ -250,6 +284,7 @@ static int configure_ep(struct dwc3 *d, unsigned ep, unsigned type,
                   DWC3_DEPCFG_EP_NUMBER(ep);
     /* FIFO number is the USB IN endpoint number, not physical endpoint index. */
     if (ep & 1u) p0 |= DWC3_DEPCFG_FIFO_NUMBER(ep >> 1);
+    if (d->super_speed && ep >= EP_VOUT) p0 |= DWC3_DEPCFG_BURST_M1(SUPER_BURST - 1u);
     if (type == DWC3_DEPCMD_TYPE_INTR) p1 |= DWC3_DEPCFG_BINTERVAL_M1(9);
     if (modify) p0 |= CONFIG_ACTION_MODIFY;
     if (ep_command(d, ep, DWC3_DEPCMD_SETEPCONFIG, p0, p1, 0)) return -4;
@@ -293,18 +328,30 @@ const void *dwc3_descriptor(const struct dwc3 *d, unsigned type, unsigned index,
     if (!d || !d->initialized) { if (length) *length = 0; return 0; }
     if (index == 0) {
         switch (type) {
-        case 1: p = d->device_descriptor; n = sizeof(d->device_descriptor); break;
+        case 1: p = fs == 2 ? d->super_descriptor : d->device_descriptor; n = sizeof(d->device_descriptor); break;
         case 2:
+            if (fs == 2) {
+                p = d->vendor ? vconfig_ss : config_ss; n = d->vendor ? sizeof(vconfig_ss) : sizeof(config_ss);
+                break;
+            }
             if (d->vendor) { p = fs ? vconfig_fs : vconfig_hs; n = sizeof(vconfig_hs); }
             else { p = fs ? config_fs : config_hs; n = sizeof(config_hs); }
             break;
         case 6:
+            if (fs == 2) break;
             if (d->vendor) { p = vqualifier; n = sizeof(vqualifier); }
             else { p = qualifier; n = sizeof(qualifier); }
             break;
         case 7:
+            if (fs == 2) break;
             if (d->vendor) { p = fs ? vother_hs : vother_fs; n = sizeof(vother_hs); }
             else { p = fs ? other_hs : other_fs; n = sizeof(other_hs); }
+            break;
+        case 15:
+            if (d->super_descriptor[0]) {
+                p = d->super_descriptor[2] == 0x10 ? bos_ssp : bos_ss;
+                n = d->super_descriptor[2] == 0x10 ? sizeof(bos_ssp) : sizeof(bos_ss);
+            }
             break;
         }
     }
@@ -357,8 +404,9 @@ static int setup_request(struct dwc3 *d)
           ((uint32_t)index << 16) | length);
     d->control_three_stage = length != 0;
     d->control_length = 0;
+    d->sel_request = 0;
     if (s[0] == 0x80 && s[1] == 6) {
-        reply = dwc3_descriptor(d, value >> 8, value & 255, d->full_speed, &n);
+        reply = dwc3_descriptor(d, value >> 8, value & 255, d->super_speed ? 2 : d->full_speed, &n);
         ok = reply != 0;
     } else if ((s[0] == 0x80 || s[0] == 0x81 || s[0] == 0x82) && s[1] == 0 &&
                value == 0 && length == 2 && ((s[0] == 0x80 && index == 0) ||
@@ -387,6 +435,16 @@ static int setup_request(struct dwc3 *d)
         reply = d->line_coding; n = 7; ok = 1;
     } else if (s[0] == 0x21 && s[1] == 0x20 && index == 0 && value == 0 && length == 7) {
         d->control_length = 7; d->control_state = CTRL_OUT_WAIT; return 0;
+    } else if (d->super_speed && s[0] == 0 && s[1] == 0x30 && value == 0 && index == 0 && length == 6) {
+        /* SET_SEL: six bytes of exit latencies, for a U1 and U2 this device never enters. */
+        d->sel_request = 1;
+        d->control_length = 6; d->control_state = CTRL_OUT_WAIT; return 0;
+    } else if (d->super_speed && s[0] == 0 && s[1] == 0x31 && index == 0 && length == 0) {
+        ok = 1; /* SET_ISOCH_DELAY */
+    } else if (d->super_speed && s[0] == 0 && s[1] == 1 && value >= 48 && value <= 50 && index == 0 && length == 0) {
+        ok = 1; /* CLEAR_FEATURE U1, U2, LTM: they are never on. Setting them is refused below. */
+    } else if (d->super_speed && s[0] == 1 && (s[1] == 1 || s[1] == 3) && value == 0 && (index & 255u) < d->interfaces && length == 0) {
+        ok = 1; /* FUNCTION_SUSPEND: nothing to do */
     } else if (s[0] == 2 && s[1] == 1 && value == 0 && length == 0 &&
                index != 0 && ep_known(d, index)) {
         unsigned ep = ((index & 15u) << 1) | ((index >> 7) & 1u);
@@ -416,7 +474,7 @@ static int control_not_ready(struct dwc3 *d, unsigned ep, unsigned status)
     case CTRL_OUT_WAIT:
         if (ep != 0 || status != DEPEVT_STATUS_CONTROL_DATA) return 0;
         d->control_state = CTRL_OUT_ACTIVE;
-        return transfer(d, 0, DWC3_TRBCTL_CONTROL_DATA, 64);
+        return transfer(d, 0, DWC3_TRBCTL_CONTROL_DATA, d->control_packet);
     case CTRL_STATUS_IN_WAIT:
         if (ep != 1 || status != DEPEVT_STATUS_CONTROL_STATUS) return 0;
         d->control_state = CTRL_STATUS_IN_ACTIVE;
@@ -440,9 +498,9 @@ static int control_complete(struct dwc3 *d, unsigned ep, uint32_t residual)
         if (ep != 1 || residual) return stall(d);
         d->control_state = CTRL_STATUS_OUT_WAIT; return 0;
     case CTRL_OUT_ACTIVE:
-        if (ep != 0 || residual != 64u - d->control_length) return stall(d);
+        if (ep != 0 || residual != (uint32_t)d->control_packet - d->control_length) return stall(d);
         sync(d, buffer(d, 0), EP_BUFFER_BYTES, DWC3_FROM_DEVICE);
-        copy(d->line_coding, buffer(d, 0), 7);
+        if (!d->sel_request) copy(d->line_coding, buffer(d, 0), 7);
         d->control_state = CTRL_STATUS_IN_WAIT; return 0;
     case CTRL_STATUS_IN_ACTIVE:
     case CTRL_STATUS_OUT_ACTIVE: return setup_phase(d);
@@ -497,12 +555,14 @@ static int device_event(struct dwc3 *d, unsigned event)
     if (event == DWC3_DEVT_CONNECTDONE) {
         speed = rd(d, DWC3_DSTS) & DWC3_DSTS_CONNECTSPD;
         d->link_events[3] = speed;
-        if (speed != DWC3_DSTS_HIGHSPEED && speed != DWC3_DSTS_FULLSPEED1 &&
+        d->super_speed = d->max_speed && (speed == DWC3_DSTS_SUPERSPEED || speed == DWC3_DSTS_SUPERSPEED_PLUS) ? (uint8_t)speed : 0;
+        if (!d->super_speed && speed != DWC3_DSTS_HIGHSPEED && speed != DWC3_DSTS_FULLSPEED1 &&
             speed != DWC3_DSTS_FULLSPEED2) return -6;
-        d->full_speed = speed != DWC3_DSTS_HIGHSPEED;
-        d->packet_size = d->full_speed ? 64 : 512;
-        if (configure_ep(d, 0, DWC3_DEPCMD_TYPE_CONTROL, 64, 1) ||
-            configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, 64, 1) ||
+        d->full_speed = !d->super_speed && speed != DWC3_DSTS_HIGHSPEED;
+        d->packet_size = d->super_speed ? 1024 : d->full_speed ? 64 : 512;
+        d->control_packet = d->super_speed ? 512 : 64;
+        if (configure_ep(d, 0, DWC3_DEPCMD_TYPE_CONTROL, d->control_packet, 1) ||
+            configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, d->control_packet, 1) ||
             configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
             configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1)) return -4;
         if (d->vendor &&
@@ -586,7 +646,7 @@ int dwc3_init(void *context, size_t context_bytes,
     return dwc3_init_ex(context, context_bytes, platform, identity, dma_cpu, dma_device, dma_bytes, 0);
 }
 /* The controller programming dwc3_init_ex and dwc3_reinit share: halt, core soft reset, the event buffer, device mode
- * at high speed, the device events and every endpoint's configuration. */
+ * at the speed offered, the device events and every endpoint's configuration. */
 static int program(struct dwc3 *d, unsigned interrupts)
 {
     unsigned ep;
@@ -609,7 +669,12 @@ static int program(struct dwc3 *d, unsigned interrupts)
     wr(d, DWC3_GCTL, (rd(d, DWC3_GCTL) & ~(DWC3_GCTL_PRTCAPDIR(3) |
          DWC3_GCTL_GBLHIBERNATIONEN)) | DWC3_GCTL_PRTCAPDIR(DWC3_GCTL_PRTCAP_DEVICE));
     wr(d, DWC3_DCFG, (rd(d, DWC3_DCFG) & ~(DWC3_DCFG_SPEED_MASK | DWC3_DCFG_DEVADDR_MASK |
-         DWC3_DCFG_LPM_CAP)) | (d->force_full_speed ? DWC3_DCFG_FULLSPEED1 : DWC3_DCFG_HIGHSPEED));
+         DWC3_DCFG_LPM_CAP)) | (d->force_full_speed ? DWC3_DCFG_FULLSPEED1 : d->max_speed));
+    if (d->max_speed && !d->force_full_speed) {
+        wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~(DWC3_DCTL_INITU1ENA | DWC3_DCTL_ACCEPTU1ENA | DWC3_DCTL_INITU2ENA |
+                                              DWC3_DCTL_ACCEPTU2ENA | DWC3_DCTL_ULSTCHNGREQ_MASK));
+        wr(d, DWC3_GUSB3PIPECTL(0), rd(d, DWC3_GUSB3PIPECTL(0)) & ~DWC3_GUSB3PIPECTL_SUSPHY);
+    }
     wr(d, DWC3_GEVNTADRLO(0), (uint32_t)d->dma_device);
     wr(d, DWC3_GEVNTADRHI(0), (uint32_t)(d->dma_device >> 32));
     /* Mask the event IRQ; status still accumulates for polling. */
@@ -629,6 +694,13 @@ static int program(struct dwc3 *d, unsigned interrupts)
     return 0;
 fail:
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0); return -4;
+}
+/* Whether TX FIFO n holds this many packets of this size (GHWPARAMS0: the RAM's width in bits; one word more for each packet and one over). */
+static int fifo_holds(struct dwc3 *d, unsigned n, unsigned bytes, unsigned packets)
+{
+    uint32_t width = ((rd(d, DWC3_GHWPARAMS0) >> 8) & 255u) / 8u;
+    uint32_t words = rd(d, DWC3_GTXFIFOSIZ(n)) & (d->usb31 ? 0x7fffu : 0xffffu);
+    return width && words >= packets * ((bytes + width) / width) + 1u;
 }
 int dwc3_init_ex(void *context, size_t context_bytes,
                  const struct dwc3_platform *platform,
@@ -660,7 +732,7 @@ int dwc3_init_ex(void *context, size_t context_bytes,
     string_descriptor(d->product, identity->product, product_chars);
     string_descriptor(d->serial, identity->serial, serial_chars);
     d->dma_cpu = dma_cpu; d->dma_device = dma_device;
-    d->packet_size = 512;
+    d->packet_size = 512; d->control_packet = 64;
     d->line_coding[0] = 0; d->line_coding[1] = 0xc2;
     d->line_coding[2] = 1; d->line_coding[6] = 8;
     id = rd(d, DWC3_GSNPSID); trace(d, DWC3_TRACE_ID, id, 0);
@@ -689,6 +761,16 @@ int dwc3_init_ex(void *context, size_t context_bytes,
             d->device_descriptor[4] = 0xef; d->device_descriptor[5] = 2; d->device_descriptor[6] = 1;
             d->device_descriptor[12] = 1;
         }
+    }
+    if ((features & (DWC3_FEATURE_SUPERSPEED | DWC3_FEATURE_SUPERSPEED_PLUS)) && fifo_holds(d, 0, 512, 1) &&
+        fifo_holds(d, 2, 1024, 1) && (!d->vendor || fifo_holds(d, 3, 1024, SUPER_BURST))) {
+        d->max_speed = (features & DWC3_FEATURE_SUPERSPEED_PLUS) && d->usb31 ? DWC3_DCFG_SUPERSPEED_PLUS : DWC3_DCFG_SUPERSPEED;
+        /* bcdUSB 2.10 tells a high-speed host that there is a BOS; 3.10 or 3.00 with 2^9-byte control packets at SuperSpeed. */
+        d->device_descriptor[2] = 0x10;
+        copy(d->super_descriptor, d->device_descriptor, sizeof(d->super_descriptor));
+        d->super_descriptor[2] = d->max_speed == DWC3_DCFG_SUPERSPEED_PLUS ? 0x10 : 0;
+        d->super_descriptor[3] = 3;
+        d->super_descriptor[7] = 9;
     }
     interrupts = (rd(d, DWC3_GHWPARAMS1) >> 15) & 63u;
     if (!interrupts || interrupts > 32) return -2;
@@ -766,7 +848,7 @@ int dwc3_recover(struct dwc3 *d)
         if (ep == 2) continue;
         type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
                ep == EP_NOTIFY ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-        mps = ep < 2 ? 64 : ep == EP_NOTIFY ? 16 : 512;
+        mps = ep < 2 ? d->control_packet : ep == EP_NOTIFY ? 16 : d->super_speed ? 1024 : 512;
         (void)configure_ep(d, ep, type, mps, 0);
     }
     wr(d, DWC3_DALEPENA, 3);
@@ -807,6 +889,7 @@ int dwc3_reinit(struct dwc3 *d, int full_speed)
     d->event_offset = 0;
     d->running = 0;
     d->force_full_speed = full_speed != 0;
+    d->super_speed = 0; d->control_packet = 64; d->packet_size = 512;
     d->first_failure = 0;
     ret = program(d, interrupts);
     d->failed = ret;
@@ -831,6 +914,13 @@ void dwc3_link_diag(const struct dwc3 *d, uint32_t out[3])
 int dwc3_configured(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured; }
 /* DSTS.SOFFN (bits 17:3): the host's (micro)frame number, which only advances while a host drives the bus. */
 uint32_t dwc3_frame(struct dwc3 *d) { return d && d->initialized ? (rd(d, DWC3_DSTS) >> 3) & 0x3fffu : 0; }
+unsigned dwc3_max_speed(const struct dwc3 *d) { return d && d->initialized ? d->max_speed : 0; }
+void dwc3_limit_speed(struct dwc3 *d, unsigned speed)
+{
+    if (d && d->initialized && speed < d->max_speed) d->max_speed = speed >= DWC3_DCFG_SUPERSPEED ? DWC3_DCFG_SUPERSPEED : 0;
+}
+unsigned dwc3_super_speed(const struct dwc3 *d) { return d && d->initialized && d->running ? d->super_speed : 0; }
+int dwc3_super_link_up(struct dwc3 *d) { return dwc3_super_speed(d) && !DWC3_DSTS_USBLNKST(rd(d, DWC3_DSTS)); }
 size_t dwc3_queue(struct dwc3 *d, const void *bytes, size_t count)
 {
     const uint8_t *p = bytes;

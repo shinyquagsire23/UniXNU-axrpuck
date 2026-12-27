@@ -76,6 +76,11 @@
 #define QUD_QSCRATCH_SS_PHY_CTRL_OFFSET 0xf8830u
 #define QUD_QSCRATCH_SS_LANE0_PWR_PRESENT (1u << 24)
 
+/* SuperSpeed: ABL's fastboot runs this port at 10 Gbit/s (macOS, 2026-12-27) and leaves the QMP PHY, its clocks (lab 17: phy_aux,
+ * phy_com_aux and phy_pipe CBCRs 0x00000001) and the PS8822 multiplexer as they were; DWC3 dr_mode device, maximum-speed
+ * "super-speed-plus" and U1/U2 entry off (snps,dis-u1-entry-quirk, snps,dis-u2-entry-quirk) are the device tree's. */
+#define QUD_SUPERSPEED 1
+
 /* PSCI SYSTEM_RESET (0x84000009) through SMC to Gunyah is qualified on this board: the axrpuck panic path
  * (niobe-panic-psci-reset.patch) issued it in xnu11b and xnu13-15 and ABL booted its default (Android) each time.
  * DRAM is not retained. No IMEM reason cell is written (the board hooks are compiled out on arm64e), so the

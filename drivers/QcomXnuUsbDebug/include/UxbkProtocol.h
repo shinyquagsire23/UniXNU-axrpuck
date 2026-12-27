@@ -4,7 +4,7 @@
  * The puck (USB device) initiates every exchange; the Mac (USB host) only answers. One exchange:
  *   device -> host, bulk IN : request header (32 bytes) [+ WRITE data, count * 512 bytes]
  *   host -> device, bulk OUT: response header (32 bytes) [+ READ data, count * 512 bytes | INFO body, 64 bytes]
- * Every message is 32 + n*512 or 32 + 64 bytes long, never a multiple of the 64/512-byte packet size, so it always
+ * Every message is 32 + n*512 or 32 + 64 bytes long, never a multiple of the 64, 512 or 1024-byte packet size, so it always
  * ends with a short packet and neither side needs a zero-length packet.
  *
  * All integers are little endian. Sector size is fixed at 512 bytes (lba and count are in 512-byte sectors); the
@@ -37,9 +37,9 @@
 #define UXBK_MAX_TRANSFER (128u * 1024u)
 #define UXBK_MAX_SECTORS (UXBK_MAX_TRANSFER / UXBK_SECTOR_BYTES)
 #define UXBK_INFO_BYTES 64u
-/* Largest message either way, and the OUT buffer size the device arms (a whole number of 512-byte packets). */
+/* Largest message either way, and the OUT buffer size the device arms (whole packets at every speed: 1024 bytes at SuperSpeed). */
 #define UXBK_MESSAGE_BYTES (UXBK_HEADER_BYTES + UXBK_MAX_TRANSFER)
-#define UXBK_OUT_ARM_BYTES ((UXBK_MESSAGE_BYTES + 511u) & ~511u)
+#define UXBK_OUT_ARM_BYTES ((UXBK_MESSAGE_BYTES + 1023u) & ~1023u)
 
 enum uxbk_op { UXBK_OP_INFO = 1, UXBK_OP_READ = 2, UXBK_OP_WRITE = 3, UXBK_OP_FLUSH = 4, UXBK_OP_FRAME = 5,
                UXBK_OP_PACKAGE = 6, UXBK_OP_REPORT = 7 };

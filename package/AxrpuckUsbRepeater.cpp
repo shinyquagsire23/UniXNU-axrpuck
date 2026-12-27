@@ -13,7 +13,8 @@
 //   UsbfnDwcCoreCableStatus: the QSCRATCH VBUS/session overrides go off on detach and on at attach (the gadget does that part),
 //   then UsbfnDwcCoreInitImpl (core soft reset and device programming: dwc3_reinit).
 // The firmware never touches the PMIC repeater for this core. Neither does this hook any more; the repeater is only read.
-// The QMP (USB3/DP combo) PHY BCRs are left alone: the gadget is USB2-only and the combo PHY also carries DisplayPort.
+// The QMP (USB3/DP combo) PHY BCRs are left alone: the PHY keeps running as the boot firmware set it up. Stage 4 is stage 3 for a gadget
+// that offers SuperSpeed: the firmware's other branch, which leaves the pipe clock on the QMP PHY instead of moving it to UTMI.
 //
 // The recovery hook runs with interrupts masked under the gadget's lock: it only touches pre-mapped registers, never sleeps
 // or allocates, and skips the repeater read (reports "busy") if a thread-context report holds the arbiter channel.
@@ -163,7 +164,7 @@ void pulse(volatile uint8_t *bcr) {
 }
 // The boot firmware's attach re-init of the sec core (SSUsb2InitCommon with reinit, HS-only branch), in its order. The gadget
 // has halted the controller and cleared the VBUS overrides before, and sets them and runs dwc3_reinit after. MMIO only.
-int uefiReinit() {
+int uefiReinit(bool super) {
     if (!gR.phy.va || !gR.gcc.va || !gR.coreBcr.va || !gR.dwc.va || !gR.link.va || !gR.qs.va) return 70;
     volatile uint8_t *const phy = gR.phy.va, *const g = gR.dwc.va, *const qs = gR.qs.va;
     pulse(gR.coreBcr.va + kCoreBcr);   // GCC_USB30_SEC_BCR: the whole controller and wrapper back to reset values
@@ -194,14 +195,19 @@ int uefiReinit() {
     wr(phy + 0x64, 0x17);
     wr(phy + 0x94, 0);
     spin(200);
-    // HS-only: clock the pipe domain from UTMI (QSCRATCH_GENERAL_CFG PIPE_UTMI_CLK_DIS/SEL, PIPE3_PHYSTATUS_SW).
-    update(qs + kQsGeneralCfg, 0, 1u << 8);
-    spin(100);
-    update(qs + kQsGeneralCfg, 0, 1u << 0);
-    update(qs + kQsGeneralCfg, 0, 1u << 3);
-    update(qs + kQsGeneralCfg, 1u << 9, 0);
-    spin(100);
-    update(qs + kQsGeneralCfg, 1u << 8, 0);
+    if (super) {
+        update(g + kGusb3pipectl, 1u << 18, 0);
+        update(g + kGusb3pipectl, 0, 1u << 27);
+    } else {
+        // HS-only: clock the pipe domain from UTMI (QSCRATCH_GENERAL_CFG PIPE_UTMI_CLK_DIS/SEL, PIPE3_PHYSTATUS_SW).
+        update(qs + kQsGeneralCfg, 0, 1u << 8);
+        spin(100);
+        update(qs + kQsGeneralCfg, 0, 1u << 0);
+        update(qs + kQsGeneralCfg, 0, 1u << 3);
+        update(qs + kQsGeneralCfg, 1u << 9, 0);
+        spin(100);
+        update(qs + kQsGeneralCfg, 1u << 8, 0);
+    }
     // InitCommon's tail.
     update(qs + kQs28, 0, 1u << 1);
     update(g + kGctl, 0, 1u << 0);                         // DSBLCLKGTNG
@@ -394,7 +400,7 @@ extern "C" void axrpuck_usb_repeater_report(const char *when) {
 }
 
 // The gadget's link-recovery hook (QcomXnuUsbDebug.c). Stages 1 and 2 only report the repeater; 3 and later repeat the
-// boot firmware's attach re-init of the controller and PHY (uefiReinit), then report what it left.
+// boot firmware's attach re-init of the controller and PHY (uefiReinit; stage 4 for SuperSpeed), then report what it left.
 extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text, size_t capacity) {
     if (!capacity) return -1;
     text[0] = 0;
@@ -406,7 +412,7 @@ extern "C" int qcom_usb_debug_board_link_recover(unsigned int stage, char *text,
     } else at = size_t(snprintf(text, capacity, "rptr %s", gR.obs ? "busy" : "unprepared"));
     int rc = 0;
     if (stage >= 3) {
-        rc = uefiReinit();
+        rc = uefiReinit(stage == 4);
         if (at < capacity && gR.qs.va && gR.dwc.va)
             at += size_t(snprintf(text + at, capacity - at, " uefi rc %d gencfg %#x hsctl %#x gctl %#x u2cfg %#x pipe %#x", rc,
                                   rd(gR.qs.va + kQsGeneralCfg), rd(gR.qs.va + 0x810), rd(gR.dwc.va + kGctl),

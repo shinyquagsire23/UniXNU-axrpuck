@@ -27,6 +27,8 @@
 #define USB_DSTS 0xc70cu
 #define USB_GHWPARAMS0 0xc140u
 #define USB_GUSB2PHYCFG 0xc200u
+#define USB_GHWPARAMS0 0xc140u
+#define USB_GTXFIFOSIZ0 0xc300u
 #define USB_PHY_KEEP_AWAKE_MASK ((1u << 6) | (1u << 8))
 #define USB_RUN_STOP (1u << 31)
 #define USB_HALTED (1u << 22)
@@ -351,6 +353,7 @@ static unsigned int link_park, link_parked;
 /* link_hold: the watchdog owns the pull-up (detached, waiting for the charger, or signalling), so a failed poll must not
  * put the device back on the bus. link_beacon (qcom-usb-link-beacon=1): after a failed re-attach, report what the
  * device saw by switching the pull-up in a slow pattern the host can time (see link_beacon_owned). */
+static void link_line(const char *what, uint32_t value, uint64_t ms);
 static unsigned int link_hold, link_beacon;
 static void usb_diag_update(void)
 {
@@ -958,6 +961,15 @@ int qcom_usb_debug_init(void)
         if (PE_parse_boot_argn("qcom-usb-block", &block, sizeof(block)) && block == 1)
             features |= DWC3_FEATURE_VENDOR_BULK;
 #endif
+#ifdef QUD_SUPERSPEED
+        /* The boot firmware hands over a USB3 PHY that runs. qcom-usb-ss: 0 high speed only, 1 5 Gbit/s, 2 (default) 10 Gbit/s. */
+        {
+            int super = 2;
+            (void)PE_parse_boot_argn("qcom-usb-ss", &super, sizeof(super));
+            if (super == 1) features |= DWC3_FEATURE_SUPERSPEED;
+            else if (super) features |= DWC3_FEATURE_SUPERSPEED_PLUS;
+        }
+#endif
         ret = dwc3_init_ex(usb_context, sizeof(usb_context), &platform, &identity, usb_dma,
                            native.status.dma_iova, sizeof(usb_dma), features);
     }
@@ -982,6 +994,24 @@ int qcom_usb_debug_init(void)
             *p++ = '\n';
             (void)backlog_write(line, (size_t)(p - line));
         }
+#ifdef QUD_SUPERSPEED
+        {
+            char line[160];
+            char *p = append_text(line, "QCOM XNU USB speed offered ");
+            QUSB_U32 v = 0;
+            unsigned int n;
+            p = append_decimal(p, dwc3_max_speed(native.core));
+            p = append_text(p, " (5: 10 Gbit/s, 4: 5, 0: 480 Mbit/s) width/fifos");
+            (void)physical_read(0, QUSB_DWC3_BASE + USB_GHWPARAMS0, &v);
+            p = append_text(p, " 0x"); p = append_hex(p, v);
+            for (n = 0; n < 4u; n++) {
+                (void)physical_read(0, QUSB_DWC3_BASE + USB_GTXFIFOSIZ0 + 4u * n, &v);
+                p = append_text(p, " 0x"); p = append_hex(p, v);
+            }
+            *p++ = '\n';
+            (void)backlog_write(line, (size_t)(p - line));
+        }
+#endif
     }
     diag_checkpoint(QCOM_USB_DEBUG_DIAG_CORE_START);
     ret = dwc3_start(native.core);
@@ -1011,6 +1041,23 @@ int qcom_usb_debug_init(void)
             }
             if (native.status.poll_calls == 1u) diag_checkpoint(QCOM_USB_DEBUG_DIAG_FIRST_POLL);
             if (dwc3_ready(native.core)) break;
+            /* SuperSpeed did not come up: start over at high speed, while there is nothing to lose yet. */
+            if (dwc3_max_speed(native.core) && !dwc3_configured(native.core) && counter() - start > frequency * 5u / 2u) {
+                unsigned int i;
+                link_line("no SuperSpeed at the start, high speed from now on; offered", dwc3_max_speed(native.core), 2500u);
+                (void)dwc3_soft_disconnect(native.core);
+                for (i = 0; i < 10u; i++) delay_us(0, 10000u);
+                dwc3_limit_speed(native.core, 0);
+                events = dwc3_reinit(native.core, 0);
+                if (!events) events = dwc3_start(native.core);
+                if (events) {
+                    usb_diag_polling = 0;
+                    fail(QCOM_USB_DEBUG_CORE_START_FAILED, events);
+                    (void)restore_after_failure(); ret = 0; goto out;
+                }
+                start = counter();
+                attempts = 50000u;
+            }
             delay_us(0, 100);
         }
     }
@@ -1096,7 +1143,10 @@ static int poll_owned(void) { return poll_owned_budget(1); }
  * 2 also soft-resets the core and programs it again (dwc3_reinit); 3 (every later attempt) first has the board repeat
  * the firmware's block reset and re-init of the controller and PHY. The board hook (weak here; a board archive may
  * define it) gets the stage and reports its registers. Each attempt leaves a line in the backlog, which drains once the
- * host is back. */
+ * host is back.
+ * While SuperSpeed is offered, attempts 3 and 4 are stage 4 instead: the same, but the board leaves the USB3 PHY and its clock in use.
+ * From attempt 5 on only high speed is offered, with stage 3, until the next boot. */
+#define LINK_SUPER_ATTEMPTS 4u
 #define LINK_STALL_SECONDS 2u
 #define LINK_RETRY_SECONDS 4u
 #define LINK_ATTEMPTS 40u
@@ -1115,7 +1165,7 @@ __attribute__((weak)) void qcom_usb_debug_board_link_note(const char *line, size
 static struct {
     uint64_t stall_since, last_attempt, detached_at, attach_at;
     uint32_t frame;
-    unsigned int seen, attempts, recoveries, detached;
+    unsigned int seen, attempts, recoveries, detached, speed;
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
     uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd, observe_setups, observe_failures, observe_pollerr;
@@ -1156,7 +1206,7 @@ static char *append_signed(char *to, int value)
 static void link_recover_owned(unsigned int attempt)
 {
     char board[320], line[520], *p;
-    const unsigned int stage = attempt < 3u ? attempt : 3u;
+    unsigned int stage = attempt < 3u ? attempt : 3u;
     uint32_t events[4];
     QUSB_U32 dsts = 0, dctl = 0, phycfg = 0, vbus = 0, vbus_after = 0, ss = 0;
     int off, rc, on;
@@ -1164,6 +1214,8 @@ static void link_recover_owned(unsigned int attempt)
     (void)physical_read(0, QUSB_DWC3_BASE + USB_DSTS, &dsts);
     (void)physical_read(0, QUSB_DWC3_BASE + USB_DCTL, &dctl);
     (void)physical_read(0, QUSB_DWC3_BASE + USB_GUSB2PHYCFG, &phycfg);
+    if (attempt > LINK_SUPER_ATTEMPTS) dwc3_limit_speed(native.core, 0);
+    else if (stage == 3u && dwc3_max_speed(native.core)) stage = 4u;
     off = dwc3_soft_disconnect(native.core);
     /* A detach as the boot firmware sees one (UsbfnDwc3Dxe VbusOverrideOff): the QSCRATCH VBUS/session-valid overrides
      * and the SS lane power-present go off, held for 100 ms with the pull-up off. */
@@ -1315,7 +1367,8 @@ static void link_watch_owned(void)
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !frequency || !native.core) return;
     now = counter();
     frame = dwc3_frame(native.core);
-    ok = dwc3_configured(native.core) && frame != link.frame;
+    /* At SuperSpeed the link state says it; the frame number may rest between the host's timestamps. */
+    ok = dwc3_configured(native.core) && (frame != link.frame || dwc3_super_link_up(native.core));
     link.frame = frame;
     if (ok) {
         if (link.attempts) {
@@ -1330,6 +1383,10 @@ static void link_watch_owned(void)
             *p++ = '\n';
             (void)backlog_write(line, (size_t)(p - line));
             qcom_usb_debug_board_link_note(line, (size_t)(p - line));
+        }
+        if (!link.seen || link.attempts || link.speed != dwc3_super_speed(native.core)) {
+            link.speed = dwc3_super_speed(native.core);
+            link_line(link.speed == 5u ? "is 10 Gbit/s" : link.speed == 4u ? "is 5 Gbit/s" : "is 480 Mbit/s or less", link.speed, 0);
         }
         link.seen = 1;
         link.stall_since = 0;
