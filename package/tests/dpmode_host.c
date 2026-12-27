@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include "../AxrpuckCalibration.h"
 #include "../AxrpuckDpMode.h"
 #include "../../xr/VPhoneVisionOSXRPacket.h"
 
@@ -110,7 +111,10 @@ static void pose(void) {
     assert(offsetof(struct AxrpuckPose, baseAt) == 0x48 && offsetof(struct AxrpuckPose, rightFov) == 0x78);
     assert(offsetof(struct AxrpuckPose, leftFov) == 0x88 && offsetof(struct AxrpuckPose, crc) == 0x9c);
     struct AxrpuckPose p;
-    axrpuck_pose_forward(&p, 123456789012ull, 123465000000ull);
+    static const struct AxrpuckCalibration glasses = AXRPUCK_CALIBRATION_DEFAULT;
+    uint32_t fov[8];
+    memcpy(fov, glasses.fov, sizeof fov);
+    axrpuck_pose_forward(&p, 123456789012ull, 123465000000ull, fov);
     axrpuck_pose_seal(&p);
     double w;
     memcpy(&w, &p.base[3], 8);

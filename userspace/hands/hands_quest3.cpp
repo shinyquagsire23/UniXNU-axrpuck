@@ -4,6 +4,10 @@
 #include <memory>
 #include "backends/backend.h"
 #include "../slam/slam_internal.h"
+#include "../../package/AxrpuckCalibration.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "hands_core.h"
 #include "survey.h"
 
@@ -14,10 +18,26 @@ struct HandFinder {
 };
 static_assert(int(fht::kJointCount) == HANDS_JOINTS && int(fht::Joint::ThumbTip) == HANDS_THUMB_TIP && int(fht::Joint::IndexTip) == HANDS_INDEX_TIP);
 
-// The cameras as slam_defaults.cpp has them (camera to IMU), seen from the head (IMU to head: slamalign.h's unmount and arm).
+// What these glasses say about themselves, as glassesd hands it down (handfeed.c); the built-in values when it does not.
+static AxrpuckCalibration calibration() {
+    AxrpuckCalibration c = AXRPUCK_CALIBRATION_DEFAULT, told;
+    const char *const hex = getenv("HANDS_CALIBRATION");
+    if (!hex || strlen(hex) != 2 * sizeof told) return c;
+    for (size_t i = 0; i < sizeof told; ++i) {
+        unsigned byte = 0;
+        if (sscanf(hex + 2 * i, "%2x", &byte) != 1) return c;
+        reinterpret_cast<uint8_t *>(&told)[i] = uint8_t(byte);
+    }
+    if (!axrpuck_calibration_good(&told)) return c;
+    fprintf(stderr, "hands: with the glasses' own calibration\n");
+    return told;
+}
+// The cameras (camera to IMU), seen from the head (IMU to head: slamalign.h's unmount and arm).
 static fht::CameraRig rig() {
-    const fht::Pose imuFromHead{{0.05969035f, -0.01804555f, 0.03354879f}, {0.9963218f, 0.0742642f, -0.0417183f, 0.0093446f}};
-    const SlamOptions options = slam_default_options();
+    const AxrpuckCalibration glasses = calibration();
+    const double *const arm = glasses.arm, *const mount = glasses.mount;
+    const fht::Pose imuFromHead{{float(arm[0]), float(arm[1]), float(arm[2])}, {float(mount[3]), float(-mount[0]), float(-mount[1]), float(-mount[2])}};
+    const SlamOptions options = slam_default_options(&glasses);
     fht::CameraRig out;
     for (int i = 0; i < 2; ++i) {
         const auto &from = options.cameras[i];

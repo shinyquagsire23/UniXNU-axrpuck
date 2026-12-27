@@ -25,7 +25,7 @@ struct SlamOptions {
   double first_gyro_bias, first_accel_bias;  // rad/s, m/s^2: how far from 0 the biases may be at the start (sigma)
 };
 
-SlamOptions slam_default_options();
+SlamOptions slam_default_options(const AxrpuckCalibration *glasses = nullptr);
 void *slam_open_with(const SlamOptions &options, char *error, size_t capacity);
 void slam_force_reset(void *slam);  // start over at the next frame, as after an internal failure
 unsigned slam_resets(void *slam);

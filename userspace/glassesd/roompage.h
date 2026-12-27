@@ -6,6 +6,7 @@ extern "C" {
 #endif
 #define ROOM_WANTED "org.unixnu.puck.room"
 void roomPageReset(void *page);
+void roomPageCamera(void *page);         // before the first offer; waits until the calibration is known
 void roomPageOffer(void *page, int offered);
 int roomPageOffered(const void *page);
 #ifdef __cplusplus

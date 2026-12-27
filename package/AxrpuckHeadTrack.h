@@ -5,6 +5,7 @@
 // in tests/headtrack_host.c.
 #pragma once
 #include <stdint.h>
+#include "AxrpuckCalibration.h"
 
 struct AxrpuckHeadTrack {
     double q[4];            // x, y, z, w
@@ -58,13 +59,12 @@ static inline void axrpuck_head_reset(struct AxrpuckHeadTrack *t) {
 }
 
 // One sample as the glasses send it: rad/s, m/s^2, their clock in ns.
-static inline void axrpuck_head_sample(struct AxrpuckHeadTrack *t, const float gyroRaw[3], const float accelRaw[3], uint64_t ns) {
+static inline void axrpuck_head_sample(struct AxrpuckHeadTrack *t, const struct AxrpuckCalibration *glasses, const float gyroRaw[3], const float accelRaw[3], uint64_t ns) {
     // The IMU sits in the temple, tilted against the displays by the frame's design.
-    static const double mount[4] = {-0.0742642, 0.0417183, -0.0093446, 0.9963218};
     const double g[3] = {gyroRaw[0], gyroRaw[1], gyroRaw[2]}, a[3] = {accelRaw[0], accelRaw[1], accelRaw[2]};
     double gyro[3], accel[3];
-    axrpuck_quat_rotate(mount, g, gyro);
-    axrpuck_quat_rotate(mount, a, accel);
+    axrpuck_quat_rotate(glasses->mount, g, gyro);
+    axrpuck_quat_rotate(glasses->mount, a, accel);
     const double gravity = axrpuck_length(accel);
     if (!t->seeded) {
         if (gravity < 7.5 || gravity > 12 || accel[1] < -0.99 * gravity) return;

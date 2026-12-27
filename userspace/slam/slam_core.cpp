@@ -471,8 +471,8 @@ unsigned slam_resets(void *slam) {
   return s->resets;
 }
 
-void *slam_open(char *error, size_t capacity) {
-  SlamOptions options = slam_default_options();
+void *slam_open(const AxrpuckCalibration *glasses, char *error, size_t capacity) {
+  SlamOptions options = slam_default_options(glasses);
   if (const char *threads = getenv("SLAM_THREADS")) {
     const long n = strtol(threads, nullptr, 10);
     if (n >= 1 && n <= 16) options.threads = int(n);

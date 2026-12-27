@@ -159,6 +159,7 @@ void feed() {
     void *page = nullptr;
     while (!(page = openPage())) sleep(1);
     roomPageReset(page);
+    roomPageCamera(page);
     int token = 0;
     if (notify_register_check(ROOM_WANTED, &token) != NOTIFY_STATUS_OK) {say("room: no notifications"); return;}
     static Decoder decoder;

@@ -143,12 +143,12 @@ static bool vp_room_draw(id commands, id finished, id to, uintptr_t width, const
     }
     float square[4];
     axrpuck_square_view(s_cur_right_tangents, (float)width, (float)(uintptr_t)vp_send(finished, "height"), square);
-    const bool there = s_room.drawn && vp_move_again(commands, s_room.drawn, axrpuck_room_seat, square);
+    const bool there = s_room.drawn && vp_move_again(commands, s_room.drawn, ((const axrpuck_room_t *)((const uint8_t *)vp_xr_get_shm() + AXRPUCK_ROOM_AT))->camera.seat, square);
     static int s_told = -1;
     if (s_told != there) vp_xr_log("room: drawn from the %s", there ? "camera's place" : "right eye's place, near things will not fit");
     s_told = there;
     axrpuck_room_view view;
-    axrpuck_room_look(shown, taken, 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M, there ? square : s_cur_right_tangents, there ? INFINITY : 2, &view);
+    axrpuck_room_look(&((const axrpuck_room_t *)((const uint8_t *)vp_xr_get_shm() + AXRPUCK_ROOM_AT))->camera, shown, taken, 0.5f * s_cur_ipd_m, there ? square : s_cur_right_tangents, there ? INFINITY : 2, &view);
     view.more[2] = format != 81 && format != 71;        // the sRGB formats give and take light
     const uint32_t left = there ? 0 : (uint32_t)width;
     if (there) finished = s_room.drawn;

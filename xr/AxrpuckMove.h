@@ -165,7 +165,7 @@ static bool vp_move_blended(id *pipeline, bool *failed, const char *corners, con
 // The right eye's picture again, into `to` (of the composite's format), with the eye at `seat` (axrpuck_view_from) and a view of `tangents`. False: not possible.
 static bool vp_move_again(id commands, id to, const float seat[3], const float tangents[4]) {
     if (!s_move_last.valid || !vp_move_blended(&s_move.seat, &s_move.seat_failed, "move_vertex", "seat_fragment", "from the camera's place")) return false;
-    const float side = 0.5f * VPHONE_OPENXR_DEFAULT_IPD_M;
+    const float side = 0.5f * s_cur_ipd_m;
     const axrpuck_view shown[2] = {axrpuck_view_from(&s_move_last.shown, -side, seat), axrpuck_view_from(&s_move_last.shown, side, seat)};
     id pass = vp_send((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
     id colour = vp_send_u(vp_send(pass, "colorAttachments"), "objectAtIndexedSubscript:", 0);
@@ -231,7 +231,7 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
             const bool moved = plan->moves && plan->known[i] && plan->placed[i];
             axrpuck_layer *const out = &moves[eye].layer[n];
             if (!moved) memcpy(drawn.p, plan->shown.p, sizeof drawn.p);
-            axrpuck_layer_move(&drawn, &plan->shown, (eye ? 0.5f : -0.5f) * VPHONE_OPENXR_DEFAULT_IPD_M,
+            axrpuck_layer_move(&drawn, &plan->shown, (eye ? 0.5f : -0.5f) * s_cur_ipd_m,
                                eye ? s_cur_right_tangents : s_cur_left_tangents, layer[0x1a2u] != 0u, out);
             if (!moved) memset(out->shift, 0, sizeof out->shift);
             s_move_last.drawn[n] = drawn;
@@ -312,7 +312,7 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
             for (int n = 0; n < 2 && hands; n++) {      // the farther one first; not in recordings: those have the room's picture with the hands themselves
                 const int i = n ^ farther;
                 axrpuck_hand_seen seen;
-                const uint32_t cells = s_hands.opacity[i] <= 0 ? 0 : axrpuck_hand_look(&s_hands.hand[i], i == 0, &plan->shown, (eye ? 0.5f : -0.5f) * VPHONE_OPENXR_DEFAULT_IPD_M,
+                const uint32_t cells = s_hands.opacity[i] <= 0 ? 0 : axrpuck_hand_look(&s_hands.hand[i], i == 0, &plan->shown, (eye ? 0.5f : -0.5f) * s_cur_ipd_m,
                                                                   eye ? s_cur_right_tangents : s_cur_left_tangents, (float)(width / 2), s_hands.opacity[i], &seen);
                 if (!cells) continue;
                 void (*const bytes)(id, SEL, const void *, uintptr_t, uintptr_t) = (void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend;

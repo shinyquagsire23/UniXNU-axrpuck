@@ -9,7 +9,7 @@
 
 int main(void) {
   char error[200] = "";
-  void *slam = slam_open(error, sizeof error);
+  void *slam = slam_open(NULL, error, sizeof error);
   if (!slam) return fprintf(stderr, "slam_open: %s\n", error), 1;
   uint8_t *grey = calloc(640, 512);
   if (!grey) return 1;

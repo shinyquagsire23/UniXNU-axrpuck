@@ -1280,19 +1280,22 @@ static void test_layer_move(void) {
 }
 /* From where the factory has the colour camera to where it was measured (AxrpuckRoom.h). */
 static void as_measured(float p[3]) {
-    static const float turn[3][3] = {{0.9999769f, -0.0007573f, 0.0067556f}, {0.0006842f, 0.9999412f, 0.0108250f}, {-0.0067634f, -0.0108202f, 0.9999186f}}, shift[3] = {-0.001935f, 0.000195f, -0.000364f};
+    static const float turn[3][3] = {{0.9999805f, -0.0002726f, 0.0062410f}, {0.0001993f, 0.9999309f, 0.0117573f}, {-0.0062438f, -0.0117559f, 0.9999114f}}, shift[3] = {-0.002256f, -0.000109f, -0.001054f};
     const float q[3] = {p[0] - shift[0], p[1] - shift[1], p[2] - shift[2]};
     for (int i = 0; i < 3; i++) p[i] = turn[i][0] * q[0] + turn[i][1] * q[1] + turn[i][2] * q[2];
 }
 /* A thing in the room, seen by the eye and by the camera: the factory's own transform of the right eye into the camera is the judge, corrected. */
 static void test_room(void) {
+    static const struct AxrpuckCalibration glasses = AXRPUCK_CALIBRATION_DEFAULT;
+    axrpuck_room_camera camera;
+    axrpuck_room_camera_of(&glasses, &camera);
     const float tangents[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f};
     const float eye[4] = {-0.000225f, -0.004876f, -0.015878f, 0.999862f}, place[3] = {0.031870f, 0.015727f, -0.036706f};     /* JPL */
     float jpl[3][3], uv[2], from[2];
     axrpuck_view_matrix(eye, jpl);
     const float level[4] = {0, 0, 0, 1};
     axrpuck_room_view v;
-    axrpuck_room_look(level, level, 0.0314925f, tangents, 2, &v);
+    axrpuck_room_look(&camera, level, level, 0.0314925f, tangents, 2, &v);
     for (int n = 0; n < 9; n++) {
         uv[0] = 0.5f * (float)(n % 3); uv[1] = 0.5f * (float)(n / 3);        /* to the corners: the part there is covers the eye */
         const float x = (-tangents[0] + uv[0] * (tangents[0] + tangents[1])) * 2, y = (-tangents[2] + uv[1] * (tangents[2] + tangents[3])) * 2, at[3] = {x, y, 2};
@@ -1310,15 +1313,26 @@ static void test_room(void) {
     uv[0] = uv[1] = 0.5f;
     axrpuck_room_seen(&v, uv, from);
     const float before = from[0];
-    axrpuck_room_look(turned, level, 0.0314925f, tangents, 2, &v);
+    axrpuck_room_look(&camera, turned, level, 0.0314925f, tangents, 2, &v);
     assert(axrpuck_room_seen(&v, uv, from) && from[0] < before - 0.105f && from[0] > before - 0.15f);
     /* Turned about its own line of sight and back: nothing moves when both are the same. */
     float again[2];
-    axrpuck_room_look(turned, turned, 0.0314925f, tangents, 2, &v);
+    /* Close to v530's numbers, which were found with worse tracking cameras; the factory's alone for any other pair. */
+    static const float mount[3][3] = {{0.999230f, 0.036753f, -0.013703f}, {0.036582f, -0.999252f, -0.012550f}, {-0.014154f, 0.012039f, -0.999827f}}, seat[3] = {-0.00336f, 0.01472f, -0.03176f};
+    for (int i = 0; i < 3; i++) {assert(fabsf(camera.seat[i] - seat[i]) < 1e-3f); for (int k = 0; k < 3; k++) assert(fabsf(camera.mount[i][k] - mount[i][k]) < 1.2e-3f);}
+    struct AxrpuckCalibration other = glasses;
+    axrpuck_room_camera theirs;
+    other.color.cx += 1;
+    axrpuck_room_camera_of(&other, &theirs);
+    assert(fabsf(theirs.mount[1][2] + 0.001721f) < 1e-5f && fabsf(theirs.middle[1] - 0.014974f) < 1e-5f);
+    axrpuck_room_look(&camera, turned, turned, 0.0314925f, tangents, 2, &v);
     assert(axrpuck_room_seen(&v, uv, again) && fabsf(again[0] - before) < 1e-4f);
 }
 /* Things near and far, drawn for the right eye and drawn again from the camera's place, are where the camera has them, at any distance. */
 static void test_room_near(void) {
+    static const struct AxrpuckCalibration glasses = AXRPUCK_CALIBRATION_DEFAULT;
+    axrpuck_room_camera camera;
+    axrpuck_room_camera_of(&glasses, &camera);
     {
         const float eye[4] = {0.5675276f, 0.5485118f, 0.3256958f, 0.3250767f};
         float square[4];
@@ -1333,10 +1347,10 @@ static void test_room_near(void) {
     axrpuck_view head = {{0.1f, -0.2f, 0.05f, 0.97f}, {0.3f, 1.4f, -0.2f}}, old = {{0.12f, -0.17f, 0.04f, 0.97f}, {0.32f, 1.39f, -0.21f}};
     assert(vphone_openxr_quat_normalize(head.q, head.q) && vphone_openxr_quat_normalize(old.q, old.q));
     axrpuck_view_matrix(head.q, axes);
-    const axrpuck_view shown = axrpuck_view_from(&head, side, axrpuck_room_seat);
+    const axrpuck_view shown = axrpuck_view_from(&head, side, camera.seat);
     axrpuck_room_view v, wall;
-    axrpuck_room_look(head.q, head.q, side, tangents, INFINITY, &v);
-    axrpuck_room_look(head.q, head.q, side, tangents, 2, &wall);
+    axrpuck_room_look(&camera, head.q, head.q, side, tangents, INFINITY, &v);
+    axrpuck_room_look(&camera, head.q, head.q, side, tangents, 2, &wall);
     for (int n = 0; n < 27; n++) {
         const float far = (const float[]){0.36f, 0.7f, 3}[n / 9];
         const float at[3] = {((float)(n % 3) - 1) * 0.3f * far, ((float)(n / 3 % 3) - 1) * 0.15f * far, far};        /* from the right eye: right, down, ahead */

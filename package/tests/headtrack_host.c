@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "AxrpuckHeadTrack.h"
+static const struct AxrpuckCalibration kGlasses = AXRPUCK_CALIBRATION_DEFAULT;
 static const double kMount[4] = {-0.0742642, 0.0417183, -0.0093446, 0.9963218};
 static double q[4];
 static uint64_t ns = 1000000000;
@@ -25,7 +26,7 @@ static void run(struct AxrpuckHeadTrack *t, const double w[3], double seconds, d
         const float gf[3] = {(float)(g[0] + bias + noise(jitter)), (float)(g[1] - bias + noise(jitter)), (float)(g[2] + noise(jitter))};
         const float af[3] = {(float)a[0], (float)a[1], (float)a[2]};
         ns += 500000;
-        axrpuck_head_sample(t, gf, af, ns);
+        axrpuck_head_sample(t, &kGlasses, gf, af, ns);
     }
 }
 static double apart(const double a[4], const double b[4]) {   // degrees

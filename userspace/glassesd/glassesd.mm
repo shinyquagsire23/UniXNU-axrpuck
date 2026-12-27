@@ -25,7 +25,9 @@
 #include <sys/time.h>
 #include "launchenv.h"
 #include "camcheck.h"
+#include "calibration.h"
 #include "headfeed.h"
+#include "lens.h"
 #include "roomfeed.h"
 #include "slamfeed.h"
 #include "handfeed.h"
@@ -133,6 +135,8 @@ struct Session {
     unsigned askedAgain = 0;
     uint64_t renewAt = 0, renewed = 0, looked = 0;  // the subscriptions; renewed: asked and not answered yet
     double lookedAt[4] = {};
+    uint64_t calibrationAsked = 0;   // which request; answered: 0 again
+    bool calibrationKnown = false;
     bool brightnessRefused = false, tintKnown = false, heldLong = false, screenshot = false;
 } *gSession;
 
@@ -266,6 +270,53 @@ void inputEvents(const uint8_t *data, size_t size) {
     }
     if (passed != gSession->passed) pressButtons(gSession->passed = passed);
 }
+// The factory's calibration of these glasses: which blob it is, then the blob. Asked for when their clock is set, not to disturb that.
+void calibrationOver(const char *why) {
+    if (gSession->calibrationKnown) return;
+    gSession->calibrationKnown = true;
+    say("calibration: the built-in one, %s", why);
+    calibrationIs(nullptr);
+}
+void askCalibration() {
+    if (gSession->calibrationAsked || gSession->calibrationKnown) return;
+    gSession->calibrationAsked = gSession->nextId;
+    ask(22, wire::Bytes());
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), gQueue, ^{calibrationOver("no answer in 10 s");});
+}
+void calibrationNamed(const uint8_t *data, size_t size) {
+    for (wire::Reader r(data, size); r.next();) {
+        if (r.field != 1 || r.type != 2) continue;
+        for (wire::Reader info(r.data, r.size); info.next();) {
+            if (info.field != 7 || info.type != 2) continue;
+            wire::Bytes id, body;
+            id.assign(info.data, info.data + info.size);
+            wire::message(body, 2, id);
+            gSession->calibrationAsked = gSession->nextId;
+            ask(16, body);          // whole; in pieces (32) they refuse it
+            return;
+        }
+    }
+    calibrationOver("the glasses name none");
+}
+void calibrationHere(const uint8_t *data, size_t size) {
+    if (gSession->calibrationKnown) return;
+    for (wire::Reader r(data, size); r.next();) {
+        if (r.field != 2 || r.type != 2) continue;
+        AxrpuckCalibration c;
+        std::string why;
+        if (!calibrationFrom(reinterpret_cast<const char *>(r.data), r.size, c, why)) {calibrationOver(why.c_str()); return;}
+        gSession->calibrationKnown = true;
+        const int refused = sysctlbyname("kern.axrpuck_calibration", nullptr, nullptr, &c, sizeof c) ? errno : 0;
+        static const AxrpuckCalibration builtIn = AXRPUCK_CALIBRATION_DEFAULT;
+        double most = 0;        // how far these cameras are from the built-in pair's, 60 degrees off the middle
+        for (int i = 0; i < 2; ++i) most = fmax(most, fabs(lens_radius(c.tracking[i].k, M_PI / 3) * c.tracking[i].fx - lens_radius(builtIn.tracking[i].k, M_PI / 3) * builtIn.tracking[i].fx));
+        say("calibration: the glasses' own, %zu bytes, %.1f s after the start of the session%s; %.2f pixels from the built-in one", r.size,
+            (now() - gSession->began) * 1e-9, refused ? ", the kernel refused it" : "", most);
+        calibrationIs(&c);
+        return;
+    }
+    calibrationOver("an empty answer");
+}
 void timeAnswer(const uint8_t *data, size_t size) {
     const int64_t received = wall();
     for (wire::Reader r(data, size); r.next();) {
@@ -278,6 +329,7 @@ void timeAnswer(const uint8_t *data, size_t size) {
         wire::message(body, 3, delay);
         ask(10, body);
         gSession->timeAsked = 0;
+        askCalibration();
     }
 }
 void response(const uint8_t *data, size_t size) {
@@ -289,7 +341,10 @@ void response(const uint8_t *data, size_t size) {
         else if (r.type == 2 && r.field == 12) timeAnswer(r.data, r.size);
         else if (r.type == 2 && r.field == 14) logLines(r.data, r.size);
         else if (r.type == 2 && r.field == 21) inputEvents(r.data, r.size);
+        else if (r.type == 2 && r.field == 24) calibrationNamed(r.data, r.size);
+        else if (r.type == 2 && r.field == 18) calibrationHere(r.data, r.size);
     }
+    if (status > 1 && id && id == gSession->calibrationAsked) calibrationOver("the glasses refused it");
     if (status > 1) say("request %llu refused: status %llu", id, status);  // 1: done
 }
 
@@ -354,6 +409,7 @@ void start() {
     ask(10, sync);
     ask(36, none);  // normal power
     askSamples();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), gQueue, ^{askCalibration();});    // even if the time is never answered
     say("session open: motion samples asked for");
 }
 // Settings > Appearance > Brightness. CoreBrightness, in backboardd, writes the choice to its preferences; it has no panel of its own

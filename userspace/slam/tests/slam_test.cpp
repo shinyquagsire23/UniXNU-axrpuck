@@ -17,7 +17,7 @@
 #include <string>
 #include <thread>
 
-#include "../slam_internal.h"
+#include "glasses.h"
 #include "scene.h"
 
 namespace {
@@ -237,7 +237,7 @@ bool good(const Result &r, size_t frames) {
 int main(int argc, char **argv) {
   if (argc < 2) return fprintf(stderr, "usage: slam_test DIR [option=value ...] [check|realtime|robust|soak|bench|csv]\n"), 2;
   setvbuf(stdout, nullptr, _IOLBF, 0);
-  SlamOptions options = slam_default_options();
+  SlamOptions options = scene_options();
   std::string mode = "bench";
   double seconds = 30;
   bool shake = false;
@@ -387,7 +387,7 @@ int main(int argc, char **argv) {
 
     // Threads and memory come back
     for (int i = 0; i < 30; i++) {
-      void *slam = slam_open(nullptr, 0);
+      void *slam = slam_open(nullptr, nullptr, 0);
       const double gyro[3] = {0, 0, 0}, accel[3] = {0, 9.81, 0};
       static uint8_t grey[kW * kH];
       for (int k = 1; k < 1 + i * 3; k++) {

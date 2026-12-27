@@ -17,7 +17,7 @@ Only libSystem and libc++ are needed. Nothing is read or written at run time, ex
 |---|---|
 | `slam_core.h` | the interface |
 | `slam_core.cpp` | threads, queues, dropping, starting over; uses Basalt's classes directly, not its VIT interface |
-| `slam_defaults.cpp`, `slam_internal.h` | factory calibration and settings; the tests change them |
+| `slam_defaults.cpp`, `slam_internal.h` | settings, and the calibration it is given (`slam_open`; the built-in one otherwise); the tests change them |
 | `fast_corners.cpp` | FAST corner detector, the one thing the tracker needed OpenCV for |
 | `basalt.patch` | our changes to the Basalt fork |
 | (not here) | the fork that `BASALT_SRC` names, basalt-monado at df6e970, has uncommitted changes of its own. `build.sh` copies the working tree with them, and `basalt.patch` goes on top |

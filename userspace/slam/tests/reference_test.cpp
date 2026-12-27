@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "../slam_internal.h"
+#include "glasses.h"
 #include "scene.h"
 #include "vit_interface.h"
 
@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
   GET(pose_destroy);
 
   const Sequence s = make_sequence(argv[1], 30);
-  const SlamOptions o = slam_default_options();
+  const SlamOptions o = scene_options();
   vit_config_t config = {};
   config.cam_count = 2;
   vit_tracker_t *tracker = nullptr;

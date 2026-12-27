@@ -17,6 +17,8 @@ clang -std=gnu11 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror tests/ha
 out/handworld_test
 clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror tests/annexb_test.cpp -o out/annexb_test
 out/annexb_test
+clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror tests/calibration_test.cpp calibration.cpp -o out/calibration_test
+out/calibration_test ${CALIBRATION:-}       # a whole file from a pair of glasses, if there is one
 SDK=$(xcrun --sdk xros --show-sdk-path)
 xcrun clang -target arm64-apple-xros27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -std=gnu11 ${AWAY:+-DAWAY} -c headfeed.c -o out/headfeed.o
 xcrun clang -target arm64-apple-xros27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -std=gnu11 -c camcheck.c -o out/camcheck.o
@@ -29,7 +31,7 @@ if [ -f ../../out/slam/out/xros/libslam.a ]; then
   SLAM="out/slamfeed.o ../../out/slam/out/xros/libslam.a -Wl,-dead_strip"
 else echo "no camera tracker: built without 6DoF" >&2; fi
 xcrun clang++ -target arm64-apple-xros27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -std=c++17 ${SLAM:+-DWITH_SLAM} -x objective-c++ -fobjc-arc glassesd.mm roomfeed.mm \
-  -x none out/headfeed.o out/camcheck.o out/handfeed.o out/roompage.o $SLAM \
+  -x c++ -fno-objc-arc calibration.cpp -x none out/headfeed.o out/camcheck.o out/handfeed.o out/roompage.o $SLAM \
   -framework Foundation -framework Network -framework Security -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework IOSurface -o out/tools/mtmergeprops
 cat > out/entitlements.plist <<'PL'
 <?xml version="1.0" encoding="UTF-8"?>

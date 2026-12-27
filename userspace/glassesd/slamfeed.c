@@ -15,6 +15,7 @@
 #include "../../package/AxrpuckHeadPlace.h"
 #include "../../package/AxrpuckCameraFrames.h"
 #include "../slam/slam_core.h"
+#include "calibration.h"
 #include "slamalign.h"
 #include "slamstill.h"
 #include "slamrec.h"
@@ -25,11 +26,10 @@ static void (*say)(const char *line);
 static struct SlamRec rec;
 static int pauses;      // slam-thr=0, a test: no tracker in every other 100 seconds, to see what it costs the drawing
 
-// The factory's correction of the motion sensor (as monado-aura's k_imu0_*): (raw - bias) * scale, still in its own axes.
-static void correct(const struct AxrpuckCameraSample *s, double gyro[3], double accel[3]) {
-    static const double gyroScale[3] = {0.99589324, 0.99552890, 0.99995848}, gyroBias[3] = {0.00014029, -0.00254271, -0.00082846};
-    for (int i = 0; i < 3; ++i) gyro[i] = (s->gyro[i] - gyroBias[i]) * gyroScale[i];
-    axrpuck_place_accel(s->accel, accel);
+// The factory's correction of the motion sensor: (raw - bias) * scale, still in its own axes.
+static void correct(const struct AxrpuckCalibration *glasses, const struct AxrpuckCameraSample *s, double gyro[3], double accel[3]) {
+    for (int i = 0; i < 3; ++i) gyro[i] = (s->gyro[i] - glasses->gyroBias[i]) * glasses->gyroScale[i];
+    axrpuck_place_accel(glasses, s->accel, accel);
 }
 static void place(const struct AxrpuckPlaceResult *r) {
     static int told;
@@ -68,6 +68,8 @@ static void *track(void *unused) {
         size_t size = sizeof state;
         if (!sysctlbyname("kern.axrpuck_glasses", &state, &size, NULL, 0) && (state & 1)) break;
     }
+    struct AxrpuckCalibration glasses;      // glassesd asks them for it as soon as they are there
+    say(calibrationGet(&glasses, 20) ? "tracking: with the glasses' own calibration" : "tracking: with the built-in calibration");
     for (;;) {
         size_t size = bytes;
         if (sysctlbyname("kern.axrpuck_camera", data, &size, NULL, 0) || size != bytes || h->magic != AXRPUCK_CAMERA_MAGIC) {
@@ -113,7 +115,7 @@ static void *track(void *unused) {
                 ++restarts;
             }
             char reason[200] = "";
-            slam = slam_open(reason, sizeof reason);
+            slam = slam_open(&glasses, reason, sizeof reason);
             slam_align_restart(&align);
             memset(moment, 0, sizeof moment);
             memset(&still, 0, sizeof still);
@@ -136,7 +138,7 @@ static void *track(void *unused) {
             }
             lastSample = h->sample[i].ns;
             slamrec_sample(&rec, lastSample, h->sample[i].gyro, h->sample[i].accel);
-            correct(&h->sample[i], gyro, accel);
+            correct(&glasses, &h->sample[i], gyro, accel);
             slam_imu(slam, (int64_t)lastSample, gyro, accel);
             slam_still_sample(&still, gyro, accel);
         }
@@ -177,7 +179,7 @@ static void *track(void *unused) {
                 if (moment[i].ns != lastResult || (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0)) continue;
                 const double ours[4] = {q[0], q[1], q[2], q[3]};
                 struct SlamPlace at;
-                const int fit = slam_align(&align, pose.position, pose.orientation, pose.velocity, ours, &at);
+                const int fit = slam_align(&align, &glasses, pose.position, pose.orientation, pose.velocity, ours, &at);
                 struct AxrpuckPlaceResult r = {.ns = lastResult, .valid = fit == 1};
                 struct SlamRecResult kept = {.type = 'R', .ns = lastResult, .now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), .fit = (int8_t)fit};
                 memcpy(kept.p, pose.position, sizeof kept.p);

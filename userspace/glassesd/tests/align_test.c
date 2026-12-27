@@ -4,6 +4,7 @@
 #include "../slamalign.h"
 #include "../../../package/AxrpuckHeadPlace.h"
 #define CHECK(x) do {if (!(x)) {printf("FAIL: line %d: %s\n", __LINE__, #x); exit(1);}} while (0)
+static const struct AxrpuckCalibration kGlasses = AXRPUCK_CALIBRATION_DEFAULT;
 static const double kMount[4] = {-0.0742642, 0.0417183, -0.0093446, 0.9963218}, kArm[3] = {0.05969035, -0.01804555, 0.03354879};
 static void axis(int i, double angle, double q[4]) {q[0] = q[1] = q[2] = 0; q[i] = sin(angle / 2); q[3] = cos(angle / 2);}
 static void truth(double t, double p[3], double q[4]) {                 // the head's middle, in our world
@@ -32,11 +33,11 @@ int main(void) {
             tracker(t, n < 450 ? yaw : 1 - yaw, places[n >= 450], p, q, v); truth(t, tp, tq); imu(t, ip, iq);
             double late[4], ours[4]; axis(1, -0.03, late); slam_quat_mul(late, tq, ours);   // our heading is 0.03 behind from the 10th second
             const double *mine = n < 300 ? tq : ours;
-            CHECK(slam_align(&a, p, q, v, mine, &o) == 1);
+            CHECK(slam_align(&a, &kGlasses, p, q, v, mine, &o) == 1);
             CHECK(fabs(o.yaw - (n >= 300 && n < 450 ? 0.03 : 0)) < 1e-6);
             if (n < 450) for (int i = 0; i < 3; ++i) CHECK(fabs(o.p[i] - ip[i]) < 1e-6 && fabs(a.head[i] - tp[i]) < 1e-6);
             struct AxrpuckPlaceResult r = {ns, {0}, {0}, 0, 1, {0}}; memcpy(r.p, o.p, sizeof r.p); memcpy(r.v, o.v, sizeof r.v);
-            double at[3], speed[3], copy[4]; memcpy(copy, tq, sizeof copy); axrpuck_place_result(&place, &r); axrpuck_place_step(&place, ns, 0, copy, at, speed);
+            double at[3], speed[3], copy[4]; memcpy(copy, tq, sizeof copy); axrpuck_place_result(&place, &r); axrpuck_place_step(&place, &kGlasses, ns, 0, copy, at, speed);
             if (n > 5 && n < 450) for (int i = 0; i < 3; ++i) CHECK(fabs(at[i] - tp[i]) < 0.004);   // through the kernel's half: the head again
         }
         // Joined again where the head was: from there on the same path, turned with our heading (0.03 behind).
@@ -45,8 +46,8 @@ int main(void) {
         slam_quat_turn(w, d, d); for (int i = 0; i < 3; ++i) CHECK(fabs(a.head[i] - base[i] - d[i]) < 1e-5);
         // Wrong for 15 results: start over. Not before, and a single good one forgives.
         double bad[4], lean[4]; axis(0, 0.3, lean); slam_quat_mul(q, lean, bad);
-        for (int n = 0; n < 14; ++n) CHECK(slam_align(&a, p, bad, v, tq, &o) == 0);
-        CHECK(a.odd == 14); const double fast[3] = {9, 0, 0}, none[3] = {NAN, 0, 0}; CHECK(slam_align(&a, p, q, fast, tq, &o) == -1); CHECK(slam_align(&a, none, q, v, tq, &o) == -1);
+        for (int n = 0; n < 14; ++n) CHECK(slam_align(&a, &kGlasses, p, bad, v, tq, &o) == 0);
+        CHECK(a.odd == 14); const double fast[3] = {9, 0, 0}, none[3] = {NAN, 0, 0}; CHECK(slam_align(&a, &kGlasses, p, q, fast, tq, &o) == -1); CHECK(slam_align(&a, &kGlasses, none, q, v, tq, &o) == -1);
     }
     // Taken off, a drift of metres, put on again: on from where they were two seconds before.
     struct SlamRest rest = {0}; struct SlamAlign a; memset(&a, 0, sizeof a); const uint64_t second = 1000000000ull; uint64_t ns = 5 * second;

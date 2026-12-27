@@ -1202,12 +1202,18 @@ bool gPoseThread, gPoseAlways;  // gPoseAlways (dp-pose=2): headers even while t
 // The flush comes this long after the start of a refresh (dp-late, ms): late, so that a picture finished in this refresh is on screen
 // in the next one and the header has a fresh pose, but before the next refresh starts: 1.7 ms unless told otherwise (dp-late, dp-cut in us).
 uint32_t gPoseLateNs;
+uint32_t gFov[8];       // the glasses' field of view for the header (axrpuck_pose_forward); all 0: not told, the built-in one
 void poseWrite(unsigned buffer, bool valid, unsigned picture) {
     volatile uint32_t *row = reinterpret_cast<volatile uint32_t *>(gPoseRows.va + buffer * kPoseStep);
     AxrpuckPose pose;
     uint64_t ns;
+    static const AxrpuckCalibration builtIn = AXRPUCK_CALIBRATION_DEFAULT;
+    uint32_t fov[8];
+    const bool told = __atomic_load_n(&gFov[7], __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; told && i < 8; ++i) fov[i] = __atomic_load_n(&gFov[i], __ATOMIC_RELAXED);
+    if (!told) __builtin_memcpy(fov, builtIn.fov, sizeof fov);
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    axrpuck_pose_forward(&pose, ns, ns + axrpuck_dp_period(gPicture) * 3ull / 2 - gPoseLateNs);  // on the panel half a refresh after the next one starts
+    axrpuck_pose_forward(&pose, ns, ns + axrpuck_dp_period(gPicture) * 3ull / 2 - gPoseLateNs, fov);  // on the panel half a refresh after the next one starts
     // The picture moves with the head so far: drawn for the pose the head has now. The glasses filter over the time stamps, which must
     // never stand still.
     double q[4], place[3], speed[3];
@@ -1913,6 +1919,9 @@ int axrpuck_dp_refresh(uint64_t *start, uint64_t *length, uint64_t *early) {
     return 1;
 }
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
+void axrpuck_dp_fov(const uint32_t fov[8]) {     // the last one says that all are there
+    for (unsigned i = 0; i < 8; ++i) __atomic_store_n(&gFov[i], fov[i], i == 7 ? __ATOMIC_RELEASE : __ATOMIC_RELAXED);
+}
 void axrpuck_dp_wake(void) {
     uint64_t now;
     absolutetime_to_nanoseconds(mach_absolute_time(), &now);

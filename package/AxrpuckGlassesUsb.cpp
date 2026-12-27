@@ -98,6 +98,9 @@ uint32_t gAnswers, gSamples, gGaps, gLastId;
 uint8_t gLastSample[kSample];
 // The head, written by the IMU completions alone; readers retry while the count is odd or has moved on.
 AxrpuckHeadTrack gHead;
+// The factory's values for these glasses: gCalibration is the completions' own, gNewCalibration waits for them like gResult below.
+AxrpuckCalibration gCalibration = AXRPUCK_CALIBRATION_DEFAULT, gNewCalibration;
+uint32_t gCalibrationCount, gCalibrationTaken;
 struct Published {double q[4]; uint64_t ns; double p[3], v[3], ahead[3];} gPublished;   // ahead: the place for visionOS
 uint32_t gLagUs;                    // from a picture's pose to its light, averaged
 // Its place (AxrpuckHeadPlace.h). The newest result waits in gResult for the next sample; its count is odd while it is written.
@@ -111,7 +114,16 @@ void track(const uint8_t *sample) {
     float gyro[3], accel[3];
     memcpy(gyro, sample + 0x1c, 12);
     memcpy(accel, sample + 0x28, 12);
-    axrpuck_head_sample(&gHead, gyro, accel, le64(sample + 8));
+    const uint32_t calibrations = __atomic_load_n(&gCalibrationCount, __ATOMIC_ACQUIRE);
+    if (calibrations != gCalibrationTaken && !(calibrations & 1)) {     // written once a session: no retry needed but the next sample
+        const AxrpuckCalibration calibration = gNewCalibration;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&gCalibrationCount, __ATOMIC_RELAXED) == calibrations) {
+            gCalibration = calibration;
+            gCalibrationTaken = calibrations;
+        }
+    }
+    axrpuck_head_sample(&gHead, &gCalibration, gyro, accel, le64(sample + 8));
     if (!gHead.seeded) return;
     const uint32_t results = __atomic_load_n(&gResultCount, __ATOMIC_ACQUIRE);
     if (results != gResultTaken && !(results & 1)) {
@@ -123,7 +135,7 @@ void track(const uint8_t *sample) {
         }
     }
     double p[3], v[3];
-    axrpuck_place_step(&gPlace, le64(sample), accel, gHead.q, p, v);
+    axrpuck_place_step(&gPlace, &gCalibration, le64(sample), accel, gHead.q, p, v);
     double ahead[3];
     const int way = axrpuck_place_test() == 2 ? 1 : axrpuck_place_way();
     if (way == 0 && gPlace.known) axrpuck_place_neck(p, gHead.q, ahead);
@@ -958,6 +970,28 @@ static int glassesPlace SYSCTL_HANDLER_ARGS {
     __atomic_store_n(&writing, 0u, __ATOMIC_RELEASE);
     return 0;
 }
+// kern.axrpuck_calibration, written by the same program: what the glasses say about themselves (AxrpuckCalibration.h).
+static int glassesCalibration SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (proc_suser(req->p)) return EPERM;
+    if (!req->newptr || req->newlen != sizeof(AxrpuckCalibration)) return EINVAL;
+    AxrpuckCalibration calibration;
+    const int error = SYSCTL_IN(req, &calibration, sizeof calibration);
+    if (error) return error;
+    if (!axrpuck_calibration_good(&calibration)) return EINVAL;
+    static uint32_t writing;
+    if (__atomic_exchange_n(&writing, 1u, __ATOMIC_ACQUIRE)) return EBUSY;
+    __atomic_store_n(&gCalibrationCount, gCalibrationCount + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    gNewCalibration = calibration;
+    __atomic_store_n(&gCalibrationCount, gCalibrationCount + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&writing, 0u, __ATOMIC_RELEASE);
+    uint32_t fov[8];
+    memcpy(fov, calibration.fov, sizeof fov);
+    axrpuck_dp_fov(fov);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_calibration, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, nullptr, 0, glassesCalibration, "S", "");
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_color, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesColor, "S", "");
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_place, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_LOCKED, nullptr, 0, glassesPlace, "S", "");
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_camera, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesCamera, "S", "");

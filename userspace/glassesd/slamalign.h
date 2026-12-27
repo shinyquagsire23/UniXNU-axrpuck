@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include "../../package/AxrpuckCalibration.h"
 
 struct SlamAlign {
     int joined;
@@ -36,11 +37,11 @@ static inline double slam_heading(const double q[4], double *tilt) {
 }
 // position, orientation (x y z w) and velocity from the tracker; ours: the kernel's orientation of the head at the same moment. 1: out is
 // good. 0: not joined yet, or this result cannot be. -1: it has been wrong for half a second; start the tracker over (slam_align_restart).
-static inline int slam_align(struct SlamAlign *a, const double position[3], const double orientation[4], const double velocity[3], const double ours[4],
+static inline int slam_align(struct SlamAlign *a, const struct AxrpuckCalibration *glasses, const double position[3], const double orientation[4], const double velocity[3], const double ours[4],
                              struct SlamPlace *out) {
     static const double upright[4] = {-M_SQRT1_2, 0, 0, M_SQRT1_2};                             // Z up to Y up
-    static const double unmount[4] = {0.0742642, -0.0417183, 0.0093446, 0.9963218};             // head axes to IMU axes
-    static const double arm[3] = {0.05969035, -0.01804555, 0.03354879};                         // IMU to the head's middle, IMU axes
+    const double *const m = glasses->mount, unmount[4] = {-m[0], -m[1], -m[2], m[3]};           // head axes to IMU axes
+    const double *const arm = glasses->arm;                                                     // IMU to the head's middle, IMU axes
     double p[3], v[3], q[4], head[4], reach[3], apart[4], tilt, speed = 0;
     for (int i = 0; i < 3; ++i) if (!isfinite(position[i]) || !isfinite(velocity[i])) return ++a->odd >= 15 ? -1 : 0;
     for (int i = 0; i < 4; ++i) if (!isfinite(orientation[i])) return ++a->odd >= 15 ? -1 : 0;

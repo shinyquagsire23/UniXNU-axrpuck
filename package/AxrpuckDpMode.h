@@ -125,16 +125,19 @@ static inline uint32_t axrpuck_pose_crc(const uint8_t *bytes, unsigned count) {
     return crc;
 }
 
-/* Looking straight ahead from the origin, with the field of view of the glasses' factory calibration (verified_fov, as in monado-aura's
- * aura_hmd.c), in radians: right -0.516174 0.501880 0.314862 -0.314301, left -0.513917 0.508681 0.313783 -0.312026. */
-static inline void axrpuck_pose_forward(struct AxrpuckPose *p, uint64_t timeNs, uint64_t lightNs) {
-    static const uint32_t right[4] = {0xbf0423feu, 0x3f007b34u, 0x3ea135a1u, 0xbea0ec1bu}, left[4] = {0xbf03900bu, 0x3f0238ebu, 0x3ea0a823u, 0xbe9fc1d9u};
+/* Looking straight ahead from the origin, with the field of view of the glasses' factory calibration (verified_fov): fov has struct
+ * AxrpuckCalibration's floats, left eye then right, as bits. Radians; left and down are negative in the header. */
+static inline void axrpuck_pose_forward(struct AxrpuckPose *p, uint64_t timeNs, uint64_t lightNs, const uint32_t fov[8]) {
     __builtin_memset(p, 0, sizeof *p);
     p->render[3] = 0x3f800000u;
     p->base[3] = 0x3ff0000000000000ull;
     p->timeNs = timeNs;
     p->illuminationUs = (uint32_t)(lightNs / 1000);
-    for (unsigned i = 0; i < 4; ++i) {p->rightFov[i] = right[i]; p->leftFov[i] = left[i];}
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t sign = i == 0 || i == 3 ? 0x80000000u : 0;
+        p->leftFov[i] = fov[i] ^ sign;
+        p->rightFov[i] = fov[4 + i] ^ sign;
+    }
 }
 // The same for a head turned by q (x, y, z, w), measured at timeNs.
 static inline void axrpuck_pose_turn(struct AxrpuckPose *p, const double q[4], uint64_t timeNs) {

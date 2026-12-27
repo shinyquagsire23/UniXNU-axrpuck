@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "calibration.h"
 #include "handfeed.h"
 #include "handworld.h"
 
@@ -52,6 +53,11 @@ static void *keepRunning(void *unused) {
         say(line);
         return NULL;
     }
+    // In the environment and not in the shared memory, whose size both programs must agree on: an app from before goes on with what it has built in.
+    static char known[sizeof "HANDS_CALIBRATION=" + 2 * sizeof(struct AxrpuckCalibration)] = "HANDS_CALIBRATION=";
+    struct AxrpuckCalibration glasses;
+    const int own = calibrationGet(&glasses, 60);      // not the built-in ones: the app has those itself
+    for (size_t i = 0; i < sizeof glasses; ++i) snprintf(known + strlen("HANDS_CALIBRATION=") + 2 * i, 3, "%02x", ((const uint8_t *)&glasses)[i]);
     atomic_store(&shared, s);
     for (;; sleep(5)) {
         if (!findProgram(path)) continue;
@@ -73,7 +79,7 @@ static void *keepRunning(void *unused) {
         atomic_store(&s->full, 0);
         char *const arguments[] = {path, "track", NULL};
         pid_t child = 0;
-        char *const environment[] = {"MallocAggressiveMadvise=0", NULL};  // glassesd.mm, keepFreedMemory
+        char *const environment[] = {"MallocAggressiveMadvise=0", own ? known : NULL, NULL};  // glassesd.mm, keepFreedMemory
         const int error = posix_spawn(&child, path, &files, &how, arguments, environment);
         posix_spawn_file_actions_destroy(&files);
         posix_spawnattr_destroy(&how);

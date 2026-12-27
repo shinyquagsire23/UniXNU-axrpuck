@@ -1,5 +1,5 @@
 // 6DoF head tracking for the Aura: Basalt's visual-inertial tracker behind a small C interface.
-// The factory calibration of the two tracking cameras is built in. See README.md.
+// See README.md.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -27,7 +27,9 @@ struct slam_pose {
 
 // NULL on failure, with the reason in error. Environment: SLAM_THREADS (default 2) = threads that compute; more than 2 shortens the latency;
 // SLAM_PRIORITY = a fixed priority for its threads (round robin), else they keep the usual one.
-void *slam_open(char *error, size_t capacity);
+// glasses: their calibration (package/AxrpuckCalibration.h); NULL: the built-in one.
+struct AxrpuckCalibration;
+void *slam_open(const struct AxrpuckCalibration *glasses, char *error, size_t capacity);
 // rad/s and m/s^2 in the IMU_0 frame, factory bias and scale already applied; ns strictly increasing. An accelerometer at rest
 // reads +9.81 along the axis that points up.
 void slam_imu(void *slam, int64_t ns, const double gyro[3], const double accel[3]);

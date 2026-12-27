@@ -29,10 +29,9 @@ struct AxrpuckPlaceMoment {uint64_t ns; float q[4], p[3];};    // p: the place g
 enum {AXRPUCK_PLACE_MOMENTS = 1024, AXRPUCK_PLACE_FELT = 512};      // about a second, and half of one
 #define AXRPUCK_PLACE_LONGEST 0.3       // seconds the accelerometer carries on without a result
 
-// The factory's correction of the accelerometer (as monado-aura's k_imu0_*): (raw - bias) * scale, still in its own axes.
-static inline void axrpuck_place_accel(const float raw[3], double out[3]) {
-    static const double scale[3] = {1.00063677, 0.99944761, 0.99676238}, bias[3] = {0.02507319, -0.00643474, -0.04205474};
-    for (int i = 0; i < 3; ++i) out[i] = (raw[i] - bias[i]) * scale[i];
+// The factory's correction of the accelerometer: (raw - bias) * scale, still in its own axes.
+static inline void axrpuck_place_accel(const struct AxrpuckCalibration *glasses, const float raw[3], double out[3]) {
+    for (int i = 0; i < 3; ++i) out[i] = (raw[i] - glasses->accelBias[i]) * glasses->accelScale[i];
 }
 
 // Everything from the start, but with the memory for what was felt: v275 to v278 lost it here and went on by speed alone.
@@ -86,14 +85,14 @@ static inline void axrpuck_place_result(struct AxrpuckPlace *s, const struct Axr
 }
 // For one IMU sample (accel as the glasses send it; null: not felt, on by speed alone): turns the heading q by a little (half of what is
 // missing a second, at most 0.6 degrees a second) and gives the place and speed of the head's middle. All zero before the first result.
-static inline void axrpuck_place_step(struct AxrpuckPlace *s, uint64_t ns, const float accel[3], double q[4], double p[3], double v[3]) {
-    // From the IMU in the temple to between the eyes, in the head's axes (the factory's 5.97, -1.80, 3.35 cm in the IMU's own).
-    static const double mount[4] = {-0.0742642, 0.0417183, -0.0093446, 0.9963218}, arm[3] = {0.05969035, -0.01804555, 0.03354879};
+static inline void axrpuck_place_step(struct AxrpuckPlace *s, const struct AxrpuckCalibration *glasses, uint64_t ns, const float accel[3], double q[4], double p[3], double v[3]) {
+    // From the IMU in the temple to between the eyes, in the head's axes (about 6, -2 and 3 cm in the IMU's own).
+    const double *const mount = glasses->mount, *const arm = glasses->arm;
     const double full = s->lastNs && ns > s->lastNs ? (double)(ns - s->lastNs) * 1e-9 : 0;
     const int gap = full > 0.05;
     double dt = gap ? 0.05 : full, head[3], out[3], a[3] = {0, 0, 0};
     if (accel) {
-        axrpuck_place_accel(accel, a);
+        axrpuck_place_accel(glasses, accel, a);
         for (int i = 0; i < 3; ++i) a[i] -= s->at.accel[i];
         axrpuck_quat_rotate(mount, a, a);
         axrpuck_quat_rotate(q, a, a);

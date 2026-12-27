@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "../../xr/VPhoneVisionOSXRPacket.h"
 #include "../../xr/AxrpuckPlaces.h"
+#include "calibration.h"
 #include "handfeed.h"
 #include "headfeed.h"
 #include "headsway.h"
@@ -46,6 +47,16 @@ static void bringLog(void) {
     close(fd);
 }
 
+// The field of view of each eye and the distance between them; the kernel puts the same field of view into the pictures' headers.
+static int eyesOf(vphone_openxr_pose_packet_t *packet, int seconds) {
+    struct AxrpuckCalibration glasses;
+    const int own = calibrationGet(&glasses, seconds);
+    packet->ipd_meters = glasses.ipd;
+    packet->eye_pos[0][0] = -glasses.ipd / 2;
+    packet->eye_pos[1][0] = glasses.ipd / 2;
+    for (int e = 0; e < 2; ++e) for (int i = 0; i < 4; ++i) packet->eye_tangents[e][i] = tanf(glasses.fov[e][i]);
+    return own;
+}
 static void *feed(void *unused) {
     (void)unused;
     vphone_openxr_shm_t *memory = openMemory();
@@ -56,17 +67,12 @@ static void *feed(void *unused) {
     } else vphone_openxr_shm_clear_active(memory);  // it outlives a restart
     vphone_openxr_pose_packet_t packet;
     memset(&packet, 0, sizeof packet);
-    static const float left[4] = VPHONE_OPENXR_DEFAULT_LEFT_TANGENTS, right[4] = VPHONE_OPENXR_DEFAULT_RIGHT_TANGENTS;
     packet.magic = VPHONE_OPENXR_MAGIC;
     packet.version = VPHONE_OPENXR_VERSION;
     packet.flags = VPHONE_OPENXR_FLAG_SESSION_ACTIVE | VPHONE_OPENXR_FLAG_POSE_VALID | VPHONE_OPENXR_FLAG_FOV_VALID | VPHONE_OPENXR_FLAG_STEREO_ENABLED;
     packet.recenter_serial = 1;
-    packet.ipd_meters = VPHONE_OPENXR_DEFAULT_IPD_M;
-    packet.eye_pos[0][0] = -packet.ipd_meters / 2;
-    packet.eye_pos[1][0] = packet.ipd_meters / 2;
     packet.eye_quat[0][3] = packet.eye_quat[1][3] = 1;
-    memcpy(packet.eye_tangents[0], left, sizeof left);
-    memcpy(packet.eye_tangents[1], right, sizeof right);
+    eyesOf(&packet, 0);
     // head-sway=1 (a test without a wearer): visionOS sees the head turn 6 degrees either way in 4 seconds, on top of its own movement.
     char args[1024] = "";
     size_t length = sizeof args - 1;
@@ -87,8 +93,9 @@ static void *feed(void *unused) {
         places->magic = AXRPUCK_PLACES_MAGIC;
     }
     if (sway || made) say(made ? "the head is made up (test 2)" : "the head sways (test)");
-    int active = 0;
+    int active = 0, own = 0;
     for (unsigned round = 0;; ++round) {
+        if (!own && round % 64 == 0) own = eyesOf(&packet, 0);          // the glasses say it a moment after the start
         struct {double q[4]; uint64_t ns; double p[3], now[3], speed[3];} head;   // p: the place when a picture drawn now is lit
         size_t size = sizeof head;
         const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

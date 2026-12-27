@@ -7,6 +7,7 @@
 #include <string.h>
 #include "AxrpuckHeadPlace.h"
 #define CHECK(x) do {if (!(x)) {printf("FAIL: line %d: %s\n", __LINE__, #x); exit(1);}} while (0)
+static const struct AxrpuckCalibration kGlasses = AXRPUCK_CALIBRATION_DEFAULT;
 static const double kMount[4] = {-0.0742642, 0.0417183, -0.0093446, 0.9963218}, kArm[3] = {0.05969035, -0.01804555, 0.03354879};
 static const double kNeck[3] = {0.07, 0.12, -0.08};                              // from the neck to the IMU, in the head's axes
 static const double kExtra[3] = {0.05, -0.08, 0.04};                             // what the accelerometer reads too much
@@ -30,9 +31,9 @@ static void run(int felt, double *worst, double *speed, double *jump) {
     static struct AxrpuckPlaceMoment ring[AXRPUCK_PLACE_MOMENTS]; static struct AxrpuckPlaceFelt past[AXRPUCK_PLACE_FELT];
     struct AxrpuckPlace s; double head[3], q[4], p[3], v[3], last[3] = {0}, lastTrue[3] = {0}, lastOut[3] = {0}, lost[3] = {0}, drift = 0.05; uint32_t count = 0;
     axrpuck_quat_rotate(kMount, kArm, head); memset(&s, 0xa5, sizeof s); s.past = past; axrpuck_place_reset(&s); CHECK(s.past == past && !s.known && !s.count && !s.lastNs); heading(0, q); *worst = *speed = *jump = 0;
-    const uint64_t start = 5000000000ull; axrpuck_place_step(&s, start, 0, q, p, v); CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0 && s.known == 0);
+    const uint64_t start = 5000000000ull; axrpuck_place_step(&s, &kGlasses, start, 0, q, p, v); CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0 && s.known == 0);
     struct AxrpuckPlaceResult none = {start, {1, 1, 1}, {1, 1, 1}, 1, 0, {0}}; axrpuck_place_result(&s, &none); CHECK(!s.known);
-    axrpuck_place_step(&s, start, 0, q, p, v); CHECK(p[0] == 0 && v[0] == 0);
+    axrpuck_place_step(&s, &kGlasses, start, 0, q, p, v); CHECK(p[0] == 0 && v[0] == 0);
     for (int n = 1; n < 80000; ++n) {
         const double t = n * 0.001; const uint64_t ns = start + (uint64_t)n * 1000000; double tp[3], tv[3], ta[3]; float raw[3];
         if (n % 33 == 0 && t > 0.3 && t < 60) {
@@ -42,7 +43,7 @@ static void run(int felt, double *worst, double *speed, double *jump) {
         }
         truth(t, tp); moving(t, tv, ta); feel(t, raw);
         // The gyro's heading is right but for 0.05 at first, which the step turns back; the test takes that turn out of its own heading.
-        double before, after; heading(t, q); before = 2 * atan2(q[1], q[3]); axrpuck_place_step(&s, ns, felt ? raw : 0, q, p, v);
+        double before, after; heading(t, q); before = 2 * atan2(q[1], q[3]); axrpuck_place_step(&s, &kGlasses, ns, felt ? raw : 0, q, p, v);
         after = 2 * atan2(q[1], q[3]); drift -= after - before; heading(t, q);
         ring[count % AXRPUCK_PLACE_MOMENTS].ns = ns; for (int i = 0; i < 3; ++i) ring[count % AXRPUCK_PLACE_MOMENTS].p[i] = (float)p[i];
         ++count; double out[3]; axrpuck_quat_rotate(q, head, out);
@@ -58,16 +59,16 @@ static void run(int felt, double *worst, double *speed, double *jump) {
     CHECK(fabs(drift) < 0.002);
     for (int i = 0; i < 3; ++i) CHECK(fabs(p[i] - lost[i]) < 0.12 && v[i] == 0);      // the tracker stopped: it stands (the head still turns)
     struct AxrpuckPlaceResult gone = {s.lastNs, {9, 9, 9}, {9, 9, 9}, 1, 0, {0}}; axrpuck_place_result(&s, &gone);
-    axrpuck_place_step(&s, s.lastNs + 1000000, 0, q, p, v); for (int i = 0; i < 3; ++i) CHECK(fabs(p[i] - last[i]) < 0.001);
+    axrpuck_place_step(&s, &kGlasses, s.lastNs + 1000000, 0, q, p, v); for (int i = 0; i < 3; ++i) CHECK(fabs(p[i] - last[i]) < 0.001);
     struct AxrpuckPlaceResult back = {s.lastNs, {1, 0, 0}, {0, 0, 0}, 0, 1, {0}}; axrpuck_place_result(&s, &back);     // found again a metre away: glides
     double was = p[0]; for (int n = 0; n < 1000; ++n) {
         if (n % 33 == 0) {back.ns = s.lastNs; axrpuck_place_result(&s, &back);}
-        axrpuck_place_step(&s, s.lastNs + 1000000, 0, q, p, v); CHECK(fabs(p[0] - was) < 0.03); was = p[0];
+        axrpuck_place_step(&s, &kGlasses, s.lastNs + 1000000, 0, q, p, v); CHECK(fabs(p[0] - was) < 0.03); was = p[0];
     }
     double out[3]; axrpuck_quat_rotate(q, head, out); CHECK(fabs(p[0] - out[0] - 1) < 0.001);
-    axrpuck_place_step(&s, s.lastNs + 400000000, 0, q, p, v); CHECK(fabs(p[0] - out[0] - 1) < 0.001 && v[0] == 0);      // a gap in the samples
+    axrpuck_place_step(&s, &kGlasses, s.lastNs + 400000000, 0, q, p, v); CHECK(fabs(p[0] - out[0] - 1) < 0.001 && v[0] == 0);      // a gap in the samples
     back.ns = s.lastNs - 900000000; back.p[0] = 1.01; axrpuck_place_result(&s, &back);                                  // older than all that is kept
-    axrpuck_place_step(&s, s.lastNs + 1000000, 0, q, p, v); CHECK(fabs(p[0] - out[0] - 1) < 0.011 && v[0] == 0);
+    axrpuck_place_step(&s, &kGlasses, s.lastNs + 1000000, 0, q, p, v); CHECK(fabs(p[0] - out[0] - 1) < 0.011 && v[0] == 0);
     const struct AxrpuckPlaceMoment *m = axrpuck_place_find(ring, count, start + 79900ull * 1000000 + 300000); CHECK(m && m->ns == start + 79900ull * 1000000);
     CHECK(!axrpuck_place_find(ring, count, start)); CHECK(!axrpuck_place_find(ring, 0, start)); CHECK(!axrpuck_place_find(ring, count, start + 90000000000ull));
 }
