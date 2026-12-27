@@ -129,7 +129,7 @@ fragment float4 hands_fragment(Part in [[stage_in]], constant Moves &m [[buffer(
         const float rr = max(dot(r, r), 1e-6f), ro = dot(r, o), beside = sqrt(max(dot(o, o) - ro * ro / rr, 0.0f));
         const float s = (-ro - sqrt(max(size * size - beside * beside, 0.0f) * rr)) / rr, place = dot(ray * s - a, axis);
         const float inside = saturate(0.5f + (size - beside) / (h.how.y * max(s, 0.01f)));
-        if (inside > 0 && s > 0 && place > 0 && place < along) hit(hits, s, inside, float3(0.30f, 0.33f, 0.38f), (o + r * s) / size);
+        if (inside > 0 && s > 0 && place > 0 && place < along) hit(hits, s, inside, float3(0.10f, 0.11f, 0.13f), (o + r * s) / size);
     }
     for (uint left = in.balls; left; left &= left - 1) {
         const uint j = ctz(left);

@@ -2,7 +2,7 @@
 // The wearer's hands as models before what visionOS draws, or a window or the keyboard would shine through a hand that is nearer. Apple's
 // compositor does so in the dark; its pass is not used here (AxrpuckMove.h takes its place), and it wants a mesh from ARKit. The program that
 // feeds the poses writes the joints (tools/puck_glassesd/handfeed.c) into the page behind the poses' own; AxrpuckMove.metal draws them as
-// capsule hands, white sticks between blue (left) or red joints. Under them the hand's own shape is black, and black is clear on the glasses:
+// capsule hands, dark grey sticks between blue (left) or red joints. Under them the hand's own shape is black, and black is clear on the glasses:
 // there the wearer sees the real hand and not the keyboard. Metres, in the space of the head's place, joints in OpenXR's order.
 #ifndef AXRPUCK_HANDS_H
 #define AXRPUCK_HANDS_H
