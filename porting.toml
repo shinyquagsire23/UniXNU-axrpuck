@@ -19,6 +19,7 @@ completion = ["Sources resolve, every selected component has an area, and status
 limits = ["The visionOS profile is not in upstream UniXNU yet.", "feeds.toml resolves the SoC repository from a sibling checkout, not a pinned commit."]
 next_action = ["Submit the visionOS profile upstream and pin UniXNU-niobe-common by commit."]
 evidence = [
+  { kind = "source", reference = "patches/xnu-12377/niobe-clock-fixups.patch", result = "Changes words of a signed file after a page passed its check (CLOCK.md); booted and measured on 2026-12-26." },
   { kind = "source", reference = "patches/xnu-12377/niobe-royad-addon.patch", result = "Mounts a recorder made from the system's own and a delta over the original. On 2026-12-26 the log said ready and mounted, and screenshots whose first picture came after 2 s were not black." },
   { kind = "source", reference = "patches/xnu-12377/niobe-outside-apps.patch", result = "With apps=1 the program of an app from the Mac is not marked as a part of the system. On 2026-12-25 visionOS asked the wearer whether a test app may track hands, and took the answer; Apple's own programs keep the mark." },
   { kind = "source", reference = "patches/xnu-12377/niobe-arkitd.patch", result = "launchd starts com.apple.arkitd only when the image's add-on brings a program of its own for it. Apple's needs hardware the puck lacks and keeps backboardd waiting. Seen on 2026-12-25 with images with and without one." },
@@ -48,11 +49,11 @@ evidence = [
 id = "cpu"
 status = "implemented"
 components = []
-paths = ["dts/axrpuck.dts", "package/AxrpuckCpuFreq.cpp", "package/NiobeCpuFreq.h", "scripts/check-cpufreq-host.py", "scripts/check-fjcvtzs-host.py", "package/AxrpuckLlcc.cpp", "package/NiobeLlcc.h", "scripts/check-llcc-host.py"]
+paths = ["dts/axrpuck.dts", "package/AxrpuckCpuFreq.cpp", "package/NiobeCpuFreq.h", "scripts/check-cpufreq-host.py", "scripts/check-fjcvtzs-host.py", "package/AxrpuckLlcc.cpp", "package/NiobeLlcc.h", "scripts/check-llcc-host.py", "scripts/add-clock-fixups.py", "CLOCK.md"]
 inputs = ["Six Cortex-A78C r0p2 (MPIDR 0x000-0x500), PSCI over SMC through Gunyah, arch timer at 19.2 MHz."]
 configuration = ["smp=1 cpus=5: five cores run XNU, the sixth is kept for the RAM-log escape; cpu0-1 are tagged E, cpu2-5 P.", "cf=2 raises the CPU clocks (up to 2707 MHz) and ddr=4224 votes for the memory speed Android pairs with them; both are the defaults.", "llcc=3 (the default) turns on the system cache as Android does, for the CPUs, the SMMUs' walks, writes and the GPU; llcc=2 leaves the GPU out, llcc=1 only reads it."]
 procedure = ["Boot with smp=1 cpus=5 and check that work is scheduled on all five cores."]
-findings = ["PAC (APA=3, GPA=1) works at EL1 under Gunyah, which meets the arm64e requirement.", "Secondary start needed an MPIDR mask, cache cleaning of what the cores read uncached, and recovery of a lost start-up IPI (UniXNU-niobe-common).", "Without a memory vote from the CPUs, DDR stays at the display's request, about 750 MHz. With windows open on the glasses, 4224 MHz gives 42 to 44 pictures a second instead of 29 to 30.", "The wlan and bluetooth nodes of the device tree describe no processor or clock; the processor nodes are unchanged.", "The firmware leaves the system cache behind the 4 MiB L3 inactive. With the CPUs' 4 MiB slice on, a dependent load over 8 MiB takes 38.5 ns instead of 63.4, and the home menu over a window is drawn at the full 72 Hz about 65 percent of the time under a turning head instead of 16."]
+findings = ["PAC (APA=3, GPA=1) works at EL1 under Gunyah, which meets the arm64e requirement.", "Secondary start needed an MPIDR mask, cache cleaning of what the cores read uncached, and recovery of a lost start-up IPI (UniXNU-niobe-common).", "Without a memory vote from the CPUs, DDR stays at the display's request, about 750 MHz. With windows open on the glasses, 4224 MHz gives 42 to 44 pictures a second instead of 29 to 30.", "The wlan and bluetooth nodes of the device tree describe no processor or clock; the processor nodes are unchanged.", "The firmware leaves the system cache behind the 4 MiB L3 inactive. With the CPUs' 4 MiB slice on, a dependent load over 8 MiB takes 38.5 ns instead of 63.4, and the home menu over a window is drawn at the full 72 Hz about 65 percent of the time under a turning head instead of 16.", "visionOS's Swift runtime and audio libraries have the 24 MHz clock of Apple's chips compiled in. At 19.2 MHz one second of Task.sleep took a second plus a quarter of the uptime, and films ran at 80 percent. With the words changed as pages are loaded, Task.sleep takes 1.03 s and a 60 Hz film gets its 60 pictures a second."]
 completion = ["Every enabled CPU reaches its entry checkpoint and handles timer interrupts and IPIs."]
 limits = ["The sixth core is not used by XNU."]
 next_action = ["Find why visionOS's start keeps all cores so busy that its watchdog kills some system apps."]
@@ -60,6 +61,7 @@ evidence = [
   { kind = "source", reference = "dts/axrpuck.dts", result = "CPU topology and PSCI enable method." },
   { kind = "source", reference = "package/AxrpuckCpuFreq.cpp", result = "CPU, L3 and memory votes with a temperature limit." },
   { kind = "source", reference = "package/AxrpuckLlcc.cpp", result = "System cache slices, set up as the vendor's driver does." },
+  { kind = "source", reference = "CLOCK.md", result = "The libraries with a 24 MHz clock, the table of changed words and the kernel patch that applies it." },
 ]
 
 [[area]]

@@ -1,0 +1,145 @@
+niobe-clock-fixups.patch: change words of a signed file after a page passed its signature check, from a table in the boot payload's GPU addon
+("native4k/<CDHash hex>.fix", scripts/add-clock-fixups.py), on top of native-text-fixup.patch. Apple's libraries convert clock ticks with the
+constants of a 24 MHz clock; this board's runs at 19.2 MHz. Without it Task.sleep(for:) takes a quarter of the uptime too long, and films
+follow a sound clock at 80 percent. A page read again from the disk is checked and changed again.
+
+--- a/bsd/sys/ubc_internal.h
++++ b/bsd/sys/ubc_internal.h
+@@ -169,6 +169,10 @@
+ 	const uint8_t   *csb_native4k_hashes;
+ 	vm_size_t       csb_native4k_hashes_size;
+ 	vm_size_t       csb_native4k_hash_count;
++
++	/* niobe-clock-fixups.patch: words of this file to change after a page passed its check, by offset; in the boot payload. */
++	const uint8_t   *csb_fixup_words;
++	vm_size_t       csb_fixup_word_count;
+ };
+ 
+ /*
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -5886,6 +5886,56 @@
+ extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
+ extern boolean_t PE_parse_boot_argn(const char *, void *, int);
+ unsigned long cs_native4k_pack_hits = 0, cs_native4k_pack_misses = 0;
++
++/* niobe-clock-fixups.patch: the addon entry "native4k/<CDHash hex>.fix" (UniXNU-axrpuck's scripts/add-clock-fixups.py), records of
++ * 16 bytes by file offset: offset, old word, new word. The board's timer runs at 19.2 MHz; Apple's libraries hold the conversions of
++ * a 24 MHz clock in their code. The addon stays where the loader put it, so the table is used in place. */
++struct cs_fixup_word {
++	uint64_t offset;
++	uint32_t was, is;
++};
++
++static void
++cs_fixup_words_find(struct cs_blob *blob)
++{
++	static const char digits[] = "0123456789abcdef";
++	const uint8_t *addon = NULL;
++	uint64_t size = 0, at = 24;
++	uint32_t count = 0;
++	char want[9 + 2 * CS_CDHASH_LEN + 5];
++
++	if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &size) || size < 24 || memcmp(addon, "NGPUADD2", 8)) {
++		return;
++	}
++	memcpy(&count, addon + 8, 4);
++	memcpy(want, "native4k/", 9);
++	for (int i = 0; i < CS_CDHASH_LEN; i++) {
++		want[9 + 2 * i] = digits[blob->csb_cdhash[i] >> 4];
++		want[10 + 2 * i] = digits[blob->csb_cdhash[i] & 15];
++	}
++	memcpy(want + 9 + 2 * CS_CDHASH_LEN, ".fix", 5);
++	for (uint32_t i = 0; i < count && i < 4096; i++) {
++		uint32_t name_bytes = 0;
++		uint64_t packed = 0;
++		if (at > size || size - at < 24) {
++			return;
++		}
++		memcpy(&name_bytes, addon + at, 4);
++		memcpy(&packed, addon + at + 16, 8);
++		at += 24;
++		const uint64_t name_padded = ((uint64_t)name_bytes + 7) & ~7ULL;
++		if (name_bytes > 160 || packed > size || name_padded > size - at || ((packed + 7) & ~7ULL) > size - at - name_padded) {
++			return;
++		}
++		if (name_bytes == sizeof(want) && !memcmp(addon + at, want, sizeof(want)) && packed % sizeof(struct cs_fixup_word) == 0) {
++			blob->csb_fixup_words = addon + at + name_padded;
++			blob->csb_fixup_word_count = packed / sizeof(struct cs_fixup_word);
++			printf("clock fixups: %lu words for %s\n", (unsigned long)blob->csb_fixup_word_count, want + 9);
++			return;
++		}
++		at += name_padded + ((packed + 7) & ~7ULL);
++	}
++}
+ 
+ static int
+ cs_native4k_from_pack(const struct cs_blob *blob, uint8_t *storage, uint64_t want_bytes, uint64_t limit)
+@@ -5992,6 +6042,7 @@
+ 	}
+ #if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
+ 	if (cs_native4k_from_pack(blob, (uint8_t *)storage, (uint64_t)count * md->cs_size, limit) == 0) {
++		cs_fixup_words_find(blob);              /* only a file with a digest table can have one */
+ 		goto publish;
+ 	}
+ #endif
+@@ -6397,10 +6448,59 @@
+  * Applies the fixups that fall in this validated page of vp. kva is a writable kernel address of the page. Returns the
+  * number of fixups written, so the caller makes the instruction cache coherent.
+  */
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++uint32_t cs_fixup_words_written, cs_fixup_words_refused;
++
++/* The words of the clock table in this page. The page passed its check, so another old word means a wrong table: the word stays. */
++static uint32_t
++cs_fixup_words_page(struct vnode *vp, memory_object_offset_t page_offset, uint8_t *kva)
++{
++	uint32_t written = 0;
++	for (struct cs_blob *blob = vp ? ubc_get_cs_blobs(vp) : NULL; blob != NULL; blob = blob->csb_next) {
++		const uint8_t *table = blob->csb_fixup_words;
++		if (table == NULL || page_offset < (memory_object_offset_t)blob->csb_base_offset) {
++			continue;
++		}
++		const uint64_t offset = page_offset - (uint64_t)blob->csb_base_offset;
++		vm_size_t low = 0, high = blob->csb_fixup_word_count;
++		struct cs_fixup_word word;
++		while (low < high) {
++			const vm_size_t middle = (low + high) / 2;
++			memcpy(&word, table + middle * sizeof(word), sizeof(word));
++			if (word.offset < offset) {
++				low = middle + 1;
++			} else {
++				high = middle;
++			}
++		}
++		for (; low < blob->csb_fixup_word_count; low++) {
++			memcpy(&word, table + low * sizeof(word), sizeof(word));
++			if (word.offset >= offset + PAGE_SIZE || (word.offset & 3)) {
++				break;
++			}
++			uint32_t *at = (uint32_t *)(void *)(kva + (word.offset - offset));
++			if (*at == word.was) {
++				*at = word.is;
++				written++;
++			} else {
++				os_atomic_inc(&cs_fixup_words_refused, relaxed);
++			}
++		}
++	}
++	if (written) {
++		os_atomic_add(&cs_fixup_words_written, written, relaxed);
++	}
++	return written;
++}
++#endif
++
+ uint32_t
+ cs_text_fixup_page(struct vnode *vp, memory_object_offset_t page_offset, void *kva)
+ {
+ 	uint32_t written = 0;
++#if (DEBUG || DEVELOPMENT) && defined(XNU_QCOM_USB_BLOCK) && XNU_QCOM_USB_BLOCK
++	written = cs_fixup_words_page(vp, page_offset, (uint8_t *)kva);
++#endif
+ 	for (uint32_t i = 0; i < cs_text_fixup_count; i++) {
+ 		const struct cs_text_fixup *f = &cs_text_fixups[i];
+ 		if (f->offset < page_offset || f->offset + f->length > page_offset + PAGE_SIZE) {
