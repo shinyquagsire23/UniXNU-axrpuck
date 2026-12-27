@@ -81,15 +81,17 @@ fragment float4 move_##n(Corner in [[stage_in]], constant Moves &m [[buffer(0)]]
 MOVE(1) MOVE(2) MOVE(3) MOVE(4) MOVE(5)
 
 // AxrpuckHands.h: a hand over all that, but behind what is nearer. First its own shape, which is black, then sticks and balls on it.
+// It is device memory for the puck's sake: as `constant` it went into the shader's constants, and groups of 8 x 8 pixels now and then got a wrong
+// value from there (small red squares, v558).
 struct Cell {uint bones, sticks, balls, part;};
-struct Hand {float4 rect, view, how, ball, joint[26]; float size[28]; uint pair[52]; Cell cell[12 * 8];};
+struct Hand {float4 rect, view, how, ball, joint[26]; uint pair[52]; Cell cell[12 * 8];};
 struct Part {
     float4 position [[position]];
     float2 uv;
     uint bones [[flat]], sticks [[flat]], balls [[flat]];
 };
-vertex Part hands_vertex(uint i [[vertex_id]], uint n [[instance_id]], constant Hand &h [[buffer(0)]]) {    // a strip of two triangles for each cell
-    constant Cell &cell = h.cell[n];
+vertex Part hands_vertex(uint i [[vertex_id]], uint n [[instance_id]], const device Hand &h [[buffer(0)]]) {    // a strip of two triangles for each cell
+    const device Cell &cell = h.cell[n];
     const float2 uv = mix(h.rect.xy, h.rect.zw, float2(cell.part % 12 + (i & 1), cell.part / 12 + (i >> 1)) / float2(12, 8));
     return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv, cell.bones, cell.sticks, cell.balls};
 }
@@ -100,7 +102,7 @@ static void hit(thread Hits &h, float at, float covers, float3 colour, float3 no
     if (at < h.near) h.second = h.first, h.next = h.near, h.first = c, h.near = at;
     else if (at < h.next) h.second = c, h.next = at;
 }
-fragment float4 hands_fragment(Part in [[stage_in]], constant Moves &m [[buffer(0)]], constant Hand &h [[buffer(1)]],
+fragment float4 hands_fragment(Part in [[stage_in]], constant Moves &m [[buffer(0)]], const device Hand &h [[buffer(1)]],
                                array<texture2d<float>, 5> depth [[texture(5)]]) {
     const float3 ray = normalize(float3(h.view.x + in.uv.x * h.view.z, h.view.y - in.uv.y * h.view.w, -1));
     float shape = 0, nearest = 1e6f;
@@ -132,7 +134,7 @@ fragment float4 hands_fragment(Part in [[stage_in]], constant Moves &m [[buffer(
     for (uint left = in.balls; left; left &= left - 1) {
         const uint j = ctz(left);
         const float3 centre = h.joint[j].xyz;
-        const float size = h.size[j], s = dot(ray, centre), beside = length(ray * s - centre), inside = saturate(0.5f + (size - beside) / (h.how.y * s));
+        const float size = j ? h.how.w : h.ball.w, s = dot(ray, centre), beside = length(ray * s - centre), inside = saturate(0.5f + (size - beside) / (h.how.y * s));
         const float at = s - sqrt(max(size * size - beside * beside, 0.0f));
         if (inside > 0) hit(hits, at, inside, h.ball.rgb, (ray * at - centre) / size);
     }

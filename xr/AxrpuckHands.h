@@ -45,14 +45,13 @@ typedef struct {uint32_t bones, sticks, balls, part;} axrpuck_hand_cell;    // a
 typedef struct __attribute__((aligned(16))) {
     float rect[4];      // the part of the picture it can be in: left, top, right, bottom
     float view[4];      // tangents: a ray is (view.x + u * view.z, view.y - v * view.w, -1)
-    float how[4];       // x: opacity, y: a pixel's width at 1 m, z: a stick's radius, w: nothing
-    float ball[4];      // colour of the joints, as light
+    float how[4];       // x: opacity, y: a pixel's width at 1 m, z: a stick's radius, w: a ball's
+    float ball[4];      // colour of the joints, as light; w: the radius of the palm's
     float joint[AXRPUCK_HANDS_JOINTS][4];       // in the eye's axes, and the hand's radius there
-    float size[AXRPUCK_HANDS_JOINTS + 2];       // the balls' radii
     uint32_t pair[AXRPUCK_HANDS_BONES + AXRPUCK_HANDS_STICKS + 3];      // both joints of each bone, then of each stick: first | second << 8
     axrpuck_hand_cell cell[AXRPUCK_HANDS_ACROSS * AXRPUCK_HANDS_DOWN];
 } axrpuck_hand_seen;
-_Static_assert(sizeof(axrpuck_hand_seen) == 2336 && AXRPUCK_HANDS_BONES <= 32, "the shader's structure");
+_Static_assert(sizeof(axrpuck_hand_seen) == 2224 && AXRPUCK_HANDS_BONES <= 32, "the shader's structure");
 
 // Marks the cells that something round from p to q (tangents and radius there) may be in.
 static inline void axrpuck_hand_mark(const float p[3], const float q[3], const float from[2], const float cell[2], uint32_t bit,
@@ -99,12 +98,12 @@ static inline uint32_t axrpuck_hand_look(const axrpuck_hand_model_t *hand, bool 
         const float ahead = -at[2];
         if (!(ahead > 0.06f)) return 0;         // at the eyes themselves (or not a number)
         at[3] = fminf(0.03f, fmaxf(0.005f, hand->joint[j][3]));
-        out->size[j] = NOT >> j & 1 ? 0 : j ? ball : palm;
+        const float is = NOT >> j & 1 ? 0 : j ? ball : palm;
         // More than the outline, which is no circle.
-        const float edge = 2 * (l + r) / width, most = fmaxf(at[3], out->size[j]), round = 1.2f * most / (ahead - most) + edge;
+        const float edge = 2 * (l + r) / width, most = fmaxf(at[3], is), round = 1.2f * most / (ahead - most) + edge;
         for (int i = 0; i < 2; i++) flat[j][i] = thin[j][i] = at[i] / ahead;
         flat[j][2] = 1.2f * at[3] / (ahead - at[3]) + edge;
-        thin[j][2] = 1.2f * fmaxf(stick, out->size[j]) / (ahead - palm) + edge;
+        thin[j][2] = 1.2f * fmaxf(stick, is) / (ahead - palm) + edge;
         const float u[2] = {(flat[j][0] + l) / (l + r), (t - flat[j][1]) / (t + b)}, more[2] = {round / (l + r), round / (t + b)};
         for (int i = 0; i < 2; i++) {
             low[i] = fminf(low[i], u[i] - more[i]);
@@ -117,8 +116,9 @@ static inline uint32_t axrpuck_hand_look(const axrpuck_hand_model_t *hand, bool 
         if (out->rect[i] >= out->rect[2 + i]) return 0;
     }
     out->view[0] = -l; out->view[1] = t; out->view[2] = l + r; out->view[3] = t + b;
-    out->how[0] = opacity; out->how[1] = (l + r) / width; out->how[2] = stick;
+    out->how[0] = opacity; out->how[1] = (l + r) / width; out->how[2] = stick; out->how[3] = ball;
     memcpy(out->ball, left ? blue : red, sizeof blue);
+    out->ball[3] = palm;
     // Most pixels have a few parts near them, or none: a pixel that tries all of them takes ten times as long.
     const float cell[2] = {(out->rect[2] - out->rect[0]) * (l + r) / AXRPUCK_HANDS_ACROSS, (out->rect[3] - out->rect[1]) * (t + b) / AXRPUCK_HANDS_DOWN};
     const float from[2] = {out->rect[0] * (l + r) - l, t - out->rect[1] * (t + b)};
@@ -130,7 +130,7 @@ static inline uint32_t axrpuck_hand_look(const axrpuck_hand_model_t *hand, bool 
         out->pair[i] = bones[i][0] | (uint32_t)bones[i][1] << 8;
         axrpuck_hand_mark(all[bones[i][0]], all[bones[i][1]], from, cell, 1u << (is ? i - AXRPUCK_HANDS_BONES : i), mark, is);
     }
-    for (int j = 0; j < AXRPUCK_HANDS_JOINTS; j++) if (out->size[j] > 0) axrpuck_hand_mark(thin[j], thin[j], from, cell, 1u << j, mark, 2);
+    for (int j = 0; j < AXRPUCK_HANDS_JOINTS; j++) if (!(NOT >> j & 1)) axrpuck_hand_mark(thin[j], thin[j], from, cell, 1u << j, mark, 2);
     for (uint32_t c = 0; c < AXRPUCK_HANDS_ACROSS * AXRPUCK_HANDS_DOWN; c++)
         if (mark[c][0] | mark[c][1] | mark[c][2]) out->cell[cells++] = (axrpuck_hand_cell){mark[c][0], mark[c][1], mark[c][2], c};
     return cells;
