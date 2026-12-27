@@ -52,31 +52,41 @@ Adreno830Firmware image(const uint8_t *bytes,uint64_t length,const uint8_t (&pin
 }
 
 // The GPU's buffer pool from DRAM outside XNU's window: the largest run DarwinBoot found free there (board.toml
-// owned_memory_outside_ranges). The addresses come from the firmware's memory map alone; reading some carve-outs resets the SoC.
-// gpu-pool-outside=0: from XNU's memory, as without the table.
+// owned_memory_outside_ranges), and up to three more of at least 256 MiB. The addresses come from the firmware's memory map alone;
+// reading some carve-outs resets the SoC. gpu-pool-outside=0: from XNU's memory, as without the table; 1: the largest run only.
 extern "C" uint64_t gPhysBase,gPhysSize;
-void outsidePool(uint64_t *base,uint64_t *bytes)
+void outsidePool(Adreno830Board *b)
 {
-    constexpr uint64_t block=UINT64_C(2)<<20,most=UINT64_C(2048)<<20,least=UINT64_C(512)<<20;
-    uint32_t wanted=1;
+    constexpr uint64_t block=UINT64_C(2)<<20,most=UINT64_C(2048)<<20,least=UINT64_C(512)<<20,leastMore=UINT64_C(256)<<20;
+    constexpr unsigned runs=8;
+    struct {uint64_t start,bytes;} run[runs];
+    unsigned count=0,largest=0;
+    uint32_t wanted=2;
     PE_parse_boot_argn("gpu-pool-outside",&wanted,sizeof wanted);
     IORegistryEntry *chosen=wanted?IORegistryEntry::fromPath("/chosen",gIODTPlane):nullptr;
     if(!chosen)return;
     if(OSData *table=OSDynamicCast(OSData,chosen->getProperty("darwinboot-memory-outside"))) {
         const auto *pairs=static_cast<const uint8_t *>(table->getBytesNoCopy());
-        for(unsigned at=0;pairs && at+16<=table->getLength();at+=16) {
+        for(unsigned at=0;pairs && at+16<=table->getLength() && count<runs;at+=16) {
             uint64_t start=0,size=0;
             memcpy(&start,pairs+at,8);memcpy(&size,pairs+at+8,8);
             if(!start || !size || size>UINT64_MAX-start)continue;
             IOLog("axrpuck gpu: free outside the kernel's memory: 0x%llx + %llu MiB\n",start,size>>20);
             uint64_t end=(start+size)&~(block-1);
             start=(start+block-1)&~(block-1);
-            if(end<=start || end-start<least || (start<gPhysBase+gPhysSize && end>gPhysBase))continue;
+            if(end<=start || end-start<leastMore || (start<gPhysBase+gPhysSize && end>gPhysBase))continue;
             if(end-start>most)end=start+most;
-            if(end-start>*bytes) {*base=start;*bytes=end-start;}
+            run[count]={start,end-start};
+            if(run[count].bytes>run[largest].bytes)largest=count;
+            ++count;
         }
     }
     chosen->release();
+    if(!count || run[largest].bytes<least)return;
+    b->pool_outside_base=run[largest].start;b->pool_outside_bytes=run[largest].bytes;
+    unsigned more=0;
+    for(unsigned i=0;wanted>1 && i<count && more<sizeof b->pool_outside_more/sizeof b->pool_outside_more[0];++i)
+        if(i!=largest)b->pool_outside_more[more++]={run[i].start,run[i].bytes};
 }
 
 void fillBoard(Adreno830Board *b)
@@ -107,7 +117,7 @@ void fillBoard(Adreno830Board *b)
     // Without memory outside XNU's window, of the window (board.toml owned_memory_size). With 256 an environment filled it, and the
     // rest of its buffers came as single pages until the table of mapped ranges was full. Halved when there is no such block.
     b->pool_mib=1024;
-    outsidePool(&b->pool_outside_base,&b->pool_outside_bytes);
+    outsidePool(b);
     b->qfprom_speedbin_offset=AXRPUCK_GPU_QFPROM_SPEEDBIN_OFFSET;b->speedbin_bits=AXRPUCK_GPU_SPEEDBIN_BITS;
     b->speedbin_shift=AXRPUCK_GPU_SPEEDBIN_SHIFT;
     b->power_variant=Sm8750GpuVariantNiobe;   // Lucid OLE GPU_CC_PLL0, no demet branch (Sm8750GpuPower.h)

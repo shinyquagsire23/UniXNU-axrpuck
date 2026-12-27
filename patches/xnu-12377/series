@@ -91,3 +91,5 @@ niobe-top-paging.patch
 niobe-top-kernel-places.patch
 # One wait for TLB invalidations per call instead of per page.
 niobe-fewer-tlb-waits.patch
+# One wait for up to 64 pages when a surface changes its cache mode.
+niobe-batched-cache-modes.patch

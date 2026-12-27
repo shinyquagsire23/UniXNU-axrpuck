@@ -1,8 +1,8 @@
-niobe: niobe-top=N also samples where the processors are inside the kernel, a second every report: with little free memory every system call
-took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 only.
+niobe: niobe-top=N also samples where the processors are inside the kernel, a second every report, with the process and the callers. With many
+programs open the system slowed down three times over, and nothing else said where. DEVELOPMENT/DEBUG, arm64 only.
 
---- a/osfmk/arm64/sleh.c	2026-12-26 18:09:46
-+++ b/osfmk/arm64/sleh.c	2026-12-26 18:22:35
+--- a/osfmk/arm64/sleh.c	2026-12-26 19:41:17
++++ b/osfmk/arm64/sleh.c	2026-12-26 19:41:17
 @@ -3058,11 +3058,21 @@
  	exception_triage(exception, codes, numcodes);
  	__builtin_unreachable();
@@ -25,19 +25,19 @@ took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 o
  #if MACH_ASSERT
  	int preemption_level = sleh_get_preemption_level();
  #endif
---- a/osfmk/kern/task.c	2026-12-26 18:09:46
-+++ b/osfmk/kern/task.c	2026-12-26 18:09:57
-@@ -11073,8 +11073,100 @@
+--- a/osfmk/kern/task.c	2026-12-26 19:41:17
++++ b/osfmk/kern/task.c	2026-12-26 19:41:17
+@@ -11073,8 +11073,102 @@
  	printf(" MiB\n");
  }
  
 +/*
 + * Where the processors are inside the kernel: for a second every report, each is interrupted 200 times and the interrupted place and its callers
-+ * are counted. Code that runs with interrupts masked shows up where it takes them again. Addresses are relative to niobe_top_report, which is in
++ * are counted, per process. Code that runs with interrupts masked shows up where it takes them again. Addresses are relative to niobe_top_report, which is in
 + * the kernel's symbol table.
 + */
-+enum { NIOBE_PLACES = 512, NIOBE_CALLERS = 5 };
-+static struct niobe_place { uint32_t at[NIOBE_CALLERS]; uint32_t seen; } *niobe_places;
++enum { NIOBE_PLACES = 1024, NIOBE_CALLERS = 9 };
++static struct niobe_place { uint32_t at[NIOBE_CALLERS + 1]; uint32_t seen; } *niobe_places;
 +static uint32_t niobe_user_samples, niobe_kernel_samples, niobe_idle_samples;
 +static SIMPLE_LOCK_DECLARE(niobe_place_lock, 0);
  void niobe_top_report(unsigned int shown);
@@ -48,7 +48,7 @@ took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 o
 +{
 +	const vm_offset_t from = (vm_offset_t)VM_KERNEL_STRIP_PTR(&niobe_top_report);
 +	const vm_offset_t stack = current_thread()->kernel_stack;
-+	uint32_t at[NIOBE_CALLERS] = {};
++	uint32_t at[NIOBE_CALLERS + 1] = {};
 +	vm_offset_t fp = get_saved_state_fp(state);
 +
 +	if (current_thread()->state & TH_IDLE) {
@@ -62,6 +62,7 @@ took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 o
 +	os_atomic_inc(&niobe_kernel_samples, relaxed);
 +	at[0] = (uint32_t)(VM_KERNEL_STRIP_PTR(get_saved_state_pc(state)) - from);
 +	at[1] = (uint32_t)(VM_KERNEL_STRIP_PTR(get_saved_state_lr(state)) - from);
++	at[NIOBE_CALLERS] = (uint32_t)task_pid(current_task());
 +	for (unsigned int k = 2; k < NIOBE_CALLERS; k++) {
 +		if (stack == 0 || fp < stack || fp + 16 > stack + kernel_stack_size || (fp & 7) != 0) {
 +			break;
@@ -106,7 +107,7 @@ took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 o
 +	niobe_kernel_sampling = 0;
 +	delay_for_interval(5, NSEC_PER_MSEC);
 +	printf("niobe kernel: %u samples user, %u kernel, %u idle\n", niobe_user_samples, niobe_kernel_samples, niobe_idle_samples);
-+	for (unsigned int shown = 0; shown < 14; shown++) {
++	for (unsigned int shown = 0; shown < 24; shown++) {
 +		unsigned int best = 0;
 +
 +		for (unsigned int k = 1; k < NIOBE_PLACES; k++) {
@@ -117,8 +118,9 @@ took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 o
 +		if (niobe_places[best].seen == 0) {
 +			break;
 +		}
-+		printf("niobe kernel: %u at %d %d %d %d %d\n", niobe_places[best].seen, (int)niobe_places[best].at[0], (int)niobe_places[best].at[1],
-+		    (int)niobe_places[best].at[2], (int)niobe_places[best].at[3], (int)niobe_places[best].at[4]);
++		const uint32_t *const at = niobe_places[best].at;
++		printf("niobe kernel: %u at %d %d %d %d %d %d %d %d %d pid %u\n", niobe_places[best].seen, (int)at[0], (int)at[1], (int)at[2],
++		    (int)at[3], (int)at[4], (int)at[5], (int)at[6], (int)at[7], (int)at[8], at[NIOBE_CALLERS]);
 +		niobe_places[best].seen = 0;
 +	}
 +}
@@ -128,7 +130,7 @@ took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 o
  niobe_top_report(unsigned int shown)
  {
  	enum { NIOBE_TOP_MAX = 4096 };
-@@ -11177,6 +11269,7 @@
+@@ -11177,6 +11271,7 @@
  	before_at = at;
  	niobe_top_memory(shown);
  	niobe_top_paging();

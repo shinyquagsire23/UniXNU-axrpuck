@@ -1,0 +1,84 @@
+niobe: change the cache mode of a memory object's pages in batches. A new surface gets its write-combined mode after its pages are mapped, and
+every page took an invalidation and a "dsb ish" of its own: 4500 waits of 3 to 10 microseconds for one 18 MB picture. Up to 64 pages now share
+one wait. The order for each page is unchanged: new entries, invalidation, wait, then the data cache.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -10792,20 +10792,73 @@
+ 		 * this perf improvement on the PPL I'm going to take the lazy approach here.
+ 		 */
+ 		unified_page_list_iterator_t iter;
++
++#if !XNU_MONITOR
++		/*
++		 * Up to 64 pages share one wait for their TLB invalidations. The order for each page is that of
++		 * pmap_set_cache_attributes_priv(): new entries, invalidation, wait, then the data cache.
++		 */
++		enum { NIOBE_WIMG_BATCH = 64 };
++		ppnum_t changed[NIOBE_WIMG_BATCH];
++		uint8_t before[NIOBE_WIMG_BATCH];
++		unsigned int count = 0;
++		bool flush_needed = false;
++		const unsigned int attr = (cacheattr & VM_WIMG_USE_DEFAULT) ? VM_WIMG_DEFAULT : (cacheattr & VM_WIMG_MASK);
++		const unsigned int after = (attr != 0) ? attr : VM_WIMG_DEFAULT;
+ 
++		unified_page_list_iterator_init(page_list, &iter);
++		for (;;) {
++			const bool end = unified_page_list_iterator_end(&iter);
++			if (!end) {
++				bool is_fictitious = false;
++				const ppnum_t pn = unified_page_list_iterator_page(&iter, &is_fictitious);
++				if (__probable(!is_fictitious && pa_valid(ptoa(pn)))) {
++					const unsigned int pai = pa_index(ptoa(pn));
++					pvh_lock(pai);
++					const unsigned int bits = pp_attr_table[pai] & PP_ATTR_WIMG_MASK;
++					const unsigned int prev = (bits != 0) ? bits : VM_WIMG_DEFAULT;
++					if (prev != after) {
++						flush_needed |= pmap_update_cache_attributes_locked(pn, attr, false);
++						changed[count] = pn;
++						before[count++] = (uint8_t)prev;
++					}
++					pmap_update_pp_attr_wimg_bits_locked(pai, attr);
++					pvh_unlock(pai);
++				}
++				unified_page_list_iterator_next(&iter);
++			}
++			if (count == NIOBE_WIMG_BATCH || (end && count != 0)) {
++				if (flush_needed) {
++					FLUSH_PTE_STRONG();
++					for (unsigned int i = 0; i < count; i++) {
++						const unsigned int pai = pa_index(ptoa(changed[i]));
++						pvh_lock(pai);
++						pmap_flush_tlb_for_paddr_locked_async(ptoa(changed[i]));
++						pvh_unlock(pai);
++					}
++					arm64_sync_tlb(attr == VM_WIMG_RT);
++				}
++				for (unsigned int i = 0; i < count; i++) {
++					pmap_sync_wimg(changed[i], before[i], after);
++				}
++				count = 0;
++				flush_needed = false;
++			}
++			if (end) {
++				break;
++			}
++		}
++#else /* !XNU_MONITOR */
+ 		for (unified_page_list_iterator_init(page_list, &iter);
+ 		    !unified_page_list_iterator_end(&iter);
+ 		    unified_page_list_iterator_next(&iter)) {
+ 			bool is_fictitious = false;
+ 			const ppnum_t pn = unified_page_list_iterator_page(&iter, &is_fictitious);
+ 			if (__probable(!is_fictitious)) {
+-#if XNU_MONITOR
+ 				pmap_set_cache_attributes_ppl(pn, cacheattr);
+-#else /* !XNU_MONITOR */
+-				pmap_set_cache_attributes_internal(pn, cacheattr);
+-#endif /* XNU_MONITOR */
+ 			}
+ 		}
++#endif /* XNU_MONITOR */
+ 		return;
+ 	}
+ 
