@@ -19,6 +19,7 @@ completion = ["Sources resolve, every selected component has an area, and status
 limits = ["The visionOS profile is not in upstream UniXNU yet.", "feeds.toml resolves the SoC repository from a sibling checkout, not a pinned commit."]
 next_action = ["Submit the visionOS profile upstream and pin UniXNU-niobe-common by commit."]
 evidence = [
+  { kind = "source", reference = "patches/xnu-12377/niobe-tools-addon.patch", result = "The programs laid over /usr/libexec have their sources in userspace/ of this repository since 2026-12-27; the patches changed in their descriptions only." },
   { kind = "source", reference = "patches/xnu-12377/niobe-clock-fixups.patch", result = "Changes words of a signed file after a page passed its check (CLOCK.md); booted and measured on 2026-12-26. On 2026-12-27 57689 library pages were dropped at run time: before the change to the validation bitmap all clocks were wrong afterwards, with it all are right." },
   { kind = "source", reference = "patches/xnu-12377/niobe-royad-addon.patch", result = "Mounts a recorder made from the system's own and a delta over the original. On 2026-12-26 the log said ready and mounted, and screenshots whose first picture came after 2 s were not black." },
   { kind = "source", reference = "patches/xnu-12377/niobe-outside-apps.patch", result = "With apps=1 the program of an app from the Mac is not marked as a part of the system. On 2026-12-25 visionOS asked the wearer whether a test app may track hands, and took the answer; Apple's own programs keep the mark." },
@@ -99,6 +100,7 @@ completion = ["XNU mounts the visionOS root and Data without touching UFS."]
 limits = ["Needs a tethered host; loading the shared cache dominates boot time.", "No on-device storage."]
 next_action = ["Speed up the block bridge."]
 evidence = [
+  { kind = "source", reference = "userspace/apps/installer.m", result = "The program that asks the bridge for apps (apps=1) is here since 2026-12-27; AxrpuckApps.cpp changed in a comment only." },
   { kind = "source", reference = "package/AxrpuckApps.cpp", result = "A file for the host goes in pieces of up to 32 KiB. With 508 bytes each, a film of 94 MB came at 360 KB/s and took over four minutes (2026-12-26). tests/test_block.c and the host's test_uxbk.py check the sizes." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/iokit/QcomUsbBlock.cpp", result = "The buffer for pictures sent to the host is sized anew for each request. It was kept from the first one, and a larger picture later stopped the kernel (2026-12-26); fetched since at several sizes." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/include/UxbkProtocol.h", result = "The response buffer is a whole number of 1024-byte packets, for SuperSpeed. On 2026-12-27 1 MiB took 10 ms and a 4 KiB read 223 microseconds." },
@@ -120,6 +122,7 @@ completion = ["The visionOS Home View is visible on a DisplayPort sink."]
 limits = ["With an environment open the GPU sets the rate: at 72 Hz Settings alone runs at the full rate, Settings and Joshua Tree take about 20 ms a picture (half rate, GPU 63 % busy at 576 MHz), and with the Home View on top about 40 ms (GPU 84 %).", "At 90 Hz wakeboardd composites 75 to 90 times a second, but backboardd draws at 90 only in light scenes with the log stream off (logs=0), and otherwise at 45; the glasses' reprojection covers turns between its pictures.", "What is plugged in at start-up decides the mode; changing it needs a restart.", "On the first start at 72 Hz the glasses restart twice."]
 next_action = ["Make backboardd's pictures cheaper, so that it keeps the full rate at 90 Hz."]
 evidence = [
+  { kind = "source", reference = "userspace/glassesd/headfeed.c", result = "The program that writes the poses the compositor library reads is here since 2026-12-27; xr/ changed in comments only." },
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "DisplayPort bring-up, bandwidth votes and DPU scanout." },
   { kind = "source", reference = "xr/AxrpuckMove.h", result = "Composite that follows the head's place. Measured 2026-12-25 with a made-up head swinging 5 cm either way at 1.5 Hz: Settings, 2 m away, goes 41.3 px either way, as when it is drawn there (41.4), and is right 52 ms after its pose, when it is lit. The GPU needs about 2 ms for it. Geometry checked by test_layer_move, test_places and test_light in xr/tests." },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The hand menu on an open palm and its back, through visionOS's own input handler, placed as Apple's input session does; a pinch presses it wherever the fingers are. The gesture came up with a real hand on 2026-12-25; the placement and the press were worn and confirmed on 2026-12-26." },
@@ -150,6 +153,7 @@ completion = ["The pointer, scrolling, home and Crown turns work in visionOS."]
 limits = ["No eye tracking.", "The hand tracker and the head tracker are not in this repository.", "The pointer can stay hidden after it was idle, until a restart."]
 next_action = ["Find why the pointer stays hidden."]
 evidence = [
+  { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "The program that reads the glasses buttons and feeds the head tracker is here since 2026-12-27; the drivers changed in comments only." },
   { kind = "source", reference = "package/AxrpuckTouchHid.cpp", result = "HID pointer service." },
   { kind = "source", reference = "package/AxrpuckTouch.cpp", result = "Pointer moves and keys from the Mac over the USB console, for tests; the keyboard is published with the first key." },
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "Button polling and Crown mapping." },
@@ -296,7 +300,9 @@ findings = ["fastboot accepts images up to 768 MiB, which is enough for kernel, 
 completion = ["scripts/package.sh produces an image that boots with fastboot boot."]
 limits = ["The boot image packer and the USB block server live outside this repository, so it cannot be built from here alone.", "The CI packaging workflow is still the template."]
 next_action = ["Move the packer into this repository."]
-evidence = []
+evidence = [
+  { kind = "source", reference = "userspace/README.md", result = "Which programs the add-on carries, and how each is built; patch-sandbox-collections.py changed in a comment only." },
+]
 
 [[area]]
 id = "diagnostics"
