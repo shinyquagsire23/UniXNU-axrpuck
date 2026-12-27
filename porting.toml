@@ -269,6 +269,22 @@ evidence = [
 ]
 
 [[area]]
+id = "userspace"
+status = "implemented"
+components = []
+paths = ["userspace/README.md", "userspace/glassesd/**", "userspace/slam/**", "userspace/hands/**", "userspace/arkit/**", "userspace/apps/**", "userspace/logconsole/**"]
+inputs = ["Xcode with the visionOS SDK; installd from the 24N124 system volume.", "Not here: a Basalt fork (BASALT_SRC), UmeFrame's hand tracker (HANDS_SOURCE) and the Quest 3 hand models (HANDS_MODELS), which hold Meta's weights."]
+configuration = ["The add-on image lays the programs over /usr/libexec under the names of launchd jobs that visionOS has and the puck does not need. apps=1 lets apps in, over the USB cable only; view-hands=0 leaves the hand models out."]
+procedure = ["userspace/README.md: the build.sh of each folder, which runs its tests on the Mac first."]
+findings = ["glassesd, the head tracker, the hand tracker, the ARKit stand-in, the app installer and the log console ran together on the puck with image v561 on 2026-12-27. They came from the bring-up workspace on that day."]
+completion = ["Every build.sh passes from this repository, and an image with the results reaches the Home View with head and hand tracking."]
+limits = ["The tracking cameras see a whole hand down to about 50 degrees below straight ahead and half of one at 60.", "ARKit gives apps hands, but no world tracking, planes or meshes."]
+next_action = ["Track 30 pictures a second without a hand in view, by moving the networks to the Hexagon DSP."]
+evidence = [
+  { kind = "source", reference = "userspace/glassesd/tests/handworld_test.c", result = "Taps on an arc stay taps, a 60 mm drag arrives as 58 mm, pinches with room between the fingers count." },
+]
+
+[[area]]
 id = "packaging"
 status = "planned"
 components = []

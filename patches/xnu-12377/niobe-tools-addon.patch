@@ -8,7 +8,7 @@ niobe-tools-addon.patch: the board's own programs from the add-on (/private/var/
 +}
 +
 +/* The add-on's tools directory, when it has one, over /usr/libexec and over the Data volume's overlay of the same place: board programs
-+ * that change without a new Data image (tools/puck_logconsole as DumpPanic, tools/puck_glassesd as mtmergeprops). The launch constraint waiver for
++ * that change without a new Data image (userspace/logconsole as DumpPanic, userspace/glassesd as mtmergeprops). The launch constraint waiver for
 + * overlay binaries covers them. */
 +extern void axrpuck_display_publish(void);
 +static void

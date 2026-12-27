@@ -7,7 +7,7 @@
  *
  * Found in wakeboardd of 24N124: rthmd + 0xc8 is the channel new pictures are announced on, + 0xd0 the list of recorders, whose number is
  * at + 0x190 of it. The announcements are cleared when the display starts anew, which also gives the display new pictures. Every picture
- * is told to every recorder; royad takes as many a second as its DefaultVideoFPS says (tools/puck_apps/installer.m sets it). */
+ * is told to every recorder; royad takes as many a second as its DefaultVideoFPS says (userspace/apps/installer.m sets it). */
 
 /* One is drawn for each of the display's 72 pictures a second, so with eight a recorder has 111 ms before the one it was told of is drawn
  * over. With four (56 ms) royad was sometimes later, and 2 of 250 pictures of a film were ahead of the next. */

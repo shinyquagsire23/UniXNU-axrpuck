@@ -100,7 +100,7 @@ index 87a122f..0284aec 100644
 +
 +/*
 + * niobe-bridge-overlays=1: after Data, each /private/var/puck/overlay/<path> directory that exists is bindfs-unioned read-only over
-+ * <path> (the board's own tools and settings on the Mac-seeded Data volume, e.g. tools/puck_logconsole as /usr/libexec/DumpPanic).
++ * <path> (the board's own tools and settings on the Mac-seeded Data volume, e.g. userspace/logconsole as /usr/libexec/DumpPanic).
 + * native_bindfs_boot_mount (upstream bind_vfsops.c) admits the kernel's mount and reports the files as root:wheel.
 + */
 +extern volatile int native_bindfs_boot_mount;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The room behind recorded pictures: what the colour camera on the glasses' bridge sees goes behind what visionOS drew, so that a screenshot
-// shows both. The program that feeds the poses (tools/puck_glassesd/roomfeed.mm) decodes the camera's pictures while somebody records, and
+// shows both. The program that feeds the poses (userspace/glassesd/roomfeed.mm) decodes the camera's pictures while somebody records, and
 // gives them to the kernel, from which wakeboardd's half of the library takes them (kern.axrpuck_room, AxrpuckRoomDraw.h): visionOS's kernel
 // lets no program look up another's surface. What this page of the poses says is whether there will be any.
 #ifndef AXRPUCK_ROOM_H

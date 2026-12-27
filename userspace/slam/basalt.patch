@@ -1,0 +1,488 @@
+--- a/include/basalt/linearization/landmark_block_abs_dynamic.hpp
++++ b/include/basalt/linearization/landmark_block_abs_dynamic.hpp
+@@ -152,13 +152,17 @@
+               if (!options_->use_valid_projections_only || valid) {
+                 bool d_res_d_xi_valid = d_res_d_xi.array().isFinite().all();
+                 if (BASALT_UNLIKELY(!d_res_d_xi_valid)) {  // Happens when inv_idst is too high (Jp has nans)
++#ifndef BASALT_QUIET
+                   std::cerr << "WARNING: d_res_d_xi is not valid, lm = " << *lm_ptr << std::endl;
++#endif
+                   d_res_d_xi.setZero();
+                 }
+ 
+                 bool d_res_d_p_valid = d_res_d_p.array().isFinite().all();
+                 if (BASALT_UNLIKELY(!d_res_d_p_valid)) {  // Happens on high inv_dist, and other conditions too
++#ifndef BASALT_QUIET
+                   std::cerr << "WARNING: d_res_d_p is not valid, lm = " << *lm_ptr << std::endl;
++#endif
+                   d_res_d_p.setZero();
+                 }
+ 
+@@ -262,10 +266,14 @@
+ 
+     auto Q1Jl_det = abs(Q1Jl.determinant());
+     if (BASALT_UNLIKELY(Q1Jl_det == 0)) {
++#ifndef BASALT_QUIET
+       std::cout << "WARNING: det(Q1Jl) == 0, skipping backsubstitution for lm: " << *lm_ptr << std::endl;
++#endif
+       return;
+     } else if (BASALT_UNLIKELY(Q1Jl_det < 0.01)) {
++#ifndef BASALT_QUIET
+       std::cout << "WARNING: Unusually small det(Q1Jl)=" << Q1Jl_det << ", lm: " << *lm_ptr << std::endl;
++#endif
+     }
+ 
+     const auto Q1Jr = storage.col(res_idx).template head<3>();
+--- a/include/basalt/optical_flow/frame_to_frame_optical_flow.h
++++ b/include/basalt/optical_flow/frame_to_frame_optical_flow.h
+@@ -459,6 +459,10 @@
+           const int filter_margin = 2;
+ 
+           patch_valid &= img_2.InBounds(transform.translation(), filter_margin);
++
++          // The pattern reaches about 7 pixels from its centre
++          const Scalar step = std::max({std::abs(inc[0]), std::abs(inc[1]), 7 * std::abs(inc[2])});
++          if (step < config.optical_flow_min_step) break;
+         }
+       }
+     }
+--- a/include/basalt/optical_flow/optical_flow.h
++++ b/include/basalt/optical_flow/optical_flow.h
+@@ -94,7 +94,10 @@
+ 
+   // Recorded internal pipeline values for UI playback
+   double depth_guess = -1;        //!< Depth guess to use for all features
++  bool reset_before = false;      //!< Set by the producer: start the backend over with this frame
++  Eigen::Vector3d up = Eigen::Vector3d::Zero();  //!< Set by the producer: up in the IMU frame, for a start; 0: unknown
+   bool state_reset = false;       //!< Whether to schedule a state reset in the backend
++  bool state_failed = false;      //!< Set by the backend: the state that comes with this frame is not valid
+   std::vector<Masks> masks{};     //!< Regions of the image to ignore
+   UIMAT show_uimat = UIMAT::ALL;  //!< Which matrix to compute for the UI
+ 
+--- a/include/basalt/optical_flow/patch.h
++++ b/include/basalt/optical_flow/patch.h
+@@ -165,7 +165,52 @@
+             data.array().isFinite().all();
+   }
+ 
++  // residual() when all points are at least 2 pixels inside the image
++  inline bool residualInside(const Image<const uint16_t> &img, const Matrix2P &p, VectorP &residual) const {
++    constexpr int N = PATTERN_SIZE;
++    alignas(16) int ix[N], iy[N];
++    alignas(16) Scalar dx[N], dy[N], v00[N], v01[N], v10[N], v11[N];
++    for (int i = 0; i < N; i++) {
++      ix[i] = p(0, i);
++      iy[i] = p(1, i);
++      dx[i] = p(0, i) - ix[i];
++      dy[i] = p(1, i) - iy[i];
++    }
++    for (int i = 0; i < N; i++) {
++      const uint16_t *row0 = img.RowPtr(iy[i]) + ix[i];
++      const uint16_t *row1 = img.RowPtr(iy[i] + 1) + ix[i];
++      v00[i] = row0[0];
++      v10[i] = row0[1];
++      v01[i] = row1[0];
++      v11[i] = row1[1];
++    }
++    for (int i = 0; i < N; i++) {
++      const Scalar ddx = Scalar(1.0) - dx[i];
++      const Scalar ddy = Scalar(1.0) - dy[i];
++      residual[i] = ddx * ddy * v00[i] + ddx * dy[i] * v01[i] + dx[i] * ddy * v10[i] + dx[i] * dy[i] * v11[i];
++    }
++
++    Scalar sum = 0;
++    for (int i = 0; i < N; i++) sum += residual[i];
++    if (sum < std::numeric_limits<Scalar>::epsilon()) {
++      residual.setZero();
++      return false;
++    }
++
++    int num_residuals = 0;
++    for (int i = 0; i < N; i++) {
++      const bool valid = data[i] >= 0;
++      const Scalar r = N * residual[i] / sum - data[i];
++      residual[i] = valid ? r : Scalar(0);
++      num_residuals += valid;
++    }
++    return num_residuals > N / 2;
++  }
++
+   inline bool residual(const Image<const uint16_t> &img, const Matrix2P &transformed_pattern, VectorP &residual) const {
++    const Vector2 low = transformed_pattern.rowwise().minCoeff(), high = transformed_pattern.rowwise().maxCoeff();
++    if (img.InBounds(low, 2) && img.InBounds(high, 2)) return residualInside(img, transformed_pattern, residual);
++
+     Scalar sum = 0;
+     int num_valid_points = 0;
+ 
+--- a/include/basalt/utils/time_utils.hpp
++++ b/include/basalt/utils/time_utils.hpp
+@@ -124,6 +124,8 @@
+     std::string format_;
+   };
+ 
++  bool keep = true;  //!< false: add() forgets the value
++
+   Meta& add(const std::string& name, double value);
+   Meta& add(const std::string& name, const Eigen::VectorXd& value);
+   Meta& add(const std::string& name, const Eigen::VectorXf& value);
+@@ -137,6 +139,7 @@
+   bool save_json(const std::string& path) const;
+ 
+  private:
++  Meta unused_;
+   std::unordered_map<std::string, Meta> stats_;
+   std::vector<std::string> order_;
+ };
+--- a/include/basalt/utils/vio_config.h
++++ b/include/basalt/utils/vio_config.h
+@@ -57,6 +57,7 @@
+   float optical_flow_max_recovered_dist2;
+   int optical_flow_pattern;
+   int optical_flow_max_iterations;
++  float optical_flow_min_step = 0;  //!< Pixels at the current level; a smaller step ends the iteration. 0: never
+   int optical_flow_levels;
+   float optical_flow_epipolar_error;
+   int optical_flow_skip_frames;
+--- a/include/basalt/vi_estimator/sqrt_keypoint_vio.h
++++ b/include/basalt/vi_estimator/sqrt_keypoint_vio.h
+@@ -203,7 +203,7 @@
+   size_t frame_count = 0;
+   std::set<int64_t> kf_ids;
+   std::set<int64_t> ltkfs;  // Long term keyframes
+-  bool take_ltkf;           // Whether the next keyframe should be made into ltkfs
++  bool take_ltkf = false;           // Whether the next keyframe should be made into ltkfs
+   Eigen::aligned_map<int64_t, size_t> frame_idx;
+ 
+   int64_t last_state_t_ns;
+--- a/include/basalt/vi_estimator/vio_estimator.h
++++ b/include/basalt/vi_estimator/vio_estimator.h
+@@ -34,6 +34,8 @@
+ */
+ #pragma once
+ 
++#include <functional>
++
+ #include <atomic>
+ 
+ #include <basalt/optical_flow/optical_flow.h>
+@@ -97,6 +99,7 @@
+   std::atomic<bool> finished;
+ 
+   VioVisualizationData::Ptr visual_data;
++  std::function<void()> on_thread_start;  //!< Runs first in the processing thread
+ 
+   tbb::concurrent_bounded_queue<OpticalFlowResult::Ptr> vision_data_queue;
+   tbb::concurrent_bounded_queue<ImuData<double>::Ptr> imu_data_queue;
+--- a/src/utils/keypoints.cpp
++++ b/src/utils/keypoints.cpp
+@@ -38,6 +38,9 @@
+ #include <basalt/utils/build_config.h>
+ #include <basalt/utils/keypoints.h>
+ 
++#ifdef BASALT_WITHOUT_OPENCV
++#include "fast_corners.h"
++#else
+ #include "opencv2/core/version.hpp"
+ 
+ #if CV_VERSION_MAJOR >= 5
+@@ -48,6 +51,7 @@
+ 
+ #include <opencv2/calib3d.hpp>
+ #include <opencv2/imgproc/imgproc.hpp>
++#endif
+ 
+ #ifndef BASALT_BUILD_SHARED_LIBRARY_ONLY
+ #include <opengv/relative_pose/CentralRelativeAdapter.hpp>
+@@ -115,6 +119,7 @@
+     -8,  -12, 5,   9,   5,   4,   3,  12,  11,  -13, 12,  4,   6,   12, 1,   1,  1,   -13, -13, 4,   -2,  -3, -2,  10,
+     -9,  -1,  -2,  -8,  5,   10,  5,  5,   11,  -6,  -12, 9,   4,   -2, -2,  -11};
+ 
++#ifndef BASALT_WITHOUT_OPENCV
+ void detectKeypointsMapping(const basalt::Image<const uint16_t>& img_raw, KeypointsData& kd, int num_features) {
+   cv::Mat image(img_raw.h, img_raw.w, CV_8U);
+ 
+@@ -137,6 +142,8 @@
+   }
+ }
+ 
++#endif
++
+ void detectKeypointsWithCells(const basalt::Image<const uint16_t>& img_raw, KeypointsData& kd,
+                               const Eigen::MatrixXi& cells, int PATCH_SIZE, int num_points_cell, int min_threshold,
+                               int max_threshold, float safe_radius, const Masks& masks) {
+@@ -157,10 +164,18 @@
+ 
+       const basalt::Image<const uint16_t> sub_img_raw = img_raw.SubImage(x, y, PATCH_SIZE, PATCH_SIZE);
+ 
++#ifdef BASALT_WITHOUT_OPENCV
++      std::vector<uint8_t> sub_img(PATCH_SIZE * PATCH_SIZE);
++#else
+       cv::Mat subImg(PATCH_SIZE, PATCH_SIZE, CV_8U);
++#endif
+ 
+       for (int y = 0; y < PATCH_SIZE; y++) {
++#ifdef BASALT_WITHOUT_OPENCV
++        uint8_t* sub_ptr = &sub_img[y * PATCH_SIZE];
++#else
+         uchar* sub_ptr = subImg.ptr(y);
++#endif
+         for (int x = 0; x < PATCH_SIZE; x++) { sub_ptr[x] = (sub_img_raw(x, y) >> 8); }
+       }
+ 
+@@ -168,26 +183,35 @@
+       int threshold = max_threshold;
+ 
+       while (points_added < num_points_cell && threshold >= min_threshold) {
++#ifdef BASALT_WITHOUT_OPENCV
++        std::vector<FastCorner> points;
++        fast_corners(sub_img.data(), PATCH_SIZE, threshold, points);
++        const auto px = [&](size_t i) { return float(points[i].x); };
++        const auto py = [&](size_t i) { return float(points[i].y); };
++#else
+         std::vector<cv::KeyPoint> points;
+         cv::FAST(subImg, points, threshold);
++        const auto px = [&](size_t i) { return points[i].pt.x; };
++        const auto py = [&](size_t i) { return points[i].pt.y; };
++#endif
+ 
+         std::sort(points.begin(), points.end(),
+-                  [](const cv::KeyPoint& a, const cv::KeyPoint& b) -> bool { return a.response > b.response; });
++                  [](const auto& a, const auto& b) -> bool { return a.response > b.response; });
+ 
+         //        std::cout << "Detected " << points.size() << " points.
+         //        Threshold "
+         //                  << threshold << std::endl;
+ 
+         for (size_t i = 0; i < points.size() && points_added < num_points_cell; i++) {
+-          float full_x = x + points[i].pt.x;
+-          float full_y = y + points[i].pt.y;
++          float full_x = x + px(i);
++          float full_y = y + py(i);
+           float dist_to_center = Eigen::Vector2f{full_x - img_raw.w / 2, full_y - img_raw.h / 2}.norm();
+ 
+           if (safe_radius != 0.0 && dist_to_center >= safe_radius) continue;
+           if (masks.inBounds(full_x, full_y)) continue;
+           if (!img_raw.InBounds(full_x, full_y, EDGE_THRESHOLD)) continue;
+ 
+-          kd.corners.emplace_back(x + points[i].pt.x, y + points[i].pt.y);
++          kd.corners.emplace_back(x + px(i), y + py(i));
+           kd.corner_responses.emplace_back(points[i].response);
+           points_added++;
+         }
+--- a/src/utils/time_utils.cpp
++++ b/src/utils/time_utils.cpp
+@@ -31,6 +31,7 @@
+ }
+ 
+ ExecutionStats::Meta& ExecutionStats::add(const std::string& name, double value) {
++  if (!keep) return unused_;
+   auto [it, new_item] = stats_.try_emplace(name);
+   if (new_item) {
+     order_.push_back(name);
+@@ -41,6 +42,7 @@
+ }
+ 
+ ExecutionStats::Meta& ExecutionStats::add(const std::string& name, const Eigen::VectorXd& value) {
++  if (!keep) return unused_;
+   auto [it, new_item] = stats_.try_emplace(name);
+   if (new_item) {
+     order_.push_back(name);
+--- a/src/vi_estimator/sqrt_keypoint_vio.cpp
++++ b/src/vi_estimator/sqrt_keypoint_vio.cpp
+@@ -102,7 +102,8 @@
+     marg_data.H.diagonal().template segment<3>(12).array() = Scalar(config.vio_init_bg_weight);
+   }
+ 
+-  std::cout << "SqrtKeypointVioEstimator initialized" << std::endl;
++  if (config.vio_debug) std::cout << "SqrtKeypointVioEstimator initialized" << std::endl;
++  stats_all_.keep = stats_sums_.keep = config.vio_debug || config.vio_extended_logging;
+ 
+   gyro_bias_sqrt_weight = calib.gyro_bias_std.array().inverse();
+   accel_bias_sqrt_weight = calib.accel_bias_std.array().inverse();
+@@ -188,7 +189,7 @@
+     marg_data.H.diagonal().template segment<3>(12).array() = Scalar(config.vio_init_bg_weight);
+   }
+ 
+-  std::cout << "SqrtKeypointVioEstimator restarted" << std::endl;
++  if (config.vio_debug) std::cout << "SqrtKeypointVioEstimator restarted" << std::endl;
+ 
+   opt_started = false;
+   schedule_reset = false;
+@@ -223,6 +224,8 @@
+   Vec3 ba_init = ba_.cast<Scalar>();
+ 
+   auto proc_func = [&, bg = bg_init, ba = ba_init] {
++    if (on_thread_start) on_thread_start();
++    try {
+     typename IntegratedImuMeasurement<Scalar>::Ptr meas;
+ 
+     const Vec3 accel_cov = calib.dicrete_time_accel_noise_std().array().square();
+@@ -237,12 +240,6 @@
+     }
+ 
+     while (run) {
+-      bool reset_performed = schedule_reset;
+-      if (reset_performed) {
+-        bool exit_requested = resetState(meas);
+-        if (exit_requested) break;
+-      }
+-
+       vision_data_queue.pop(curr_frame);
+ 
+       if (config.vio_enforce_realtime) {
+@@ -251,6 +248,15 @@
+       }
+ 
+       if (curr_frame == nullptr) break;
++
++      // After the pop, so that a reset asked for together with a frame starts with that frame
++      bool reset_performed = schedule_reset || curr_frame->input_images->reset_before;
++      if (reset_performed) {
++        OpticalFlowResult::Ptr frame = curr_frame;
++        bool exit_requested = resetState(meas);
++        if (exit_requested) break;
++        curr_frame = frame;
++      }
+       curr_frame->input_images->addTime("backend_keypoints_received");
+       curr_frame->input_images->state_reset = reset_performed;
+ 
+@@ -276,7 +282,8 @@
+         vel_w_i_init.setZero();
+ 
+         T_w_i_init.translation().setZero();
+-        T_w_i_init.setQuaternion(Eigen::Quaternion<Scalar>::FromTwoVectors(data->accel, Vec3::UnitZ()));
++        const Vec3 up = curr_frame->input_images->up.isZero() ? data->accel : curr_frame->input_images->up.cast<Scalar>();
++        T_w_i_init.setQuaternion(Eigen::Quaternion<Scalar>::FromTwoVectors(up, Vec3::UnitZ()));
+ 
+         last_state_t_ns = curr_frame->t_ns;
+         imu_meas[last_state_t_ns] = IntegratedImuMeasurement<Scalar>(last_state_t_ns, bg, ba);
+@@ -288,9 +295,11 @@
+         marg_data.order.total_size = POSE_VEL_BIAS_SIZE;
+         marg_data.order.items = 1;
+ 
+-        std::cout << "Setting up filter: t_ns " << last_state_t_ns << std::endl;
+-        std::cout << "T_w_i\n" << T_w_i_init.matrix() << std::endl;
+-        std::cout << "vel_w_i " << vel_w_i_init.transpose() << std::endl;
++        if (config.vio_debug) {
++          std::cout << "Setting up filter: t_ns " << last_state_t_ns << std::endl;
++          std::cout << "T_w_i\n" << T_w_i_init.matrix() << std::endl;
++          std::cout << "vel_w_i " << vel_w_i_init.transpose() << std::endl;
++        }
+ 
+         if (config.vio_debug || config.vio_extended_logging) { logMargNullspace(); }
+ 
+@@ -337,7 +346,14 @@
+         }
+       }
+ 
+-      bool success = measure(curr_frame, meas);
++      bool success = false;
++      try {
++        success = measure(curr_frame, meas);
++      } catch (const tbb::user_abort&) {
++        throw;
++      } catch (const std::exception& e) {
++        std::cerr << "Exception in the estimator: " << e.what() << std::endl;
++      }
+       if (!success) {
+         std::cerr << "Fatal failure in optimization, resetting state" << std::endl;
+         std::cerr << "Please report this issue with a reproducible example" << std::endl;
+@@ -346,6 +362,7 @@
+           auto data = std::make_shared<PoseVelBiasState<double>>();
+           data->t_ns = curr_frame->t_ns;
+           data->input_images = curr_frame->input_images;
++          data->input_images->state_failed = true;
+           data->input_images->addTime("backend_state_pushed");
+           out_state_queue->push(data);
+         }
+@@ -355,13 +372,18 @@
+       prev_frame = curr_frame;
+     }
+ 
++    } catch (const tbb::user_abort&) {
++    } catch (const std::exception& e) {
++      std::cerr << "The estimator ended: " << e.what() << std::endl;
++    }
++
+     if (out_vis_queue) out_vis_queue->push(nullptr);
+     if (out_marg_queue) out_marg_queue->push(nullptr);
+     if (out_state_queue) out_state_queue->push(nullptr);
+ 
+     finished = true;
+ 
+-    std::cout << "Finished VIOFilter " << std::endl;
++    if (config.vio_debug) std::cout << "Finished VIOFilter " << std::endl;
+   };
+ 
+   processing_thread = std::make_shared<std::thread>(proc_func);
+@@ -878,6 +900,7 @@
+       poses_to_marg.emplace(id_to_marg);
+ 
+       kf_ids.erase(id_to_marg);
++      num_points_kf.erase(id_to_marg);
+     }
+ 
+     //    std::cout << "marg order" << std::endl;
+@@ -1214,6 +1237,7 @@
+ 
+     // timing
+     ExecutionStats stats;
++    stats.keep = stats_all_.keep;
+     Timer timer_total;
+     Timer timer_iteration;
+ 
+@@ -1536,7 +1560,7 @@
+         stats.add("iteration", iteration_time).format("ms");
+         {
+           basalt::MemoryInfo mi;
+-          if (get_memory_info(mi)) {
++          if (stats.keep && get_memory_info(mi)) {
+             stats.add("resident_memory", mi.resident_memory);
+             stats.add("resident_memory_peak", mi.resident_memory_peak);
+           }
+--- a/thirdparty/basalt-headers/include/basalt/utils/assert.h
++++ b/thirdparty/basalt-headers/include/basalt/utils/assert.h
+@@ -40,7 +40,14 @@
+ #pragma once
+ 
+ #include <iostream>
++#include <stdexcept>
+ 
++#ifdef BASALT_THROW
++#define BASALT_FATAL_END(what) throw std::runtime_error(what)
++#else
++#define BASALT_FATAL_END(what) std::abort()
++#endif
++
+ namespace basalt {
+ 
+ #define UNUSED(x) (void)(x)
+@@ -61,24 +68,24 @@
+ inline BASALT_ATTRIBUTE_NORETURN void assertionFailed(char const* expr, char const* function, char const* file,
+                                                       long line) {
+   std::cerr << "***** Assertion (" << expr << ") failed in " << function << ":\n" << file << ':' << line << ":" << "\n";
+-  std::abort();
++  BASALT_FATAL_END(expr);
+ }
+ 
+ inline BASALT_ATTRIBUTE_NORETURN void assertionFailedMsg(char const* expr, char const* msg, char const* function,
+                                                          char const* file, long line) {
+   std::cerr << "***** Assertion (" << expr << ") failed in " << function << ":\n"
+             << file << ':' << line << ": " << msg << "\n";
+-  std::abort();
++  BASALT_FATAL_END(expr);
+ }
+ 
+ inline BASALT_ATTRIBUTE_NORETURN void logFatal(char const* function, char const* file, long line) {
+   std::cerr << "***** Fatal error in " << function << ":\n" << file << ':' << line << ":" << "\n";
+-  std::abort();
++  BASALT_FATAL_END("Basalt fatal error");
+ }
+ 
+ inline BASALT_ATTRIBUTE_NORETURN void logFatalMsg(char const* msg, char const* function, char const* file, long line) {
+   std::cerr << "***** Fatal error in " << function << ":\n" << file << ':' << line << ": " << msg << "\n";
+-  std::abort();
++  BASALT_FATAL_END(msg);
+ }
+ 
+ }  // namespace basalt

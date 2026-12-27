@@ -1,0 +1,32 @@
+// hands_core.h without a model, to test everything behind it with nobody there: a right hand in the lap that pinches for a fifth of a
+// second in every five. It comes 45 seconds after the start: time to open a window first. With MENU the hand is held up before the face instead,
+// open for eight seconds and turned over for eight, and pinches once in each: that is how visionOS's hand menu is used.
+#include "../hands_core.h"
+struct HandFinder {};
+HandFinder *hands_open(const std::string &, int, std::string &) {return new HandFinder;}
+void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, HandsResult &out) {
+    static const uint64_t first = ns;
+    out.ns = ns;
+    out.hand[0].tracked = 0;
+    Hand &h = out.hand[1];
+    h.tracked = ns - first > 45000000000;
+    h.confidence = 1;
+#ifdef MENU
+    const uint64_t ms = (ns - first) / 1000000 % 16000;
+    const bool pinch = ms % 8000 > 6000 && ms % 8000 < 6250;
+    const float side = ms < 8000 ? -0.70710678f : 0.70710678f;      // a quarter turn about x: the palm (-Y) towards the head, or away from it
+    const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.02f + (ms < 8000 ? -x : x), -0.14f + up, -0.42f}, {side, 0, 0, 0.70710678f}, 0.008f};};
+#else
+    const bool pinch = ns / 1000000 % 5000 < 200;
+    const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.10f + x, -0.20f + up, -0.40f - up / 2}, {0, 0, 0, 1}, 0.008f};};
+#endif
+    put(HANDS_PALM, 0, 0.05f);
+    put(HANDS_WRIST, 0, 0);
+    for (int k = 0; k < 4; ++k) put(2 + k, -0.03f - 0.012f * float(k), 0.02f + 0.022f * float(k));
+    for (int f = 0; f < 4; ++f) for (int k = 0; k < 5; ++k) put(6 + 5 * f + k, (-0.03f + 0.02f * float(f)) * (0.5f + 0.2f * float(k)), 0.03f + 0.035f * float(k));
+#ifndef STILL
+    if (pinch) h.joint[HANDS_THUMB_TIP].p[0] = h.joint[HANDS_INDEX_TIP].p[0] + 0.01f, h.joint[HANDS_THUMB_TIP].p[1] = h.joint[HANDS_INDEX_TIP].p[1], h.joint[HANDS_THUMB_TIP].p[2] = h.joint[HANDS_INDEX_TIP].p[2];
+#else
+    (void)pinch;                        // STILL: never pinches, which taps whatever the head looks at
+#endif
+}

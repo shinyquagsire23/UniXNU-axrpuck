@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where visionOS put the space of each app: at the wearer's feet when it opens, and anew when they recenter. backboardd's half of the library
-// writes it (AxrpuckOrigin.h) for the service that gives apps their hands (tools/puck_arkit), by way of glassesd. In the tracker's space.
+// writes it (AxrpuckOrigin.h) for the service that gives apps their hands (userspace/arkit), by way of glassesd. In the tracker's space.
 #ifndef AXRPUCK_ORIGINS_H
 #define AXRPUCK_ORIGINS_H
 #include <stdatomic.h>

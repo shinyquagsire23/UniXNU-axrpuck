@@ -1,0 +1,11 @@
+--- a/src/backends/umetrack/umetrack_backend.cpp	2026-12-27 14:02:57
++++ b/src/backends/umetrack/umetrack_backend.cpp	2026-12-27 14:02:58
+@@ -511,7 +511,7 @@
+             bool settled = emm_ready && (t.skip_run == 0 || again) && !t.guess && t.frames > 10 && t.doubt == 0;
+             // Not while Meta's gesture model runs and the thumb is near the index: a tap or swipe starts with small
+             // movements (under the finger threshold), and the model wants every frame (as resting hands, below).
+-            bool gesture_ready = mg_.active() && thumb_to_index_mm(t.mp) <= std::max(low_thumb_mm_, 1.0f);
++            bool gesture_ready = thumb_to_index_mm(t.mp) <= std::max(low_thumb_mm_, 1.0f);
+             if (settled && half_rate_ && !gesture_ready && t.sigma > 0 && t.sigma < confident_sigma_ &&
+                 (steady_now || (mid_now && t.skip_run == 0))) {
+                 t.skip = t.skipped_last = true;

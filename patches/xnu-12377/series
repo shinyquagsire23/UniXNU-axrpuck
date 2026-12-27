@@ -65,7 +65,7 @@ niobe-top-memory.patch
 # The kernel map's shared data range, where GPU buffers are mapped, gets what the other two do not need.
 niobe-kmem-shared-range.patch
 niobe-memory-window.patch
-# The add-on's tools directory over /usr/libexec: the log forwarder and the glasses' control connection (tools/puck_glassesd).
+# The add-on's tools directory over /usr/libexec: the log forwarder and the glasses' control connection (userspace/glassesd).
 niobe-tools-addon.patch
 # niobe-prof=1: what those threads do, as counted user stacks.
 niobe-thread-top-profile.patch

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// apps=1: lets the bring-up repository's tools/puck_apps install apps that the Mac sends over the debug link. Without that boot argument
+// apps=1: lets userspace/apps install apps that the Mac sends over the debug link. Without that boot argument
 // none of the three calls does anything, and the kernel accepts no code hashes after its start (niobe-apps-trust.patch).
 //
 //   kern.axrpuck_apps_file    in {u32 id, u32 count, u64 lba}, out count * 512 bytes of the file the Mac has waiting (id 0: what it is)

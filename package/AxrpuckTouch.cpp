@@ -274,7 +274,7 @@ int inject(uint64_t argument) {
     uint64_t expected = 0;
     return (argument & 0xff) && __atomic_compare_exchange_n(&gInjected, &expected, argument, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
-// visionOS's log on the USB console (tools/puck_logconsole): while that program listens, every process sends it each of its lines, and that
+// visionOS's log on the USB console (userspace/logconsole): while that program listens, every process sends it each of its lines, and that
 // took over 40 % of the running time of SurfBoard's main thread while an environment was changing (v262). So it is off, unless the boot-arg logs=1 is there; buttons 0x80 from the Mac turn it
 // the other way.
 uint32_t gLogs = 0;

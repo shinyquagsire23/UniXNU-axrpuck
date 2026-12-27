@@ -137,7 +137,7 @@ void buttonsThread(void *, wait_result_t) {
 
 }  // namespace
 
-// kern.axrpuck_buttons, for tools/puck_glassesd, which hears of the glasses' own buttons: the ones held now, 1 home, 2 volume up, 4 volume down, 8 the top button.
+// kern.axrpuck_buttons, for userspace/glassesd, which hears of the glasses' own buttons: the ones held now, 1 home, 2 volume up, 4 volume down, 8 the top button.
 static int glassesButtons SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     int held = int(__atomic_load_n(&gGlasses, __ATOMIC_RELAXED));

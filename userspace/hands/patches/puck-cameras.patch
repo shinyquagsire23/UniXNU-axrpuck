@@ -1,0 +1,103 @@
+--- a/src/backends/mediapipe/meta_det.h
++++ b/src/backends/mediapipe/meta_det.h
+@@ -46,7 +46,7 @@
+               std::string& error);
+     bool loaded() const { return loaded_; }
+     // Best feed per Frame camera (dev/det_order_search.py); unknown cameras: slot 0, as is.
+-    static Feed feed_for(const std::string& camera);
++    static std::vector<Feed> feeds_for(const std::string& camera);  // taken in turns, one per search
+     // One camera alone. min_score: Meta's runtime uses 0.6.
+     std::vector<Found> find(const Image& img, const Feed& feed, float min_score);
+     // Several cameras in one pass, each in its own slot (one camera per slot; later ones sharing a slot are skipped
+--- a/src/backends/mediapipe/meta_det.cpp
++++ b/src/backends/mediapipe/meta_det.cpp
+@@ -52,19 +52,21 @@
+     return true;
+ }
+ 
+-MetaDetector::Feed MetaDetector::feed_for(const std::string& camera) {
++std::vector<MetaDetector::Feed> MetaDetector::feeds_for(const std::string& camera) {
+     // From dev/det_order_search.py on a Frame recording (2026-11-21), each camera alone:
+     //   slam_left slot 0 rot180 (89% found), slam_right slot 2 as is (64%), upper_left slot 0 flip_h (43%).
+     // Directions: the ones the landmark model confirmed most often on that recording.
+-    // XREAL Aura perception cameras are upright (no rotation) and use distinct input slots so a batched
+-    // detector pass can see both at once.
+-    if (camera == "aura_left") return {0, "none", {0, 180, 90, 270}};
+-    if (camera == "aura_right") return {1, "none", {0, 180, 90, 270}};
+-    if (camera == "slam_left") return {0, "rot180", {180, 90, 135, 225}};
+-    if (camera == "slam_right") return {2, "none", {180, 225, 135, 270}};
+-    if (camera == "upper_left") return {0, "flip_h", {135, 90, 180, 45}};
+-    if (camera == "upper_right") return {0, "flip_h", {225, 270, 180, 315}};  // untested (doesn't reach the tracker yet)
+-    return {0, "none", {180, 90, 270, 0}};
++    // Puck, XREAL Aura: from a survey on the glasses (survey.h, 2026-12-25), finds of a left / a right hand:
++    //   left camera slot 2 flip_v 16/17, 2/20 and rot180 8/16, 11/21; right camera slot 3 flip_v 7/18, 14/21.
++    //   As is in slots 0 and 1, as before: 3/17, 5/20 and 0/18, 5/19.
++    // Directions: up, and leaning inwards (mirrored for a hand on the right).
++    if (camera == "aura_left") return {{2, "flip_v", {0, 35}}, {2, "rot180", {0, 35}}};
++    if (camera == "aura_right") return {{3, "flip_v", {0, 35}}};
++    if (camera == "slam_left") return {{0, "rot180", {180, 90, 135, 225}}};
++    if (camera == "slam_right") return {{2, "none", {180, 225, 135, 270}}};
++    if (camera == "upper_left") return {{0, "flip_h", {135, 90, 180, 45}}};
++    if (camera == "upper_right") return {{0, "flip_h", {225, 270, 180, 315}}};  // untested (doesn't reach the tracker yet)
++    return {{0, "none", {180, 90, 270, 0}}};
+ }
+ 
+ namespace {
+--- a/src/backends/mediapipe/mediapipe_backend.cpp
++++ b/src/backends/mediapipe/mediapipe_backend.cpp
+@@ -40,7 +40,9 @@
+     Pose head_from_camera;
+     HandModels models;
+     MetaDetector meta;           // Meta's hand detector, when its model is installed (else the palm detector)
+-    MetaDetector::Feed feed;
++    std::vector<MetaDetector::Feed> feeds;
++    const MetaDetector::Feed& feed() const { return feeds[turn % feeds.size()]; }
++    bool by_place = false;       // Puck: the detector's side means nothing on these cameras, where the hand is does
+     Track tracks[2];
+     int turn = 0;
+     uint64_t frames = 0;
+@@ -133,7 +135,8 @@
+             if (cam->search && use_meta) {
+                 std::string e;
+                 if (cam->meta.load(meta_path, threads, det_backbone, det_check, det_how, e)) {
+-                    cam->feed = MetaDetector::feed_for(c.name);
++                    cam->feeds = MetaDetector::feeds_for(c.name);
++                    cam->by_place = c.name.rfind("aura_", 0) == 0;
+                     ++meta_cams;
+                 } else {
+                     std::fprintf(stderr, "fht-trackerd: mediapipe: Meta's hand detector didn't load (%s); %s uses the palm detector\n",
+@@ -217,7 +220,7 @@
+                 if (!cam.search || !cam.meta.loaded()) continue;
+                 int active = cam.tracks[0].active + cam.tracks[1].active;
+                 if (active == 2 || (active == 1 && (cam.frames + 1) % detect_every_ != 0)) continue;
+-                int slot = std::clamp(cam.feed.slot, 0, 3);
++                int slot = std::clamp(cam.feed().slot, 0, 3);
+                 if (slot_used[slot]) continue;
+                 const CameraFrame* f = nullptr;
+                 for (auto& fr : in.frames)
+@@ -225,7 +228,7 @@
+                 if (!f) continue;
+                 slot_used[slot] = true;
+                 imgs[k] = Image{f->data, f->width, f->height, f->stride};
+-                views.push_back({&imgs[k], cam.feed});
++                views.push_back({&imgs[k], cam.feed()});
+                 who.push_back(k);
+             }
+             if (!views.empty()) {
+@@ -400,11 +403,12 @@
+             if (cam.meta.loaded()) {
+                 // Meta's detector gives a center and size but no direction; the landmark model needs the hand
+                 // roughly upright in its crop, so try this camera's likely directions in turn, one per search.
+-                const auto& turns = cam.feed.turns_deg;
+-                float deg = turns.empty() ? 0 : turns[cam.turn % turns.size()];
+-                for (const auto& h : cam.batched ? cam.batch_finds : cam.meta.find(img, cam.feed, min_meta_)) {
++                const auto& turns = cam.feed().turns_deg;
++                float deg = turns.empty() ? 0 : turns[cam.turn / cam.feeds.size() % turns.size()];
++                for (const auto& h : cam.batched ? cam.batch_finds : cam.meta.find(img, cam.feed(), min_meta_)) {
+                     if (meta_direct_) {
+-                        HandLandmarks g = guess_hand(h.cx, h.cy, h.size, deg, h.right);
++                        const bool right = cam.by_place ? rotate(cam.head_from_camera.orientation, cam.kb4.unproject(h.cx, h.cy)).x > 0 : h.right;
++                        HandLandmarks g = guess_hand(h.cx, h.cy, h.size, cam.by_place && right ? -deg : deg, right);
+                         g.presence = h.score;
+                         guesses.push_back(g);
+                     } else {

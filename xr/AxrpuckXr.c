@@ -3,7 +3,7 @@
  * screen, and its simulated headset (backboardd) follows the glasses. This is vphone-cli's libvphonevisionosxr.c
  * (Copyright (c) 2026 @Lakr233, MIT, LICENSE.vphone-cli) with these changes:
  *   - it acts only while the kernel says that visionOS draws for the glasses (kern.axrpuck_glasses, bit 8), not by a marker file;
- *   - the head's pose comes from tools/puck_glassesd through the same shared memory;
+ *   - the head's pose comes from userspace/glassesd through the same shared memory;
  *   - the stamp of the pose a picture was drawn for goes to the picture's first pixels, where the kernel reads it for the glasses'
  *     pose header (package/AxrpuckDp.cpp) and that header covers it.
  *
@@ -2645,7 +2645,7 @@ static void vp_init_backboardd(void) {
     /* Before the GPU driver's first commit: with drawing on its own thread, the simulation's place in the GPU's queue for the next picture
      * must not hold back the end of this one (NativeMetal reads this). */
     if (vp_draw_apart()) setenv("NATIVE_METAL_RESERVATIONS_PER_THREAD", "1", 0);
-    /* Always: without a live head pose in the shared memory (tools/puck_glassesd clears it when it starts) the hooks change nothing. */
+    /* Always: without a live head pose in the shared memory (userspace/glassesd clears it when it starts) the hooks change nothing. */
     vp_try_swizzle_simulated_headset();
     vp_try_swizzle_natural_input_driver();
     vp_try_watch_pace();

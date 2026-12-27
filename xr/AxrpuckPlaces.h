@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the head was told to be for every pose, and where it is going: written by the program that feeds the poses
-// (tools/puck_glassesd/headfeed.c) behind the pose in the same page, read by wakeboardd's half of the library (AxrpuckMove.h). A picture
+// (userspace/glassesd/headfeed.c) behind the pose in the same page, read by wakeboardd's half of the library (AxrpuckMove.h). A picture
 // carries the time of the pose it was drawn for; past[] gives the place that went with it.
 #ifndef AXRPUCK_PLACES_H
 #define AXRPUCK_PLACES_H

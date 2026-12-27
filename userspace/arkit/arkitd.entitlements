@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>com.apple.arkitd</string>
+	<key>com.apple.private.iokit.sharedmemory.writable</key>
+	<true/>
+	<key>com.apple.private.sandbox.profile:embedded</key>
+	<string>arkitd</string>
+	<key>com.apple.private.security.no-container</key>
+	<true/>
+	<key>com.apple.private.tcc.events.subscriber</key>
+	<true/>
+	<key>com.apple.private.tcc.manager.access.modify</key>
+	<array>
+		<string>kTCCServiceHandTracking</string>
+	</array>
+	<key>com.apple.private.tcc.manager.access.read</key>
+	<array>
+		<string>kTCCServiceAll</string>
+	</array>
+	<key>com.apple.private.tcc.manager.check-by-audit-token</key>
+	<array>
+		<string>kTCCServiceHandTracking</string>
+		<string>kTCCServiceWorldSensing</string>
+		<string>kTCCServiceAccessoryTracking</string>
+		<string>kTCCServiceMainCamera</string>
+	</array>
+	<key>com.apple.private.tcc.manager.get-identity-for-credential</key>
+	<true/>
+	<key>com.apple.runningboard.process-state</key>
+	<true/>
+	<key>com.apple.security.exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/private/var/mobile/Library/Caches/puck-hands.shm</string>
+	</array>
+	<key>com.apple.security.exception.files.absolute-path.read-write</key>
+	<array>
+		<string>/dev/console</string>
+	</array>
+	<key>platform-application</key>
+	<true/>
+</dict>
+</plist>

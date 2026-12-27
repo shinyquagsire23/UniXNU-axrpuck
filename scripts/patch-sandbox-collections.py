@@ -22,7 +22,7 @@ identity, wakeboardd presents through the framebuffer, and Protobox refused it `
 IOMobileFramebuffer rule does not match the class either). The board has no paravirtual display.
 
 Two profiles lose their names: Protobox confines a program by the name of its file, and the service that talks to the board's glasses
-(tools/puck_glassesd in the bring-up repository) runs under the name of mtmergeprops, which only serves Apple's touch hardware and
+(userspace/glassesd) runs under the name of mtmergeprops, which only serves Apple's touch hardware and
 whose profile allows neither the network nor a timed wait. wifiFirmwareLoader loses its name for the same reason: the Wi-Fi supplicant
 (scripts/build-wifi-supplicant.sh) runs under it.
 

@@ -1,0 +1,63 @@
+--- a/src/backends/umetrack/umetrack_backend.cpp
++++ b/src/backends/umetrack/umetrack_backend.cpp
+@@ -73,6 +73,7 @@
+     Mat4 wrist;                                // head frame, includes the mirror for a right hand
+     std::array<Vec3, kLandmarks> seed_points{};  // MediaPipe landmarks for the first frame's crops
+     bool seeded = false;                        // first frame: crops from seed_points, no memory
++    bool second_side = false;                   // a guess tried again as the hand the detector did not say
+     bool guess = false;                         // started from Meta's box alone: hidden until the model is sure
+     std::array<float, 128> mv{};                // this frame's image features (Meta V32), for microgestures
+     bool mv_fresh = false;
+@@ -656,6 +657,14 @@
+                     // doubt_frames: each frame it lives costs a full tracking run. Not on its first run: a real hand
+                     // seeded from the guessed average pose can score low until the model has seen it twice.
+                     if (t.doubt >= doubt_frames_ || (t.frames >= 2 && t.existence < guess_reject_)) {
++                        // Puck: before giving the spot up, once as the other hand.
++                        if (guess_seeds_ && !t.second_side && !tracks_[1 - s].active && !(paused_ & (1 << (1 - s)))) {
++                            const std::array<Vec3, kMpJoints> mp = other_hand(t.seed_points);
++                            drop(s, "not this hand, trying the other");
++                            start_track(1 - s, mp);
++                            tracks_[1 - s].second_side = true;
++                            continue;
++                        }
+                         ++stats_.guesses_rejected;
+                         if (t.existence < guess_reject_) rest_spot(t);  // clearly no hand there (not just slow to be sure)
+                         drop(s, "Meta's model saw no hand at the detector's find");
+@@ -664,6 +673,8 @@
+                 }
+                 t.guess = false;
+                 ++stats_.guesses_kept;
++                if (t.second_side)
++                    std::fprintf(stderr, "fht-trackerd: umetrack: the detector's %s hand is the %s one\n", s ? "left" : "right", s ? "right" : "left");
+             }
+             bool bridge = false;
+             if (t.doubt >= doubt_frames_) {
+@@ -900,6 +911,14 @@
+                     side = other;
+                     ++stats_.relabels;
+                 }
++            }
++            // Puck: the detector's word for the side is only a guess. When it says the side that already follows a hand
++            // somewhere else, this is the other hand (Meta's model still has to agree).
++            if (guess_seeds_ && tracks_[side].active && !tracks_[1 - side].active && !(paused_ & (1 << (1 - side))) &&
++                tracks_[side].doubt < doubt_frames_ && distance(tracks_[side].mp[0], mp[0]) >= 0.10f &&
++                !same_spot(center_of(mp), center_of(tracks_[side].mp), world_cams(job->world_from_head))) {
++                mp = other_hand(mp);
++                side = 1 - side;
+             }
+             if (paused_ & (1 << side)) continue;  // holding a controller
+             bool replace = tracks_[side].active && tracks_[side].doubt >= doubt_frames_;
+@@ -1082,6 +1101,13 @@
+         last_ns_[side] = 0;
+     }
+ 
++    // The same find as the other hand: mirrored left to right as seen from the head, in place.
++    std::array<Vec3, kMpJoints> other_hand(std::array<Vec3, kMpJoints> mp) const {
++        const Vec3 c = center_of(mp);
++        const Vec3 n = normalize(cross(c - world_from_head_.position, mp[9] - mp[0]), {1, 0, 0});
++        for (Vec3& p : mp) p = p + n * (-2 * dot(p - c, n));
++        return mp;
++    }
+     static Vec3 center_of(const std::array<Vec3, kMpJoints>& m) {
+         Vec3 c{};
+         for (const Vec3& v : m) c = c + v;

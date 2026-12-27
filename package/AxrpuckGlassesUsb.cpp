@@ -37,7 +37,7 @@ extern "C" boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
 
 volatile uint32_t axrpuck_glasses_synced;
 
-// kern.axrpuck_glasses, for tools/puck_glassesd: 1 the clocks agree, 2 frames carry pose headers, 4 the head is tracked,
+// kern.axrpuck_glasses, for userspace/glassesd: 1 the clocks agree, 2 frames carry pose headers, 4 the head is tracked,
 // 8 visionOS draws an eye in each half. Writing a
 // number other than 0 says that somebody wears the glasses, which keeps the picture on a while longer.
 static int glassesState SYSCTL_HANDLER_ARGS {

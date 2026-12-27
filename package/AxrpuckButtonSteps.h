@@ -9,7 +9,7 @@ enum {BUTTON_HOME = 1, BUTTON_UP = 2, BUTTON_DOWN = 4, BUTTON_TOP = 8};
 /* visionOS's defaults for one Crown step: 0.375 % of the immersion range (RealityDialStep 0.00375), 0.5 % of the volume. Its dial display
  * (RealityNotifications, DialController in SurfBoardUI) applies them, and only once it is open, about 0.4 s after the step that opened it;
  * it closes about a second after the last one. It also ignores a turn of under 70 steps that lasts under a second, against a brushed Crown
- * (DialInitialRotationThreshold); tools/puck_glassesd sets that to 1, as no press is accidental. So a press with the display closed opens
+ * (DialInitialRotationThreshold); userspace/glassesd sets that to 1, as no press is accidental. So a press with the display closed opens
  * it, waits, and glides a tenth of the range, also when the button is let go before. */
 enum {
     BUTTON_POLL_MS = 8,

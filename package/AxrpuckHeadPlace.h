@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Where the head is, from the camera tracker's results (tools/puck_slam, about 30 a second and 80 ms old, at times 400), for every IMU
+// Where the head is, from the camera tracker's results (userspace/slam, about 30 a second and 80 ms old, at times 400), for every IMU
 // sample: on from the last result with what the accelerometer felt since, without a jump when the next one comes. (By the result's speed
 // alone, windows slid into place after each turn of the head: the IMU in the temple goes round the neck.) And the heading: the tracker sees
 // the room, so the gyro's slow drift about the vertical is turned back by it. World and head axes as in AxrpuckHeadTrack.h, metres. No C
