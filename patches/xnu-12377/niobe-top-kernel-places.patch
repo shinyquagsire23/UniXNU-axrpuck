@@ -1,0 +1,138 @@
+niobe: niobe-top=N also samples where the processors are inside the kernel, a second every report: with little free memory every system call
+took four times as long, and nothing else says where. DEVELOPMENT/DEBUG, arm64 only.
+
+--- a/osfmk/arm64/sleh.c	2026-12-26 18:09:46
++++ b/osfmk/arm64/sleh.c	2026-12-26 18:22:35
+@@ -3058,11 +3058,21 @@
+ 	exception_triage(exception, codes, numcodes);
+ 	__builtin_unreachable();
+ }
++
++#if DEVELOPMENT || DEBUG
++extern void niobe_kernel_sample(arm_saved_state_t *state);
++extern volatile uint32_t niobe_kernel_sampling;
++#endif
+ 
+ void
+ sleh_irq(arm_saved_state_t *state)
+ {
+ 	cpu_data_t * cdp __unused             = getCpuDatap();
++#if DEVELOPMENT || DEBUG
++	if (__improbable(niobe_kernel_sampling)) {
++		niobe_kernel_sample(state);
++	}
++#endif
+ #if MACH_ASSERT
+ 	int preemption_level = sleh_get_preemption_level();
+ #endif
+--- a/osfmk/kern/task.c	2026-12-26 18:09:46
++++ b/osfmk/kern/task.c	2026-12-26 18:09:57
+@@ -11073,8 +11073,100 @@
+ 	printf(" MiB\n");
+ }
+ 
++/*
++ * Where the processors are inside the kernel: for a second every report, each is interrupted 200 times and the interrupted place and its callers
++ * are counted. Code that runs with interrupts masked shows up where it takes them again. Addresses are relative to niobe_top_report, which is in
++ * the kernel's symbol table.
++ */
++enum { NIOBE_PLACES = 512, NIOBE_CALLERS = 5 };
++static struct niobe_place { uint32_t at[NIOBE_CALLERS]; uint32_t seen; } *niobe_places;
++static uint32_t niobe_user_samples, niobe_kernel_samples, niobe_idle_samples;
++static SIMPLE_LOCK_DECLARE(niobe_place_lock, 0);
+ void niobe_top_report(unsigned int shown);
++void niobe_kernel_sample(arm_saved_state_t *state);
++volatile uint32_t niobe_kernel_sampling;
+ void
++niobe_kernel_sample(arm_saved_state_t *state)
++{
++	const vm_offset_t from = (vm_offset_t)VM_KERNEL_STRIP_PTR(&niobe_top_report);
++	const vm_offset_t stack = current_thread()->kernel_stack;
++	uint32_t at[NIOBE_CALLERS] = {};
++	vm_offset_t fp = get_saved_state_fp(state);
++
++	if (current_thread()->state & TH_IDLE) {
++		os_atomic_inc(&niobe_idle_samples, relaxed);
++		return;
++	}
++	if (PSR64_IS_USER(get_saved_state_cpsr(state))) {
++		os_atomic_inc(&niobe_user_samples, relaxed);
++		return;
++	}
++	os_atomic_inc(&niobe_kernel_samples, relaxed);
++	at[0] = (uint32_t)(VM_KERNEL_STRIP_PTR(get_saved_state_pc(state)) - from);
++	at[1] = (uint32_t)(VM_KERNEL_STRIP_PTR(get_saved_state_lr(state)) - from);
++	for (unsigned int k = 2; k < NIOBE_CALLERS; k++) {
++		if (stack == 0 || fp < stack || fp + 16 > stack + kernel_stack_size || (fp & 7) != 0) {
++			break;
++		}
++		at[k] = (uint32_t)(VM_KERNEL_STRIP_PTR(((vm_offset_t *)fp)[1]) - from);
++		fp = ((vm_offset_t *)fp)[0];
++	}
++	simple_lock(&niobe_place_lock, LCK_GRP_NULL);
++	for (unsigned int k = 0; k < NIOBE_PLACES; k++) {
++		if (niobe_places[k].seen == 0) {
++			memcpy(niobe_places[k].at, at, sizeof(at));
++		} else if (memcmp(niobe_places[k].at, at, sizeof(at)) != 0) {
++			continue;
++		}
++		niobe_places[k].seen++;
++		break;
++	}
++	simple_unlock(&niobe_place_lock);
++}
++
++static void
++niobe_top_kernel(void)
++{
++	if (niobe_places == NULL) {
++		niobe_places = kalloc_data(sizeof(*niobe_places) * NIOBE_PLACES, Z_WAITOK);
++	}
++	if (niobe_places == NULL) {
++		return;
++	}
++	bzero(niobe_places, sizeof(*niobe_places) * NIOBE_PLACES);
++	niobe_user_samples = niobe_kernel_samples = niobe_idle_samples = 0;
++	niobe_kernel_sampling = 1;
++	for (unsigned int k = 0; k < 200; k++) {
++		for (unsigned int c = 0; c < MAX_CPUS; c++) {
++			const processor_t processor = processor_array[c];
++			if (processor != PROCESSOR_NULL && processor != current_processor() && processor->state == PROCESSOR_RUNNING) {
++				cause_ast_check(processor);
++			}
++		}
++		delay_for_interval(5, NSEC_PER_MSEC);
++	}
++	niobe_kernel_sampling = 0;
++	delay_for_interval(5, NSEC_PER_MSEC);
++	printf("niobe kernel: %u samples user, %u kernel, %u idle\n", niobe_user_samples, niobe_kernel_samples, niobe_idle_samples);
++	for (unsigned int shown = 0; shown < 14; shown++) {
++		unsigned int best = 0;
++
++		for (unsigned int k = 1; k < NIOBE_PLACES; k++) {
++			if (niobe_places[k].seen > niobe_places[best].seen) {
++				best = k;
++			}
++		}
++		if (niobe_places[best].seen == 0) {
++			break;
++		}
++		printf("niobe kernel: %u at %d %d %d %d %d\n", niobe_places[best].seen, (int)niobe_places[best].at[0], (int)niobe_places[best].at[1],
++		    (int)niobe_places[best].at[2], (int)niobe_places[best].at[3], (int)niobe_places[best].at[4]);
++		niobe_places[best].seen = 0;
++	}
++}
++
++void niobe_top_report(unsigned int shown);
++void
+ niobe_top_report(unsigned int shown)
+ {
+ 	enum { NIOBE_TOP_MAX = 4096 };
+@@ -11177,6 +11269,7 @@
+ 	before_at = at;
+ 	niobe_top_memory(shown);
+ 	niobe_top_paging();
++	niobe_top_kernel();
+ }
+ 
+ /*

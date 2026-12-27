@@ -1,0 +1,89 @@
+niobe: wait for TLB invalidations once per call instead of once per page. MADV_FREE_REUSABLE cleared the referenced and modified state of every
+page with an invalidation and a "dsb ish" of its own, and touching the page again took another one. With many programs open those waits took up
+to 0.7 of a processor in the head tracker and 1.0 in backboardd. The ranged clear works without ranged invalidation instructions too, and an
+entry whose access flag was clear cannot be in a TLB.
+
+--- a/osfmk/arm/pmap/pmap.c	2026-12-26 18:53:23
++++ b/osfmk/arm/pmap/pmap.c	2026-12-26 18:53:37
+@@ -1194,7 +1194,6 @@
+ 	int options,
+ 	void *arg), PHYS_ATTRIBUTE_CLEAR_INDEX);
+ 
+-#if __ARM_RANGE_TLBI__
+ PMAP_SUPPORT_PROTOTYPES(
+ 	vm_map_address_t,
+ 	phys_attribute_clear_range, (pmap_t pmap,
+@@ -1202,7 +1201,6 @@
+ 	vm_map_address_t end,
+ 	unsigned int bits,
+ 	unsigned int options), PHYS_ATTRIBUTE_CLEAR_RANGE_INDEX);
+-#endif /* __ARM_RANGE_TLBI__ */
+ 
+ 
+ PMAP_SUPPORT_PROTOTYPES(
+@@ -7460,7 +7458,6 @@
+ 	phys_attribute_clear_with_flush_range(pn, bits, options, arg, NULL);
+ }
+ 
+-#if __ARM_RANGE_TLBI__
+ MARK_AS_PMAP_TEXT static vm_map_address_t
+ phys_attribute_clear_twig_internal(
+ 	pmap_t pmap,
+@@ -7588,7 +7585,6 @@
+ 
+ 	PMAP_TRACE(3, PMAP_CODE(PMAP__ATTRIBUTE_CLEAR_RANGE) | DBG_FUNC_END);
+ }
+-#endif /* __ARM_RANGE_TLBI__ */
+ 
+ static void
+ phys_attribute_clear(
+@@ -7794,24 +7790,14 @@
+ 	unsigned int mask __unused,
+ 	unsigned int options __unused)
+ {
+-#if __ARM_RANGE_TLBI__
++	/*
++	 * Without ranged TLB invalidation this still pays: one invalidation is issued per page (or one for the whole address space, for many
++	 * pages) and waited for once, instead of once per page.
++	 */
+ 	unsigned int    bits;
+ 	bits = pmap_clear_refmod_mask_to_modified_bits(mask);
+ 	phys_attribute_clear_range(pmap, start, end, bits, options);
+ 	return true;
+-#else /* __ARM_RANGE_TLBI__ */
+-#pragma unused(pmap, start, end, mask, options)
+-	/*
+-	 * This operation allows the VM to bulk modify refmod bits on a virtually
+-	 * contiguous range of addresses. This is large performance improvement on
+-	 * platforms that support ranged tlbi instructions. But on older platforms,
+-	 * we can only flush per-page or the entire asid. So we currently
+-	 * only support this operation on platforms that support ranged tlbi.
+-	 * instructions. On other platforms, we require that
+-	 * the VM modify the bits on a per-page basis.
+-	 */
+-	return false;
+-#endif /* __ARM_RANGE_TLBI__ */
+ }
+ 
+ void
+@@ -8544,7 +8530,9 @@
+ 
+ 		assert(spte != ARM_PTE_EMPTY);
+ 		if (spte != tmplate) {
+-			if ((spte & (~ARM_PTE_WRITEABLE)) != (tmplate & (~ARM_PTE_WRITEABLE))) {
++			/* An entry without the access flag is never held in a TLB, so there is nothing to invalidate. */
++			if ((spte & ARM_PTE_AF) &&
++			    (spte & (~ARM_PTE_WRITEABLE)) != (tmplate & (~ARM_PTE_WRITEABLE))) {
+ #ifdef ARM_PTE_FF_MARKER
+ 				assert(!(spte & ARM_PTE_FF_MARKER));
+ 				tmplate |= ARM_PTE_FF_MARKER;
+@@ -8569,6 +8557,9 @@
+ 	}
+ 
+ 	if (!tlb_flush_needed) {
++		if (result) {
++			FLUSH_PTE_STRONG();
++		}
+ 		goto cff_finish;
+ 	}
+ 
