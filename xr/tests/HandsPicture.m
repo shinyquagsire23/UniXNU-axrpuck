@@ -22,18 +22,18 @@ int main(int argc, char **argv) {@autoreleasepool {
     // Behind the head, far beside it, or not a number: not drawn.
     axrpuck_hand_model_t bad = hand;
     for (int j = 0; j < AXRPUCK_HANDS_JOINTS; j++) bad.joint[j][2] = 0.4f;
-    CHECK(!axrpuck_hand_look(&bad, &view, kSide, kTangents, W, 1, &seen));
+    CHECK(!axrpuck_hand_look(&bad, false, &view, kSide, kTangents, W, 1, &seen));
     for (int j = 0; j < AXRPUCK_HANDS_JOINTS; j++) {bad.joint[j][2] = -0.4f; bad.joint[j][0] = 3;}
-    CHECK(!axrpuck_hand_look(&bad, &view, kSide, kTangents, W, 1, &seen));
+    CHECK(!axrpuck_hand_look(&bad, false, &view, kSide, kTangents, W, 1, &seen));
     bad = hand; bad.joint[9][1] = NAN; bad.joint[9][2] = NAN;
-    CHECK(!axrpuck_hand_look(&bad, &view, kSide, kTangents, W, 1, &seen));
+    CHECK(!axrpuck_hand_look(&bad, false, &view, kSide, kTangents, W, 1, &seen));
     // The same from a head that is elsewhere and turned, with the hand along.
     axrpuck_view turned = {{0, sinf(0.4f), 0, cosf(0.4f)}, {1, 2, 3}};
     axrpuck_hand_model_t along = hand; axrpuck_hand_seen again;
     float m[3][3]; axrpuck_view_matrix(turned.q, m);
     for (int j = 0; j < AXRPUCK_HANDS_JOINTS; j++) for (int i = 0; i < 3; i++) along.joint[j][i] = turned.p[i] + m[i][0] * hand.joint[j][0] + m[i][1] * hand.joint[j][1] + m[i][2] * hand.joint[j][2];
-    const uint32_t cells = axrpuck_hand_look(&hand, &view, kSide, kTangents, W, 1, &seen);
-    CHECK(cells && axrpuck_hand_look(&along, &turned, kSide, kTangents, W, 1, &again));
+    const uint32_t cells = axrpuck_hand_look(&hand, false, &view, kSide, kTangents, W, 1, &seen);
+    CHECK(cells && axrpuck_hand_look(&along, false, &turned, kSide, kTangents, W, 1, &again));
     for (size_t i = 0; i < offsetof(axrpuck_hand_seen, cell) / 4; i++) CHECK(fabsf(((float *)&seen)[i] - ((float *)&again)[i]) < 1e-4f);
 
     uint8_t *picture = calloc(W * H, 4), *got = malloc(W * H * 4); float *z = calloc(W * H, 4);
@@ -86,27 +86,27 @@ int main(int argc, char **argv) {@autoreleasepool {
     if (buffer.error) {NSLog(@"%@", buffer.error); return 2;}
     [to getBytes:got bytesPerRow:W * 4 fromRegion:all mipmapLevel:0];
     int bones = 0;
-    for (uint32_t i = 0; i < cells; i++) bones += __builtin_popcount(seen.cell[i][0]);
-    printf("HandsPicture: %u cells with %.1f bones\n", cells, (double)bones / cells);
+    for (uint32_t i = 0; i < cells; i++) bones += __builtin_popcount(seen.cell[i].bones) + __builtin_popcount(seen.cell[i].sticks) + __builtin_popcount(seen.cell[i].balls);
+    printf("HandsPicture: %u cells with %.1f parts\n", cells, (double)bones / cells);
     if (argc > 2) {
         NSMutableData *d = [NSMutableData dataWithBytes:"P6 1920 1200 255\n" length:17];
         for (int i = 0; i < W * H; i++) [d appendBytes:got + 4 * i length:3];
         [d writeToFile:@(argv[2]) atomically:NO];
     }
-    // Every joint shows the hand, unless the plate is before it.
-    int shown = 0, hidden = 0;
+    // No key shines through at any joint, and most show their red ball (a finger that points away has a stick before some), but for those behind the plate.
+    int shown = 0, hidden = 0, red = 0;
     for (int j = 1; j < AXRPUCK_HANDS_JOINTS; j++) {
         const float *const p = hand.joint[j], x = ((p[0] - kSide) / -p[2] + 0.75f) / 1.5f * W, y = (0.47f - p[1] / -p[2]) / 0.94f * H;
         if (x < 2 || y < 2 || x > W - 3 || y > H - 3) continue;
         const uint8_t *const was = picture + 4 * ((int)y * W + (int)x), *const is = got + 4 * ((int)y * W + (int)x);
         const bool plate = was[2] == 200, same = abs(is[0] - was[0]) < 4 && abs(is[2] - was[2]) < 4;
-        if (plate) {CHECK(same); hidden++;} else {CHECK(!same && is[2] >= is[0] && is[0] > 70 && is[0] < 110 && is[3] == 255); shown++;}
+        if (plate) {CHECK(same); hidden++;} else {CHECK(is[3] == 255 && is[1] < 200); shown++; red += is[0] > 120 && is[0] > 2 * is[2];}
     }
     int outside = 0;
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (x < seen.rect[0] * W - 1 || x > seen.rect[2] * W + 1 || y < seen.rect[1] * H - 1 || y > seen.rect[3] * H + 1)
         outside += memcmp(got + 4 * (y * W + x), picture + 4 * (y * W + x), 3) != 0;
-    printf("HandsPicture: %d joints shown, %d behind the plate, %d pixels changed elsewhere\n", shown, hidden, outside);
-    CHECK(shown >= 12 && hidden >= 3 && !outside);
+    printf("HandsPicture: %d joints shown, %d of them red, %d behind the plate, %d pixels changed elsewhere\n", shown, red, hidden, outside);
+    CHECK(shown >= 12 && red >= 11 && hidden >= 3 && !outside);
     puts("HandsPicture passed");
     return 0;
 }}

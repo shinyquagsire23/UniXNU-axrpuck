@@ -80,60 +80,77 @@ fragment float4 move_##n(Corner in [[stage_in]], constant Moves &m [[buffer(0)]]
 }
 MOVE(1) MOVE(2) MOVE(3) MOVE(4) MOVE(5)
 
-// AxrpuckHands.h: a hand over all that, but behind what is nearer.
-struct Bone {float4 a, b;};     // the ends in the eye's axes, w: their radii
-struct Hand {float4 rect, view, how; Bone bone[28]; uint2 cell[12 * 8];};      // cell: a bit for each bone near it, and which part of rect
+// AxrpuckHands.h: a hand over all that, but behind what is nearer. First its own shape, which is black, then sticks and balls on it.
+struct Cell {uint bones, sticks, balls, part;};
+struct Hand {float4 rect, view, how, ball, joint[26]; float size[28]; uint pair[52]; Cell cell[12 * 8];};
 struct Part {
     float4 position [[position]];
     float2 uv;
-    uint near [[flat]];
+    uint bones [[flat]], sticks [[flat]], balls [[flat]];
 };
 vertex Part hands_vertex(uint i [[vertex_id]], uint n [[instance_id]], constant Hand &h [[buffer(0)]]) {    // a strip of two triangles for each cell
-    const uint2 cell = h.cell[n];
-    const float2 uv = mix(h.rect.xy, h.rect.zw, float2(cell.y % 12 + (i & 1), cell.y / 12 + (i >> 1)) / float2(12, 8));
-    return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv, cell.x};
+    constant Cell &cell = h.cell[n];
+    const float2 uv = mix(h.rect.xy, h.rect.zw, float2(cell.part % 12 + (i & 1), cell.part / 12 + (i >> 1)) / float2(12, 8));
+    return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv, cell.bones, cell.sticks, cell.balls};
+}
+struct Hits {float4 first, second; float near, next;};  // the two nearest things here: light and how much of the pixel, and their distances
+static void hit(thread Hits &h, float at, float covers, float3 colour, float3 normal) {
+    const float light = 0.25f + 0.75f * saturate(dot(normal, float3(0.18f, 0.55f, 0.815f)));       // from above, behind the wearer
+    const float4 c = float4(colour * light, 1) * covers;
+    if (at < h.near) h.second = h.first, h.next = h.near, h.first = c, h.near = at;
+    else if (at < h.next) h.second = c, h.next = at;
 }
 fragment float4 hands_fragment(Part in [[stage_in]], constant Moves &m [[buffer(0)]], constant Hand &h [[buffer(1)]],
                                array<texture2d<float>, 5> depth [[texture(5)]]) {
     const float3 ray = normalize(float3(h.view.x + in.uv.x * h.view.z, h.view.y - in.uv.y * h.view.w, -1));
-    float covered = 0, nearest = 1e6f, all = 0;
-    float3 facing = 0;
-    for (uint left = in.near; left; left &= left - 1) {
-        const uint i = ctz(left);
-        const float3 a = h.bone[i].a.xyz, along = h.bone[i].b.xyz - a;
+    float shape = 0, nearest = 1e6f;
+    for (uint left = in.bones; left; left &= left - 1) {
+        const uint pair = h.pair[ctz(left)];
+        const float4 one = h.joint[pair & 255], two = h.joint[pair >> 8];
         // The two places closest to each other, on the bone's axis and on the ray.
+        const float3 a = one.xyz, along = two.xyz - a;
         const float b = dot(ray, along), c = max(dot(along, along), 1e-8f), d = dot(ray, a), e = dot(along, a);
         const float u = saturate((b * d - e) / max(c - b * b, 1e-3f * c));
         const float3 axis = a + u * along;
-        const float s = dot(ray, axis), size = mix(h.bone[i].a.w, h.bone[i].b.w, u);
-        const float3 off = ray * s - axis;
-        const float beside = length(off), inside = saturate(0.5f + (size - beside) / (h.how.y * s));
+        const float s = dot(ray, axis), size = mix(one.w, two.w, u), beside = length(ray * s - axis);
+        const float inside = saturate(0.5f + (size - beside) / (h.how.y * s));
         if (inside <= 0) continue;
-        const float up = sqrt(max(size * size - beside * beside, 0.0f)), front = s - up;
-        covered = max(covered, inside);
-        if (front < nearest) {      // the nearest one counts, with soft folds where two meet
-            const float less = exp(max((front - nearest) * 700, -80.0f));
-            facing *= less;
-            all *= less;
-            nearest = front;
-        }
-        const float weight = inside * exp(max((nearest - front) * 700, -80.0f));
-        facing += weight * (off - ray * up) / size;
-        all += weight;
+        shape = max(shape, inside);
+        nearest = min(nearest, s - sqrt(max(size * size - beside * beside, 0.0f)));
     }
-    if (covered <= 0) discard_fragment();
-    const float ahead = nearest * -ray.z;
+    Hits hits = {float4(0), float4(0), 1e6f, 1e6f};
+    for (uint left = in.sticks; left; left &= left - 1) {       // their ends are inside of balls
+        const uint pair = h.pair[28 + ctz(left)];
+        const float3 a = h.joint[pair & 255].xyz, way = h.joint[pair >> 8].xyz - a;
+        const float along = length(way), size = h.how.z;
+        const float3 axis = way / max(along, 1e-5f), r = ray - axis * dot(ray, axis), o = axis * dot(a, axis) - a;
+        const float rr = max(dot(r, r), 1e-6f), ro = dot(r, o), beside = sqrt(max(dot(o, o) - ro * ro / rr, 0.0f));
+        const float s = (-ro - sqrt(max(size * size - beside * beside, 0.0f) * rr)) / rr, place = dot(ray * s - a, axis);
+        const float inside = saturate(0.5f + (size - beside) / (h.how.y * max(s, 0.01f)));
+        if (inside > 0 && s > 0 && place > 0 && place < along) hit(hits, s, inside, float3(0.30f, 0.33f, 0.38f), (o + r * s) / size);
+    }
+    for (uint left = in.balls; left; left &= left - 1) {
+        const uint j = ctz(left);
+        const float3 centre = h.joint[j].xyz;
+        const float size = h.size[j], s = dot(ray, centre), beside = length(ray * s - centre), inside = saturate(0.5f + (size - beside) / (h.how.y * s));
+        const float at = s - sqrt(max(size * size - beside * beside, 0.0f));
+        if (inside > 0) hit(hits, at, inside, h.ball.rgb, (ray * at - centre) / size);
+    }
+    float4 drawn = hits.first + hits.second * (1 - hits.first.a);
+    if (shape <= 0 && drawn.a <= 0) discard_fragment();
+    const float2 ahead = float2(nearest, hits.near) * -ray.z;
     for (int n = 0; n < int(m.how.y); ++n) {
         constant Layer &l = m.layer[n];
         const float3 p = float3(in.uv, 1);
         const float3 far = float3(dot(l.at[0].xyz, p), dot(l.at[1].xyz, p), dot(l.at[2].xyz, p));
         float2 from;
         const float d = l.at[2].w >= 0 && far.z > 0 ? looked_up(l, depth[n], far, from) : 0;
-        if (d > 0) covered *= 1 - l.at[0].w * smoothstep(0.015f, 0.03f, ahead - d);     // a finger goes a little into what it presses
+        if (d <= 0) continue;
+        const float2 seen = 1 - l.at[0].w * smoothstep(0.015f, 0.03f, ahead - d);      // a finger goes a little into what it presses
+        shape *= seen.x;
+        drawn *= seen.y;
     }
-    const float light = saturate(-dot(facing / max(all, 1e-6f), ray));
-    // Dim, for the real hand is seen through it. This is light: the picture is an sRGB one.
-    return float4(float3(0.105f, 0.112f, 0.130f) * (0.2f + 0.8f * light), 1) * (covered * h.how.x);
+    return (drawn + float4(0, 0, 0, shape) * (1 - drawn.a)) * h.how.x;      // light: the picture is an sRGB one
 }
 
 // AxrpuckRoomDraw.h: one layer as seen from the camera, 5 cm from the eye that drew it. A hand's joints are 150 pixels elsewhere then, too far

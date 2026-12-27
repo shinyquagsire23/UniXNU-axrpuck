@@ -298,14 +298,21 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
     if (encoder) {
         const bool hands = vp_hands_now(vp_ticks_to_ns(mach_absolute_time())) &&
             vp_move_blended(&s_move.hands, &s_move.hands_failed, "hands_vertex", "hands_fragment", "hands");
+        float away[2] = {0, 0};
+        for (int i = 0; i < 2 && hands; i++) for (int k = 0; k < 3; k++) {
+            const float d = s_hands.hand[i].joint[0][k] - plan->shown.p[k];
+            away[i] += d * d;
+        }
+        const int farther = away[1] > away[0];
         for (uint32_t eye = 0; eye < 2u; eye++) {
             ((void (*)(id, SEL, vp_mtl_viewport_t))objc_msgSend)(encoder, sel_registerName("setViewport:"),
                                                                  (vp_mtl_viewport_t){eye * (double)(width / 2), 0, (double)(width / 2), (double)height, 0, 1});
             vp_set_id(encoder, "setRenderPipelineState:", s_move.pipeline[count - 1]);
             vp_move_draw(encoder, &moves[eye], pictures[eye], depths[eye], count);
-            for (int i = 0; i < 2 && hands; i++) {      // not in recordings: those have the room's picture with the hands themselves
+            for (int n = 0; n < 2 && hands; n++) {      // the farther one first; not in recordings: those have the room's picture with the hands themselves
+                const int i = n ^ farther;
                 axrpuck_hand_seen seen;
-                const uint32_t cells = s_hands.opacity[i] <= 0 ? 0 : axrpuck_hand_look(&s_hands.hand[i], &plan->shown, (eye ? 0.5f : -0.5f) * VPHONE_OPENXR_DEFAULT_IPD_M,
+                const uint32_t cells = s_hands.opacity[i] <= 0 ? 0 : axrpuck_hand_look(&s_hands.hand[i], i == 0, &plan->shown, (eye ? 0.5f : -0.5f) * VPHONE_OPENXR_DEFAULT_IPD_M,
                                                                   eye ? s_cur_right_tangents : s_cur_left_tangents, (float)(width / 2), s_hands.opacity[i], &seen);
                 if (!cells) continue;
                 void (*const bytes)(id, SEL, const void *, uintptr_t, uintptr_t) = (void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend;
