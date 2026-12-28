@@ -13,9 +13,9 @@ static const unsigned char s_move_lib[] = {
 #include "AxrpuckMoveLib.inc"
 };
 static struct {
-    id device, library, pipeline[5], seat, hands;       // over what is there. seat: one layer from the camera's place; hands: AxrpuckHands.h
+    id device, library, pipeline[5], seat, hands, holes;    // over what is there. seat: one layer from the camera's place; hands: AxrpuckHands.h; holes: the same, for recordings
     uintptr_t format;
-    bool failed, seat_failed, hands_failed;
+    bool failed, seat_failed, hands_failed, holes_failed;
 } s_move;
 typedef struct {bool ready, moves; uint32_t mode; vphone_openxr_frame_stamp_t stamp; axrpuck_view drawn[5]; bool known[5], placed[5]; axrpuck_view shown;} vp_move_plan_t;
 static struct {bool valid, placed; uint64_t frame; float p[3];} s_move_told[5];
@@ -81,7 +81,8 @@ static bool vp_move_pipelines(id device, uintptr_t format) {
     if (vertex) objc_release(vertex);
     if (s_move.seat) objc_release(s_move.seat);
     if (s_move.hands) objc_release(s_move.hands);
-    s_move.seat = s_move.hands = nil;
+    if (s_move.holes) objc_release(s_move.holes);
+    s_move.seat = s_move.hands = s_move.holes = nil;
     s_move.format = format;
     s_move.failed = !ok;
     if (ok) vp_xr_log("move: ready, format %lu", (unsigned long)format);
@@ -138,7 +139,7 @@ static void vp_move_draw(id encoder, const axrpuck_moves *moves, const id *pictu
         if (depths[n]) ((void (*)(id, SEL, id, uintptr_t))objc_msgSend)(encoder, sel_registerName("setFragmentTexture:atIndex:"), depths[n], 5 + n);
     ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3);
 }
-static bool vp_move_blended(id *pipeline, bool *failed, const char *corners, const char *colours, const char *what) {
+static bool vp_move_blended(id *pipeline, bool *failed, const char *corners, const char *colours, bool holes, const char *what) {
     if (*pipeline) return true;
     if (*failed || !s_move.library) return false;
     id error = nil;
@@ -151,7 +152,7 @@ static bool vp_move_blended(id *pipeline, bool *failed, const char *corners, con
     vp_set_u(colour, "setPixelFormat:", s_move.format);
     vp_set_u(colour, "setBlendingEnabled:", 1);
     vp_set_u(colour, "setSourceRGBBlendFactor:", 1 /* one */);
-    vp_set_u(colour, "setSourceAlphaBlendFactor:", 1);
+    vp_set_u(colour, "setSourceAlphaBlendFactor:", holes ? 0 : 1);
     vp_set_u(colour, "setDestinationRGBBlendFactor:", 5 /* one minus source alpha */);
     vp_set_u(colour, "setDestinationAlphaBlendFactor:", 5);
     if (vertex && fragment) *pipeline = ((id (*)(id, SEL, id, id *))objc_msgSend)(s_move.device, sel_registerName("newRenderPipelineStateWithDescriptor:error:"), d, &error);
@@ -162,9 +163,29 @@ static bool vp_move_blended(id *pipeline, bool *failed, const char *corners, con
     vp_xr_log("move: %s %s %s", what, *pipeline ? "ready" : "not possible", error ? vp_error_text(error) : "");
     return *pipeline != nil;
 }
+// The hands over what `encoder` has drawn, the farther one first. holes, for recordings: what is black, and so nothing in the glasses, lets the
+// room's picture through, which has the hand itself; the sticks and balls are light on top of that, as they are for the wearer.
+static void vp_hands_draw(id encoder, id pipeline, const axrpuck_view *shown, float side, const float tangents[4], float width) {
+    void (*const bytes)(id, SEL, const void *, uintptr_t, uintptr_t) = (void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend;
+    float away[2] = {0, 0};
+    for (int i = 0; i < 2; i++) for (int k = 0; k < 3; k++) {
+        const float d = s_hands.hand[i].joint[0][k] - shown->p[k];
+        away[i] += d * d;
+    }
+    for (int n = 0; n < 2; n++) {
+        const int i = n ^ (away[1] > away[0]);
+        axrpuck_hand_seen seen;
+        const uint32_t cells = s_hands.opacity[i] <= 0 ? 0 : axrpuck_hand_look(&s_hands.hand[i], i == 0, shown, side, tangents, width, s_hands.opacity[i], &seen);
+        if (!cells) continue;
+        vp_set_id(encoder, "setRenderPipelineState:", pipeline);
+        bytes(encoder, sel_registerName("setVertexBytes:length:atIndex:"), &seen, sizeof seen, 0);
+        bytes(encoder, sel_registerName("setFragmentBytes:length:atIndex:"), &seen, sizeof seen, 1);
+        ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4 /* strips */, 0, 4, cells);
+    }
+}
 // The right eye's picture again, into `to` (of the composite's format), with the eye at `seat` (axrpuck_view_from) and a view of `tangents`. False: not possible.
 static bool vp_move_again(id commands, id to, const float seat[3], const float tangents[4]) {
-    if (!s_move_last.valid || !vp_move_blended(&s_move.seat, &s_move.seat_failed, "move_vertex", "seat_fragment", "from the camera's place")) return false;
+    if (!s_move_last.valid || !vp_move_blended(&s_move.seat, &s_move.seat_failed, "move_vertex", "seat_fragment", false, "from the camera's place")) return false;
     const float side = 0.5f * s_cur_ipd_m;
     const axrpuck_view shown[2] = {axrpuck_view_from(&s_move_last.shown, -side, seat), axrpuck_view_from(&s_move_last.shown, side, seat)};
     id pass = vp_send((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
@@ -195,6 +216,12 @@ static bool vp_move_again(id commands, id to, const float seat[3], const float t
             if (s_move_last.depths[eye][n]) texture(encoder, sel_registerName("setFragmentTexture:atIndex:"), s_move_last.depths[eye][n], at + 1);
         }
         ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3);
+    }
+    if ((s_hands.opacity[0] > 0 || s_hands.opacity[1] > 0) && vp_move_blended(&s_move.holes, &s_move.holes_failed, "hands_vertex", "hands_fragment", true, "hands in recordings")) {
+        // In front of everything: from here the tries of hands_fragment do not find what is nearer.
+        static const axrpuck_moves none;
+        bytes(encoder, sel_registerName("setFragmentBytes:length:atIndex:"), &none, sizeof none, 0);
+        vp_hands_draw(encoder, s_move.holes, &shown[1], side, tangents, (float)((uintptr_t (*)(id, SEL))objc_msgSend)(to, s_sel_width));
     }
     ((void (*)(id, SEL))objc_msgSend)(encoder, s_sel_endEncoding);
     return true;
@@ -297,30 +324,13 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
     id encoder = commands && colour ? ((id (*)(id, SEL, id))objc_msgSend)(commands, sel_registerName("renderCommandEncoderWithDescriptor:"), pass) : nil;
     if (encoder) {
         const bool hands = vp_hands_now(vp_ticks_to_ns(mach_absolute_time())) &&
-            vp_move_blended(&s_move.hands, &s_move.hands_failed, "hands_vertex", "hands_fragment", "hands");
-        float away[2] = {0, 0};
-        for (int i = 0; i < 2 && hands; i++) for (int k = 0; k < 3; k++) {
-            const float d = s_hands.hand[i].joint[0][k] - plan->shown.p[k];
-            away[i] += d * d;
-        }
-        const int farther = away[1] > away[0];
+            vp_move_blended(&s_move.hands, &s_move.hands_failed, "hands_vertex", "hands_fragment", false, "hands");
         for (uint32_t eye = 0; eye < 2u; eye++) {
             ((void (*)(id, SEL, vp_mtl_viewport_t))objc_msgSend)(encoder, sel_registerName("setViewport:"),
                                                                  (vp_mtl_viewport_t){eye * (double)(width / 2), 0, (double)(width / 2), (double)height, 0, 1});
             vp_set_id(encoder, "setRenderPipelineState:", s_move.pipeline[count - 1]);
             vp_move_draw(encoder, &moves[eye], pictures[eye], depths[eye], count);
-            for (int n = 0; n < 2 && hands; n++) {      // the farther one first; not in recordings: those have the room's picture with the hands themselves
-                const int i = n ^ farther;
-                axrpuck_hand_seen seen;
-                const uint32_t cells = s_hands.opacity[i] <= 0 ? 0 : axrpuck_hand_look(&s_hands.hand[i], i == 0, &plan->shown, (eye ? 0.5f : -0.5f) * s_cur_ipd_m,
-                                                                  eye ? s_cur_right_tangents : s_cur_left_tangents, (float)(width / 2), s_hands.opacity[i], &seen);
-                if (!cells) continue;
-                void (*const bytes)(id, SEL, const void *, uintptr_t, uintptr_t) = (void (*)(id, SEL, const void *, uintptr_t, uintptr_t))objc_msgSend;
-                vp_set_id(encoder, "setRenderPipelineState:", s_move.hands);
-                bytes(encoder, sel_registerName("setVertexBytes:length:atIndex:"), &seen, sizeof seen, 0);
-                bytes(encoder, sel_registerName("setFragmentBytes:length:atIndex:"), &seen, sizeof seen, 1);
-                ((void (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))objc_msgSend)(encoder, sel_registerName("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4 /* strips */, 0, 4, cells);
-            }
+            if (hands) vp_hands_draw(encoder, s_move.hands, &plan->shown, (eye ? 0.5f : -0.5f) * s_cur_ipd_m, eye ? s_cur_right_tangents : s_cur_left_tangents, (float)(width / 2));
         }
         ((void (*)(id, SEL))objc_msgSend)(encoder, s_sel_endEncoding);
         memcpy(s_move_last.moves, moves, sizeof moves);

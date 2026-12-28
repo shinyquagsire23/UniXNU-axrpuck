@@ -155,6 +155,7 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckCursor.h", result = "The gaze's and the pointer's rings in half transparent white. Seen on the puck on 2026-12-28 (v578): both light, the window shows through; they were black before, for want of a light source." },
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "Black for want of use, visionOS is told a sixth of the refreshes, 12 a second." },
   { kind = "source", reference = "xr/AxrpuckXr.c", result = "Says every ten seconds how many pictures of a layer had no known head pose, if there were any." },
+  { kind = "source", reference = "xr/AxrpuckMove.h", result = "Screenshots and recordings have the drawn hands too, and what is black in them lets the room's picture through. Seen on 2026-12-28 with a made-up hand in a screenshot, in the same shape as on the display; xr/tests/HandsPicture.m checks it on the Mac." },
 ]
 
 [[area]]

@@ -62,12 +62,13 @@ int main(int argc, char **argv) {@autoreleasepool {
     axrpuck_moves moves = {.how = {0, 1}}; axrpuck_layer *const l = &moves.layer[0];
     axrpuck_layer_move(&view, &view, kSide, kTangents, 0, l);
     l->at[0][3] = 1; l->at[1][3] = 1; l->at[2][3] = 0; l->depth[1] = kNear; l->depth[2] = 1; l->guess[0] = 1; l->guess[1] = 2; l->guess[2] = W / STEP; l->guess[3] = H / STEP;
-    id<MTLRenderPipelineState> state[2];
-    for (int k = 0; k < 2; k++) {
+    id<MTLRenderPipelineState> state[3];     // the last one for recordings: black lets the room through
+    for (int k = 0; k < 3; k++) {
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = [library newFunctionWithName:k ? @"hands_vertex" : @"move_vertex"]; d.fragmentFunction = [library newFunctionWithName:k ? @"hands_fragment" : @"move_1"];
-        MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0]; c.pixelFormat = to.pixelFormat; c.blendingEnabled = k;
+        MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0]; c.pixelFormat = to.pixelFormat; c.blendingEnabled = k > 0;
         c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = MTLBlendFactorOne; c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        if (k == 2) c.sourceAlphaBlendFactor = MTLBlendFactorZero;
         if (!(state[k] = [device newRenderPipelineStateWithDescriptor:d error:&error])) {NSLog(@"%@", error); return 2;}
     }
     id<MTLCommandBuffer> buffer = [[device newCommandQueue] commandBuffer];
@@ -107,6 +108,24 @@ int main(int argc, char **argv) {@autoreleasepool {
         outside += memcmp(got + 4 * (y * W + x), picture + 4 * (y * W + x), 3) != 0;
     printf("HandsPicture: %d joints shown, %d of them red, %d behind the plate, %d pixels changed elsewhere\n", shown, red, hidden, outside);
     CHECK(shown >= 12 && red >= 11 && hidden >= 3 && !outside);
+    static const axrpuck_moves none;
+    buffer = [[device newCommandQueue] commandBuffer];
+    e = [buffer renderCommandEncoderWithDescriptor:pass];
+    [e setFragmentBytes:&moves length:sizeof moves atIndex:0]; [e setFragmentTexture:colour atIndex:0]; [e setFragmentTexture:little atIndex:5];
+    [e setRenderPipelineState:state[0]]; [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [e setRenderPipelineState:state[2]]; [e setVertexBytes:&seen length:sizeof seen atIndex:0]; [e setFragmentBytes:&none length:sizeof none atIndex:0]; [e setFragmentBytes:&seen length:sizeof seen atIndex:1];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:cells];
+    [e endEncoding]; [buffer commit]; [buffer waitUntilCompleted];
+    if (buffer.error) {NSLog(@"%@", buffer.error); return 2;}
+    [to getBytes:got bytesPerRow:W * 4 fromRegion:all mipmapLevel:0];
+    int open = 0, light = 0;
+    for (int j = 1; j < AXRPUCK_HANDS_JOINTS; j++) {
+        const float *const p = hand.joint[j], x = ((p[0] - kSide) / -p[2] + 0.75f) / 1.5f * W, y = (0.47f - p[1] / -p[2]) / 0.94f * H;
+        if (x < 2 || y < 2 || x > W - 3 || y > H - 3) continue;
+        const uint8_t *const is = got + 4 * ((int)y * W + (int)x);
+        CHECK(is[3] < 3); open++; light += is[0] > 120 && is[0] > 2 * is[2];
+    }
+    CHECK(open >= 15 && light >= 11);
     puts("HandsPicture passed");
     return 0;
 }}
