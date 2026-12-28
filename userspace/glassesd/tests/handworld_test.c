@@ -173,6 +173,34 @@ int main(void) {
         printf("tap on an arc: pinched for %d ms, went %.1f mm, told of %.1f mm\n", held * 2, (double)f.motion[1].hold.went * 1e3, (double)most * 1e3);
         CHECK(held > 75 && held < 175 && most < 1e-5f);     // looks, 2 ms apart
     }
+    // The model misses a pinching hand for some results: up to 150 ms nothing changes, after that it is gone. The other hand never appears.
+    for (int misses = 1; misses < 8; ++misses) {
+        static struct HandWorld f;
+        static struct HandSpaceData room;
+        memset(&f, 0, sizeof f);
+        memset(&packet, 0, sizeof packet);
+        memset(&room, 0, sizeof room);
+        int gone = 0;
+        for (int n = 0; n < 24; ++n) {
+            const uint64_t now = 50000000000ull + (uint64_t)n * 33000000;
+            const int missed = n >= 10 && n < 10 + misses;
+            hand_head(&f, now, ahead, (double[3]){0, 0, 0});
+            r.ns = now;
+            r.hand[0].tracked = 0;
+            r.hand[1].tracked = !missed;
+            for (int j = 0; j < HANDS_JOINTS; ++j) for (int i = 0; i < 3; ++i) r.hand[1].joint[j].p[i] = missed ? 9 : i == 2 ? -0.4f : 0;
+            hand_world(&f, &r, &packet);
+            hand_move(&f, now + 1000000, &packet);
+            hand_space(&f, &r, now + 1000000, &room);
+            CHECK(!packet.hands[0].flags && !room.hand[0].tracked);
+            const int there = !!(packet.hands[1].flags & VPHONE_OPENXR_HAND_FLAG_TRACKED);
+            CHECK(there == (int)room.hand[1].tracked && there == !!(packet.flags & VPHONE_OPENXR_FLAG_HANDS_VALID));
+            if (there) CHECK(near(packet.hands[1].palm_pos, 0, 0, -0.4f) && near(room.hand[1].joint[3].p, 0, 0, -0.4f));
+            if (there && n > 3 && (n < 10 + misses || misses < 5)) CHECK(packet.hands[1].flags & VPHONE_OPENXR_HAND_FLAG_PINCHED);
+            gone += !there;
+        }
+        CHECK(gone == (misses < 5 ? 0 : misses - 4));
+    }
     // The head turns after the picture: the hand, all of it, stays where it was in the room.
     {
         static struct HandWorld t;

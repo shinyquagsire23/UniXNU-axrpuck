@@ -18,7 +18,8 @@ struct HandHead {uint64_t ns; float q[4], p[3];};
 // The model answers 15 to 30 times a second and visionOS looks 72 times: a hand that stands still for four looks and then jumps has no
 // speed when it lets go, and nothing glides on. So the hand moves on between results at its last speed, and what the next result corrects
 // is spread over the following moments. HAND_LATE behind the present, or it would shoot too far at every stop.
-enum {HAND_LATE = 40000000, HAND_AHEAD = 70000000, HAND_FORGET = 200000000, HAND_LETS_GO = 40000000};
+enum {HAND_LATE = 40000000, HAND_AHEAD = 70000000, HAND_FORGET = 200000000, HAND_LETS_GO = 40000000,
+      HAND_KEEPS = 150000000};      // a hand that the model misses for a moment stays, and so does its pinch
 struct HandHold {
     int on;                             // 1: stands still, 2: follows
     float pinched[3], gap;              // the tips' middle and how far apart they were in the result that pinched
@@ -155,6 +156,10 @@ static inline void hand_world(struct HandWorld *w, const struct HandsResult *r, 
     packet->flags &= ~VPHONE_OPENXR_FLAG_HANDS_VALID;
     for (int i = 0; i < 2; ++i) {
         vphone_openxr_hand_t *const out = &packet->hands[i];
+        if (r && !r->hand[i].tracked && w->motion[i].known && r->ns - w->motion[i].ns < HAND_KEEPS) {
+            packet->flags |= VPHONE_OPENXR_FLAG_HANDS_VALID;
+            continue;
+        }
         memset(out, 0, sizeof *out);
         if (!head || !r->hand[i].tracked) {
             w->pinched[i] = 0;
@@ -206,6 +211,7 @@ static inline void hand_space(const struct HandWorld *w, const struct HandsResul
     out->picture = r->ns;
     for (int h = 0; h < 2; ++h) {
         const struct HandMotion *const m = &w->motion[h];
+        if (!r->hand[h].tracked && m->known > 1 && out->hand[h].tracked) continue;      // kept: where it was
         out->hand[h].tracked = head && r->hand[h].tracked && m->known > 1;
         if (!out->hand[h].tracked) continue;
         out->hand[h].confidence = r->hand[h].confidence;

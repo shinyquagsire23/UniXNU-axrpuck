@@ -312,6 +312,7 @@ evidence = [
   { kind = "source", reference = "userspace/apps/installer.m", result = "Copies files both ways: on 2026-12-28 200 MB went to Downloads and back unchanged at 35 MB/s, names with spaces and accents too; an existing file is refused, and an app's Documents folder is reached with the entitlement for app containers." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "A pushed file is moved from its end and cut off the received copy as it goes, so that it needs its room only once: 200 MB came back unchanged on 2026-12-28, at 58 MB/s." },
   { kind = "source", reference = "userspace/glassesd/slamalign.h", result = "The lean between the tracker's upright and the kernel's, for the kernel to follow; tests/align_test.c. The tracker rests after 30 s off the head: on 2026-12-28 the load without a wearer fell from 39 to 14 percent, together with the lower clocks." },
+  { kind = "source", reference = "userspace/hands/main.cpp", result = "The four threads of the hand tracker have a fixed priority above ordinary programs, and a hand that is missed for up to 150 ms stays (handworld.h, tests/handworld_test.c). The log says 4 of 4 threads; the rate under load is not measured yet." },
 ]
 
 [[area]]

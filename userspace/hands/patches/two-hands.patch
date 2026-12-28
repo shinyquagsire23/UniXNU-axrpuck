@@ -1,0 +1,35 @@
+--- a/src/backends/umetrack/umetrack_backend.cpp
++++ b/src/backends/umetrack/umetrack_backend.cpp
+@@ -5,6 +5,7 @@
+ // "head up" is up and mirrored for right hands; the network (both hands batched) returns joint angles, a wrist pose
+ // and memory for the next frame. Every few frames MediaPipe's landmark model checks the hand is still there.
+ // While a side has no hand, the MediaPipe backend runs (every few frames) to find one.
++#include <pthread.h>
+ #include <sys/stat.h>
+ 
+ #include <unistd.h>
+@@ -542,8 +543,15 @@
+             if (tracks_[s].active && !tracks_[s].skip && !tracks_[s].crops.empty())
+                 by_views[tracks_[s].crops.size() - 1].push_back(s);
+         std::future<void> other;
++        caller_ = pthread_self();
+         if (!by_views[0].empty() && !by_views[1].empty())
+-            other = std::async(std::launch::async, [this, &by_views] { run_net(0, by_views[0]); });
++            other = std::async(std::launch::async, [this, &by_views] {
++                // Puck: this picture waits for it, so as urgent as the thread that waits (main.cpp).
++                sched_param same{};
++                int how = 0;
++                if (!pthread_getschedparam(caller_, &how, &same)) pthread_setschedparam(pthread_self(), how, &same);
++                run_net(0, by_views[0]);
++            });
+         else if (!by_views[0].empty())
+             run_net(0, by_views[0]);
+         if (!by_views[1].empty()) run_net(1, by_views[1]);
+@@ -1882,6 +1890,7 @@
+     double search_interval_ms_ = 250;
+     double idle_after_s_ = 5, idle_search_ms_ = 100, held_search_ms_ = 500;
+     uint8_t paused_ = 0;  // sides holding a controller (BackendInput::paused)
++    pthread_t caller_{};  // Puck: who runs the network
+     uint8_t ctl_valid_ = 0;  // ... and where those controllers are (tracking space), when known
+     Vec3 ctl_[2]{};
+     bool half_rate_ = false;

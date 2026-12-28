@@ -5,8 +5,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mach/mach.h>
 #include <mach-o/dyld.h>
-#include <pthread/qos.h>
+#include <pthread.h>
 #include <string>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -81,6 +82,24 @@ extern "C" int handsLook(float *out) {
     return 1;
 }
 
+// As the head tracker (glassesd's slamfeed.c), below what draws. As ordinary threads they were pushed down to priority 31 while Safari played a film,
+// a picture took 41 ms instead of 19, 13 of 30 a second were left, and the model lost the hands in between. Whatever starts later, the search for new
+// hands, stays an ordinary thread.
+static void likeTheHeadTracker() {
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    unsigned raised = 0;
+    if (task_threads(mach_task_self(), &threads, &count)) return;
+    for (unsigned i = 0; i < count; ++i) {
+        sched_param p{};
+        p.sched_priority = 47;
+        const pthread_t t = pthread_from_mach_thread_np(threads[i]);
+        raised += t && !pthread_setschedparam(t, SCHED_RR, &p);
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), vm_address_t(threads), count * sizeof *threads);
+    fprintf(stderr, "hands: %u of %u threads at a fixed priority\n", raised, count);
+}
 extern "C" int handsRun(int threads) {
     setvbuf(stderr, nullptr, _IOLBF, 0);
     if (!getuid() && (setgid(501) || setuid(501))) return perror("hands: setuid"), 1;
@@ -93,9 +112,9 @@ extern "C" int handsRun(int threads) {
     if (_NSGetExecutablePath(path, &size)) return 1;
     std::string folder = path, error;
     folder.resize(folder.rfind('/'));
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);     // below what draws and tracks the head
     HandFinder *const finder = hands_open(folder + "/models", threads, error);
     if (!finder) return fprintf(stderr, "hands: %s\n", error.c_str()), 1;
+    likeTheHeadTracker();
     fprintf(stderr, "hands: ready, uid %d\n", getuid());
     static HandsResult result;
     char bell[16];
