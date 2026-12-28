@@ -22,6 +22,22 @@ static struct {bool valid, placed; uint64_t frame; float p[3];} s_move_told[5];
 // What the last picture was made of, to draw it again from another place while its layers are there.
 static struct {bool valid; size_t count; axrpuck_moves moves[2]; axrpuck_view shown, drawn[5]; bool inverted[2][5]; id pictures[2][5], depths[2][5]; float row[2][5];} s_move_last;
 static struct {uint32_t pictures, moved, lost, slow, slower; double took, worst, way, furthest;} s_move_sum;
+// Why pictures were only turned, not moved: counted for every refresh, told every ten seconds while there are any. vp_xr_log would be silent by then.
+static struct {
+    uint32_t all, flat, nowhere, unmoved;       // refreshes; a layer without two eyes; no layer with a pose; no place of the head for the time it is lit
+    struct {uint32_t all, fresh, unknown, unplaced, shallow, late; double age, oldest;} layer[5];   // fresh: new pictures; late: drawn for over 0.1 s before
+} s_move_why;
+static void vp_move_told(void) {
+    if (++s_move_why.all < 720) return;
+    for (int i = 0; i < 5; i++) {
+        if (!s_move_why.layer[i].all) continue;
+        os_log_error(OS_LOG_DEFAULT, "axrpuckxr: still: layer %d in %u of %u, %u new; %u no pose, %u no place, %u no depth; %.0f ms old, at most %.0f, %u over 100; all: %u flat, %u nowhere, %u unmoved",
+                     i, s_move_why.layer[i].all, s_move_why.all, s_move_why.layer[i].fresh, s_move_why.layer[i].unknown, s_move_why.layer[i].unplaced,
+                     s_move_why.layer[i].shallow, s_move_why.layer[i].age / s_move_why.layer[i].all * 1e3, s_move_why.layer[i].oldest * 1e3,
+                     s_move_why.layer[i].late, s_move_why.flat, s_move_why.nowhere, s_move_why.unmoved);
+    }
+    memset(&s_move_why, 0, sizeof s_move_why);
+}
 
 #include "AxrpuckDepth.h"
 
@@ -95,6 +111,7 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
     memset(plan, 0, sizeof *plan);
     const axrpuck_places_t *places = vp_places();
     if (!places || !places->mode || s_move.failed) return;
+    vp_move_told();
     const uint64_t now = mach_absolute_time();
     vp_stereo_drawable_info_t info[5];
     vphone_openxr_frame_stamp_t stamp[5];
@@ -103,10 +120,11 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
     for (size_t i = 0; i < 5; i++) {
         const bool on = desc[0x80u + i] != 0u || (i == 0 && desc[0x85u] != 0u);
         if (!on) continue;
-        if (!vp_extract_stereo_layer_drawable(desc, i, &info[i])) return;       // not two eyes: not ours
+        if (!vp_extract_stereo_layer_drawable(desc, i, &info[i])) {s_move_why.flat++; return;}       // not two eyes: not ours
         mode[i] = 0;
-        if (!vp_resolve_rendered_pose_stamp(desc, &info[i], &stamp[i], &mode[i])) {mode[i] = -1; continue;}
-        if (mode[i] == 0) continue;
+        s_move_why.layer[i].all++;
+        if (!vp_resolve_rendered_pose_stamp(desc, &info[i], &stamp[i], &mode[i])) mode[i] = -1;
+        if (mode[i] <= 0) {s_move_why.layer[i].unknown++; continue;}
         plan->known[i] = true;
         memcpy(plan->drawn[i].q, stamp[i].head_quat, 16);
         if (!s_move_told[i].valid || s_move_told[i].frame != info[i].frame_num) {
@@ -114,12 +132,18 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
             s_move_told[i].frame = info[i].frame_num;
             s_move_told[i].placed = axrpuck_places_told(places, stamp[i].host_timestamp_ns, s_move_told[i].p);
             if (!s_move_told[i].placed) s_move_sum.lost++;
+            s_move_why.layer[i].fresh++;
         }
+        const double age = vp_mach_ticks_to_seconds(now) - info[i].presentation_time_s;
+        s_move_why.layer[i].age += age;
+        s_move_why.layer[i].late += age > 0.1;
+        if (age > s_move_why.layer[i].oldest) s_move_why.layer[i].oldest = age;
+        s_move_why.layer[i].unplaced += !s_move_told[i].placed;
         plan->placed[i] = s_move_told[i].placed;
         memcpy(plan->drawn[i].p, s_move_told[i].p, 12);
         if (main == 5 || info[i].presentation_time_s > info[main].presentation_time_s) main = i;
     }
-    if (main == 5) return;
+    if (main == 5) {s_move_why.nowhere++; return;}
     if (plan->known[0] && info[main].presentation_time_s - info[0].presentation_time_s < 0.1) main = 0;     // as in vp_align_layers
     vp_report_layers(desc, info, stamp, mode, main);
     plan->stamp = stamp[main];
@@ -128,6 +152,7 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
     static const uint32_t turns[4] = {0, 1, 4, 3};
     plan->mode = places->mode == 2 ? turns[light / 40000000000ull % 4] : places->mode;
     plan->moves = plan->mode && axrpuck_places_at(places, light, plan->shown.p);
+    s_move_why.unmoved += plan->mode && !plan->moves;
     plan->ready = true;
 }
 
@@ -280,6 +305,7 @@ static bool vp_move_composite(uint8_t *desc, void *metal_ctx, id target, const v
                 out->guess[3] = (float)((uintptr_t)vp_send(depths[eye][n], "height") / AXR_DEPTH_STEP);
             }
             depths[eye][n] = deep ? vp_depth_small(depths[eye][n], 1) : nil;
+            if (!eye && !depths[eye][n]) s_move_why.layer[i].shallow++;
             s_move_last.depths[eye][n] = depths[eye][n];
             s_move_last.row[eye][n] = depths[eye][n] ? (float)*(const uint64_t *)(view + 0x128u) * out->guess[3] : -1;
             out->at[2][3] = used ? s_move_last.row[eye][n] : -1;
