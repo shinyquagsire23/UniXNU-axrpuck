@@ -412,8 +412,9 @@ static NSString *place(const char *text, NSString **wrong) {
     return path;
 }
 
-// Moves what came behind the head to its place, under another name until it is whole.
-static NSString *putFile(NSString *path, NSFileHandle *in, const struct PackageHead *head, bool replace) {
+// Moves what came behind the head to its place, under another name until it is whole. From its end, and what is moved is cut off the received file:
+// so a game's disc needs its room only once.
+static NSString *putFile(NSString *path, NSString *received, const struct PackageHead *head, bool replace) {
     struct stat about;
     if (!lstat(path.fileSystemRepresentation, &about) && (!replace || !S_ISREG(about.st_mode)))
         return S_ISREG(about.st_mode) ? @"there is a file with that name already (--replace)" : @"there is something else with that name";
@@ -422,14 +423,19 @@ static NSString *putFile(NSString *path, NSFileHandle *in, const struct PackageH
     NSString *const partial = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@".puck-%08x", arc4random()]];
     const int out = open(partial.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (out < 0) return [NSString stringWithFormat:@"cannot write there: %s", strerror(errno)];
-    int error = 0;
-    [in seekToFileOffset:head->app];
-    for (uint64_t left = head->bytes; left && !error;) @autoreleasepool {
-        NSData *const data = [in readDataOfLength:(NSUInteger)MIN(left, (uint64_t)1 << 20)];
-        if (!data.length) error = EIO;
-        else if (write(out, data.bytes, data.length) != (ssize_t)data.length) error = errno ?: EIO;
-        left -= MIN(left, (uint64_t)data.length);
+    enum {kTogether = 8 << 20};
+    const int in = open(received.fileSystemRepresentation, O_RDWR);
+    uint8_t *const piece = malloc(kTogether);
+    int error = in < 0 ? errno : piece ? 0 : ENOMEM;
+    for (uint64_t left = head->bytes; left && !error;) {
+        const size_t length = (size_t)(left % kTogether ?: kTogether);
+        left -= length;
+        errno = 0;
+        if (pread(in, piece, length, (off_t)(head->app + left)) != (ssize_t)length || pwrite(out, piece, length, (off_t)left) != (ssize_t)length ||
+            ftruncate(in, (off_t)(head->app + left))) error = errno ?: EIO;
     }
+    free(piece);
+    if (in >= 0) close(in);
     if (!error && (fchown(out, about.st_uid, about.st_gid) || fchmod(out, 0644))) error = errno;
     close(out);
     if (!error && rename(partial.fileSystemRepresentation, path.fileSystemRepresentation)) error = errno;
@@ -612,7 +618,7 @@ static void handle(const struct Waiting *waiting) {
         text.length = kPackagePath;
         NSString *const path = place(text.bytes, &wrong);
         if (!wrong && head.action == 14) {
-            wrong = putFile(path, in, &head, [identifier isEqualToString:@"replace"]);
+            wrong = putFile(path, received, &head, [identifier isEqualToString:@"replace"]);
             if (!wrong) report(waiting->id, kDone, [NSString stringWithFormat:@"%@ is in %@", path.lastPathComponent, path.stringByDeletingLastPathComponent.lastPathComponent]);
         } else if (!wrong && head.action == 15) {
             BOOL folder = NO;
