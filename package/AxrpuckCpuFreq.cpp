@@ -41,12 +41,13 @@ constexpr uint64_t kTsens0 = 0xc228000;                          // AxrpuckTherm
 constexpr uint32_t kTmStatus = 0xa0, kTmValid = 1u << 21;
 constexpr unsigned kCpuSensorFirst = 1, kCpuSensorLast = 14;
 constexpr unsigned kStepMs = 500;                                // the cycle counters wrap after 1.5 s at 2.8 GHz
+constexpr unsigned kRestMHz = 1200;
 
 struct Domain {
     volatile uint8_t *va;
     bool ready, perCpu, voting;
     Table table;
-    unsigned target, boot, level;
+    unsigned target, boot, level, allowed;                       // allowed: by the temperature
     Heat heat;
     uint32_t cycles[4], act[4];
 };
@@ -164,7 +165,7 @@ void prepare(unsigned d) {
         printf("axrpuck cpufreq: d%u not raised, CPU sensors %s C\n", d, text);
         return;
     }
-    c.target = unsigned(target);
+    c.target = c.allowed = unsigned(target);
     // Logged first and given time to leave the device: should the request hang the puck, this line says which one it was.
     printf("axrpuck cpufreq: d%u requesting row %u (%u MHz)\n", d, c.target, mhz(c.table, c.target));
     IOSleep(100);
@@ -259,7 +260,7 @@ void measureMemory(const char *when) {
 }
 
 // Every step. The display's own votes come about 20 s after the start, so this begins after them.
-void memoryStep(unsigned step, int32_t t) {
+void memoryStep(unsigned step, int32_t t, bool resting) {
     constexpr unsigned kFirst = 60000 / kStepMs;
     static bool hot, on;
     const MemoryRow *row = memoryFor(gDdrMHz);
@@ -267,7 +268,7 @@ void memoryStep(unsigned step, int32_t t) {
     if (t == kNoTemperature || t >= kStepDown) hot = true;
     else if (t <= kStepUp) hot = false;
     const unsigned swap = gDdrSwap * 1000 / kStepMs;
-    const bool want = !hot && !(swap && (step - kFirst) / swap % 2);
+    const bool want = !hot && !resting && !(swap && (step - kFirst) / swap % 2);
     if (step != kFirst && want == on) return;
     if (step == kFirst) measureMemory("as it was");
     on = want;
@@ -276,7 +277,7 @@ void memoryStep(unsigned step, int32_t t) {
     const int rc = axrpuck_memory_vote(1, on ? row->ddr * 4 : 0, on ? row->llcc * 16 : 0);
     IOSleep(20);
     if (rc) printf("axrpuck memory: vote failed (%d)\n", rc);
-    measureMemory(on ? "raised" : "released");
+    if (!resting && (hot || step == kFirst)) measureMemory(on ? "raised" : "released");
 }
 
 void cpufreqThread(void *, wait_result_t) {
@@ -288,11 +289,15 @@ void cpufreqThread(void *, wait_result_t) {
     prepareL3();
     for (unsigned step = 0;; ++step) {
         const int32_t t = cpuTemperature();
+        const bool resting = axrpuck_dp_idle() && step > 120000 / kStepMs;
         for (unsigned d = 0; d < kDomains; ++d) {
             prepare(d);
             Domain &c = gDomain[d];
             if (!c.voting) continue;
-            const unsigned level = heatLevel(c.heat, c.level, c.target, c.boot, t);
+            c.allowed = heatLevel(c.heat, c.allowed, c.target, c.boot, t);
+            // Black for a minute, so nobody looks: 1.2 GHz are enough until the head moves again.
+            const int calm = resting ? levelFor(c.table, kRestMHz) : -1;
+            const unsigned level = calm >= 0 && unsigned(calm) < c.allowed ? unsigned(calm) : c.allowed;
             if (level == c.level) continue;
             const unsigned before = c.level;
             request(d, level);
@@ -301,7 +306,7 @@ void cpufreqThread(void *, wait_result_t) {
             printf("axrpuck cpufreq: d%u row %u to %u (%u MHz) at %s C\n", d, before, level, mhz(c.table, level), text);
         }
         if (gDomain[0].voting || gDomain[1].voting) requestL3();
-        memoryStep(step, t);
+        memoryStep(step, t, resting);
         sampleCycles(0);
         const uint64_t began = nowUs();
         IOSleep(kStepMs);

@@ -1422,6 +1422,7 @@ void poseThread(void *, wait_result_t) {
 // picture goes black after dp-idle seconds (60) without a moving head, a touch or a button, and is back within a tenth of a second.
 // Never for a monitor.
 uint64_t gActiveNs;
+uint32_t gIdle;             // black since then: what draws and computes may rest (axrpuck_dp_idle)
 bool idleBlank(bool blank) {
     static uint32_t limit = 60;
     static bool read;
@@ -1433,6 +1434,7 @@ bool idleBlank(bool blank) {
     absolutetime_to_nanoseconds(mach_absolute_time(), &now);
     const uint64_t active = __atomic_load_n(&gActiveNs, __ATOMIC_ACQUIRE);
     const bool idle = now > active && now - active > limit * 1000000000ull;
+    __atomic_store_n(&gIdle, idle, __ATOMIC_RELEASE);
     if (idle == blank) return blank;
     for (unsigned eye = 0; eye < 2; ++eye) wr(gMdp, kMdpLm0 + eye * kMdpLmStep + 0x40 + 0x8, idle ? 0 : 0x03ff0000);  // CONST_ALPHA
     ctlFlush(0);
@@ -1915,9 +1917,12 @@ int axrpuck_dp_refresh(uint64_t *start, uint64_t *length, uint64_t *early) {
     const uint64_t pixels = uint64_t(gPicture->width + gPicture->hfp + gPicture->hsw + gPicture->hbp) *
                             (gPicture->height + gPicture->vfp + gPicture->vsw + gPicture->vbp);
     *length = pixels * second / 1000 * 65536 / gPicture->khz;       // 5.2e6 * 19200 * 65536: far from 2^64
+    // Nobody looks: a sixth of the pictures. visionOS goes on, or its watchdogs would end programs, and the first turn of the head brings them all back.
+    if (axrpuck_dp_idle()) *length *= 6;
     nanoseconds_to_absolutetime(__atomic_load_n(&gEarlyUs, __ATOMIC_ACQUIRE) * 1000ull, early);
     return 1;
 }
+int axrpuck_dp_idle(void) {return __atomic_load_n(&gIdle, __ATOMIC_ACQUIRE) != 0;}
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_fov(const uint32_t fov[8]) {     // the last one says that all are there
     for (unsigned i = 0; i < 8; ++i) __atomic_store_n(&gFov[i], fov[i], i == 7 ? __ATOMIC_RELEASE : __ATOMIC_RELAXED);
