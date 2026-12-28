@@ -64,6 +64,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckCpuFreq.cpp", result = "CPU, L3 and memory votes with a temperature limit." },
   { kind = "source", reference = "package/AxrpuckLlcc.cpp", result = "System cache slices, set up as the vendor's driver does." },
   { kind = "source", reference = "CLOCK.md", result = "The libraries with a 24 MHz clock, the table of changed words and the kernel patch that applies it." },
+  { kind = "source", reference = "scripts/add-clock-fixups.py", result = "The table also takes single words that are not about the clock. The first lets a recentre go on without ARKit's tracking service: on 2026-12-28 holding the Crown left an empty picture on v577 and brought the windows back on v578." },
 ]
 
 [[area]]

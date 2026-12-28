@@ -44,6 +44,14 @@ NUMBERS = {'AVFAudio', 'AudioToolbox', 'AudioToolboxCore', 'CoreAudio', 'AudioDS
            'libAudioDSPCore.dylib', 'libEmbeddedSystemAUs.dylib', 'libSessionUtility.dylib', 'CoreHaptics', 'CoreMIDI',
            'GameControllerServer'}
 LEFT = {'AudioPasscode', 'AudioPasscodeDSP'}      # data sent as sound; the 3 is folded together with a million there
+# Not the clock, but the same way in: single words of code that no program can replace from outside (address, old, new, why). For visionOS 27.2.1; with
+# another build the old word is not there, and the script stops.
+OTHERS = [
+    # -[RSPlacementServer _requestTravelModeRecentering:completionQueue:]'s block. Holding the Crown fades the windows out, asks ARKit's tracking service
+    # (ARCSLAMRequestTravelModeRecentering) and goes on in its answer. Without that service there is none: the windows stayed away. `cbz x0` becomes
+    # `b`, to the same block's way for an object that has gone: to go on at once.
+    (0x25f19e2c8, 0xb40006c0, 0x14000036, 'recentring without ARKit\'s tracking service'),
+]
 M64 = (1 << 64) - 1
 WINDOW = 16      # instructions of a conversion before its division, at most
 
@@ -396,6 +404,12 @@ def main():
     cache = Cache(a.cache)
     finder = Finder(cache, a.hz)
     finder.run()
+    for va, old, new, why in OTHERS:
+        found = int(cache.words(va, 1)[0])
+        if found != old:
+            raise SystemExit(f'{va:#x} ({why}): {found:#x} instead of {old:#x}, another build of visionOS?')
+        finder.put(va, old, new)
+        finder.kinds[why] += 1
     if a.list:
         for kind, n in sorted(finder.kinds.items()):
             print(f'{n:4} {kind}')
