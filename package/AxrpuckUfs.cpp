@@ -280,6 +280,7 @@ uint32_t *gMap;
 IOLock *gLock;
 qcom_usb_block_local *gHead, *gTail;
 bool gServing;                 // the system comes from here; under gLock
+const Disk *gDisk = kDisks;     // how large it is: set with gData, before the disk exists
 bool gData;                    // Data lives here, from the first request to the last: an error is an error, the Mac's copy is old. Set before the disk exists
 struct Count {const char *name; uint64_t n, bytes, ns, longest;} gCounts[] = {{"system", 0, 0, 0, 0}, {"data read", 0, 0, 0, 0}, {"data written", 0, 0, 0, 0}, {"flushed", 0, 0, 0, 0}};
 uint64_t gBack, gFailed;
@@ -346,9 +347,9 @@ void serveThread(void *, wait_result_t) {
         if (!gHead) gTail = nullptr;
         const bool serving = gServing;
         IOLockUnlock(gLock);
-        const bool flush = r->what == kQcomUsbBlockLocalFlush, data = flush || (gData && touchesData(r->block, r->count));
+        const bool flush = r->what == kQcomUsbBlockLocalFlush, data = flush || (gData && gDisk->touchesData(r->block, r->count));
         const uint64_t began = now(), bytes = r->count * 512;
-        const bool well = flush ? again(Ask::Flush) : data ? answerRegion(r, kDataRegion) : serving && (answer(r) || (gAlone && !gStopped && (answerRegion(r, kHead) || answerRegion(r, kTail))));
+        const bool well = flush ? again(Ask::Flush) : data ? answerRegion(r, gDisk->data()) : serving && (answer(r) || (gAlone && !gStopped && (answerRegion(r, gDisk->head()) || answerRegion(r, gDisk->tail()))));
         const uint64_t ended = now();
         if (well) {
             Count &c = gCounts[flush ? 3 : !data ? 0 : r->what == kQcomUsbBlockLocalWrite ? 2 : 1];
@@ -434,22 +435,22 @@ bool tryArea() {
 }
 
 // The Mac's Data into the area, everything read back, and only then the markers. The disk does not exist yet, so nothing changes meanwhile.
-bool copyData(bool (*host)(uint64_t, uint32_t, void *), const uint8_t *guid) {
+bool copyData(bool (*host)(uint64_t, uint32_t, void *), const uint8_t *guid, const Disk &disk) {
     constexpr uint32_t kStep = 32;                                                           // blocks the Mac sends at once
     uint8_t *data = gDma.va + kDataAt;
     const uint64_t *words = reinterpret_cast<const uint64_t *>(data);
     uint64_t sent = 1, back = 1, began = now();
     if (!tryArea()) return false;                                                            // this also ends any old marker
-    for (uint32_t done = 0; done < kDataBlocks; done += kMostBlocks) {
+    for (uint32_t done = 0; done < disk.blocks; done += kMostBlocks) {
         for (uint32_t at = 0; at < kMostBlocks; at += kStep)
             if (!host(kDataSector + uint64_t(done + at) * 8, kStep * 8, data + at * kBlock)) {printf("axrpuck ufs: the Mac does not answer at block %u\n", done + at); return false;}
         sent = mix(sent, words, kMostBlocks * 512);
         if (!good("copy", ring(Ask::WriteBack, kDataFirst + done, kMostBlocks))) return false;
-        if (!((done + kMostBlocks) % 524288)) printf("axrpuck ufs: copied %u of %u MiB in %llu s\n", (done + kMostBlocks) / 256, kDataBlocks / 256, (now() - began) / 1000000000);
+        if (!((done + kMostBlocks) % 524288)) printf("axrpuck ufs: copied %u of %u MiB in %llu s\n", (done + kMostBlocks) / 256, disk.blocks / 256, (now() - began) / 1000000000);
     }
     if (!good("flush", ring(Ask::Flush))) return false;
     began = now();
-    for (uint32_t done = 0; done < kDataBlocks; done += kMostBlocks) {
+    for (uint32_t done = 0; done < disk.blocks; done += kMostBlocks) {
         memset(data, 0xa5, kMostBlocks * kBlock);
         if (!good("read back", ring(Ask::Read, kDataFirst + done, kMostBlocks))) return false;
         back = mix(back, words, kMostBlocks * 512);
@@ -457,14 +458,14 @@ bool copyData(bool (*host)(uint64_t, uint32_t, void *), const uint8_t *guid) {
     printf("axrpuck ufs: read back in %llu s: %#llx, sent %#llx\n", (now() - began) / 1000000000, back, sent);
     if (back != sent) return false;
     for (const uint32_t at : kMarkers) {
-        makeMarker(data, guid);
+        makeMarker(data, guid, disk);
         if (!good("marker", ring(Ask::Write, at, 1))) return false;
     }
     return good("flush", ring(Ask::Flush));
 }
 
-bool markersThere(const uint8_t *guid) {
-    for (const uint32_t at : kMarkers) if (!good("marker", ring(Ask::Read, sign(at), 1)) || !isMarker(gDma.va + kDataAt, guid)) return false;
+bool markersThere(const uint8_t *guid, const Disk &disk) {
+    for (const uint32_t at : kMarkers) if (!good("marker", ring(Ask::Read, sign(at), 1)) || !isMarker(gDma.va + kDataAt, guid, disk)) return false;
     return true;
 }
 
@@ -476,18 +477,20 @@ bool released() {
 bool prepareData(bool (*host)(uint64_t, uint32_t, void *), bool copy) {
     uint8_t *table = static_cast<uint8_t *>(IOMallocData(34 * 512));
     const uint8_t *guid = nullptr;
+    const Disk *disk = nullptr;
     bool there = false;
     if (!table) return false;
-    if (!host(0, 34, table) || !hostData(table, &guid)) printf("axrpuck ufs: the Mac's disk has no Data where it is expected\n");
-    else if (markersThere(guid)) {there = true; if (copy) printf("axrpuck ufs: Data is here already, not copied again\n");}
+    if (!host(0, 34, table) || !(disk = hostData(table, &guid))) printf("axrpuck ufs: the Mac's disk has no Data where it is expected\n");
+    else if (markersThere(guid, *disk)) {there = true; if (copy) printf("axrpuck ufs: Data is here already, not copied again\n");}
     else if (!copy) printf("axrpuck ufs: no Data in the area; the Mac's is used\n");
     else if (!released()) printf("axrpuck ufs: the area was not released from Android (SHRINK.md): nothing is written, the Mac's Data is used\n");
     else {
         gOut = &kArea;
-        there = copyData(host, guid) && markersThere(guid);
+        there = copyData(host, guid, *disk) && markersThere(guid, *disk);
         printf("axrpuck ufs: copy of Data %s\n", there ? "GOOD" : "FAILED, the Mac's is used");
     }
     gOut = there ? &kArea : nullptr;
+    if (there) gDisk = disk;
     IOFreeData(table, 34 * 512);
     return there;
 }
@@ -498,7 +501,7 @@ uint64_t copyEdge(bool (*host)(uint64_t, uint32_t, void *), const Region &edge) 
     uint8_t *data = gDma.va + kDataAt;
     const uint64_t *words = reinterpret_cast<const uint64_t *>(data);
     for (uint32_t at = 0; at < kEdgeSectors; at += 256) if (!host(edge.sector + at, 256, data + at * 512)) return 0;
-    if (&edge == &kTail && memcmp(data + (kEdgeSectors - 1) * 512, "EFI PART", 8)) return 0;     // the second table's header is the disk's last sector
+    if (edge.sector && memcmp(data + (kEdgeSectors - 1) * 512, "EFI PART", 8)) return 0;     // the second table's header is the disk's last sector
     const uint64_t sum = mix(1, words, kEdgeBlocks * 512);
     if (!good("edge", ring(Ask::Write, edge.first, kEdgeBlocks))) return 0;
     memset(data, 0xa5, kEdgeBlocks * kBlock);
@@ -507,24 +510,26 @@ uint64_t copyEdge(bool (*host)(uint64_t, uint32_t, void *), const Region &edge) 
 void keepDisk(bool (*host)(uint64_t, uint32_t, void *), uint64_t system) {
     uint8_t *data = gDma.va + kDataAt;
     memset(data, 0, kBlock);
-    bool well = good("record", ring(Ask::Write, kRecordAt, 1));
+    bool well = good("record", ring(Ask::Write, gDisk->recordAt(), 1));
     Record record = {0, 0, system};
-    well = well && (record.head = copyEdge(host, kHead)) && (record.tail = copyEdge(host, kTail));
-    if (well) {makeRecord(data, record); well = good("record", ring(Ask::Write, kRecordAt, 1)) && good("flush", ring(Ask::Flush));}
+    well = well && (record.head = copyEdge(host, gDisk->head())) && (record.tail = copyEdge(host, gDisk->tail()));
+    if (well) {makeRecord(data, record, *gDisk); well = good("record", ring(Ask::Write, gDisk->recordAt(), 1)) && good("flush", ring(Ask::Flush));}
     printf("axrpuck ufs: the disk's partition table %s\n", well ? "is kept here now: the next start needs no Mac" : "could not be kept here");
 }
-bool wholeDisk() {
+bool wholeDisk(const Disk &disk) {
     uint8_t *data = gDma.va + kDataAt, guid[16];
     const uint64_t *words = reinterpret_cast<const uint64_t *>(data);
     const uint8_t *in = nullptr;
     Record record;
     uint64_t system = 0;
-    if (!good("record", ring(Ask::Read, sign(kRecordAt), 1))) return false;
-    if (!readRecord(data, &record)) {printf("axrpuck ufs: no record of the whole disk here\n"); return false;}
-    if (!good("edge", ring(Ask::Read, kTail.first, kEdgeBlocks)) || mix(1, words, kEdgeBlocks * 512) != record.tail) return false;
-    if (!good("edge", ring(Ask::Read, kHead.first, kEdgeBlocks)) || mix(1, words, kEdgeBlocks * 512) != record.head || !hostData(data, &in)) return false;
+    if (!good("record", ring(Ask::Read, sign(disk.recordAt()), 1))) return false;
+    if (!readRecord(data, &record, disk)) return false;
+    if (!good("edge", ring(Ask::Read, disk.tail().first, kEdgeBlocks)) || mix(1, words, kEdgeBlocks * 512) != record.tail) return false;
+    if (!good("edge", ring(Ask::Read, disk.head().first, kEdgeBlocks)) || mix(1, words, kEdgeBlocks * 512) != record.head || hostData(data, &in) != &disk) return false;
     memcpy(guid, in, sizeof guid);
-    return markersThere(guid) && prepareSystem(nullptr, &system) && system == record.system;
+    if (!markersThere(guid, disk) || !prepareSystem(nullptr, &system) || system != record.system) return false;
+    gDisk = &disk;
+    return true;
 }
 
 bool gBegun;
@@ -566,12 +571,13 @@ extern "C" uint64_t qcom_usb_block_local_alone(void) {
     gLock = IOLockAlloc();
     gBegun = gLock && look() && begin();
     if (!gBegun || gMode < 5) return 0;
-    if (!wholeDisk()) {printf("axrpuck ufs: the Mac is needed\n"); return 0;}
+    // The markers fit one size only. What an older, smaller disk left where Data is now is therefore nothing to go by.
+    if (!wholeDisk(kDisks[1]) && !wholeDisk(kDisks[0])) {printf("axrpuck ufs: no record of the whole disk here: the Mac is needed\n"); return 0;}
     gServing = gData = gAlone = true;
     gOut = &kArea;
     if (!serve()) {gBegun = false; return 0;}
-    printf("axrpuck ufs: the whole disk is here (ready in %llu ms)\n", (now() - began) / 1000000);
-    return kDiskSectors * 512;
+    printf("axrpuck ufs: the whole disk is here, Data of %u GiB (ready in %llu ms)\n", (gDisk->blocks + 131072) / 262144, (now() - began) / 1000000);
+    return gDisk->sectors() * 512;
 }
 extern "C" bool qcom_usb_block_local_start(bool (*host)(uint64_t, uint32_t, void *)) {
     const uint64_t began = now();
@@ -588,7 +594,7 @@ extern "C" bool qcom_usb_block_local_start(bool (*host)(uint64_t, uint32_t, void
 }
 extern "C" bool qcom_usb_block_local_take(qcom_usb_block_local *request) {
     uint32_t block;
-    const bool data = gData && (request->what == kQcomUsbBlockLocalFlush || touchesData(request->block, request->count));
+    const bool data = gData && (request->what == kQcomUsbBlockLocalFlush || gDisk->touchesData(request->block, request->count));
     if (!gAlone && !data && (request->what != kQcomUsbBlockLocalRead || !inSystem(request->block, request->count, &block))) return false;
     IOLockLock(gLock);
     const bool taken = data || gAlone || gServing;

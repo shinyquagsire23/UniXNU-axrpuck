@@ -16,6 +16,7 @@ import re
 import struct
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
 
 DEVICE = Path(__file__).resolve().parents[1]
@@ -123,31 +124,38 @@ static void area() {
     CHECK(make(Ask::Flush) == 0 && !harmless(list, command) && harmless(list, command, &kArea));
     for (unsigned at = 17; at < 32; ++at) {make(Ask::Flush); command[at] = 1; CHECK(!harmless(list, command, &kArea));}
     // Data's place on the Mac's disk, the markers and the Mac's table.
-    CHECK(inData(34850816, 1) && !inData(34850815, 1) && !inData(34850815, 2) && inData(34850816 + 33554431, 1) && !inData(34850816 + 33554431, 2) && !inData(34850816, 0) && !inData(~0ull, 1));
-    CHECK(touchesData(34850815, 2) && !touchesData(34850815, 1) && touchesData(34850816 + 33554431, 8) && !touchesData(34850816 + 33554432, 8) && !touchesData(2048, 34848768));
+    const Disk &small = kDisks[0], &whole = kDisks[1];
+    CHECK(small.touchesData(34850815, 2) && !small.touchesData(34850815, 1) && small.touchesData(34850816 + 33554431, 8) && !small.touchesData(34850816 + 33554432, 8) && !small.touchesData(2048, 34848768));
+    CHECK(whole.touchesData(34850816 + 33554432, 8) && whole.touchesData(34850816 + 134209535, 8) && !whole.touchesData(34850816 + 134209536, 8) && !whole.touchesData(34850815, 1));
     static uint8_t m[kBlock], t[34 * 512];
-    makePermit(m); CHECK(isPermit(m) && !isMarker(m, m));
+    makePermit(m); CHECK(isPermit(m) && !isMarker(m, m, small) && !isMarker(m, m, whole));
     for (unsigned bit = 0; bit < 8 * 80; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!isPermit(m)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
-    for (uint32_t at : {kMarkers[0], kMarkers[1], kRecordAt, kExtents[0].first}) CHECK(inside(kWritten, elsewhere(at), 256));
+    for (uint32_t at : {kMarkers[0], kMarkers[1], small.recordAt(), whole.recordAt(), kExtents[0].first}) CHECK(inside(kWritten, elsewhere(at), 256));
     uint8_t guid[16] = {1, 2, 3}, other[16] = {1, 2, 4};
     const uint8_t *g;
-    makeMarker(m, guid); CHECK(isMarker(m, guid) && !isMarker(m, other));
-    for (unsigned bit = 0; bit < 8 * 80; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!isMarker(m, guid)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
-    memcpy(t + 512, "EFI PART", 8); t[512 + 72] = 2; t[512 + 84] = 128; le32(t + 1152 + 32, 34850816); le32(t + 1152 + 40, 34850816 + 33554431);
-    CHECK(hostData(t, &g) && g == t + 1152 + 16); t[1152 + 32] ^= 8; CHECK(!hostData(t, &g));
-    // Every sector of the disk has one place: head, system, Data or tail. The record.
-    CHECK(kDiskSectors == 68407296 && kRecordAt == 109191168);
-    for (uint64_t at : {0ull, 1ull, 2047ull, 2048ull, 34850815ull, 34850816ull, 68405247ull, 68405248ull, 68407295ull, 68407296ull, ~0ull}) {
-        uint32_t block;
-        CHECK(within(kHead, at, 1) + inSystem(at, 1, &block) + within(kDataRegion, at, 1) + within(kTail, at, 1) == (at < 68407296));
-        CHECK(within(kDataRegion, at, 1) == inData(at, 1));
+    memcpy(t + 512, "EFI PART", 8); t[512 + 72] = 2; t[512 + 84] = 128; le32(t + 1152 + 32, 34850816);
+    CHECK(small.sectors() == 68407296 && small.recordAt() == 109191168 && whole.sectors() == 169062400 && whole.recordAt() == 121773056);
+    for (const Disk &d : kDisks) {
+        const Disk &not_ = &d == &small ? whole : small;
+        makeMarker(m, guid, d); CHECK(isMarker(m, guid, d) && !isMarker(m, other, d) && !isMarker(m, guid, not_));       // a marker fits one size only
+        for (unsigned bit = 0; bit < 8 * 80; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!isMarker(m, guid, d)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
+        le32(t + 1152 + 40, uint32_t(34850816 + d.dataSectors() - 1));
+        CHECK(hostData(t, &g) == &d && g == t + 1152 + 16); t[1152 + 40] ^= 8; CHECK(!hostData(t, &g)); t[1152 + 40] ^= 8; t[1152 + 32] ^= 8; CHECK(!hostData(t, &g)); t[1152 + 32] ^= 8;
+        // Every sector of the disk has one place: head, system, Data or tail. The record.
+        const uint64_t end = d.sectors();
+        for (uint64_t at : {uint64_t(0), uint64_t(1), uint64_t(2047), uint64_t(2048), uint64_t(34850815), uint64_t(34850816), end - 2049, end - 2048, end - 1, end, ~uint64_t(0)}) {
+            uint32_t block;
+            CHECK(within(d.head(), at, 1) + inSystem(at, 1, &block) + within(d.data(), at, 1) + within(d.tail(), at, 1) == (at < end));
+            CHECK(within(d.data(), at, 1) == d.touchesData(at, 1) || at == ~uint64_t(0));
+        }
+        CHECK(!within(d.head(), 2047, 2) && !within(d.tail(), end - 2049, 2) && !within(d.tail(), end - 1, 2) && !within(d.head(), 0, 0) && !d.head().writes && !d.tail().writes);
+        for (const Region &e : {d.head(), d.tail()}) CHECK(mayWrite(kArea, e.first, 256) && e.first >= kDataFirst + d.blocks + 1 && e.first + 256 <= kMarkers[1]);
+        CHECK(mayWrite(kArea, d.data().first, 256) && mayWrite(kArea, d.data().first + d.blocks - 256, 256));
+        Record in;
+        makeRecord(m, {1, 2, 3}, d); CHECK(readRecord(m, &in, d) && in.head == 1 && in.tail == 2 && in.system == 3 && !readRecord(m, &in, not_));
+        for (unsigned bit = 0; bit < 8 * 60; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!readRecord(m, &in, d)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
+        memset(m, 0, sizeof m); CHECK(!readRecord(m, &in, d));
     }
-    CHECK(!within(kHead, 2047, 2) && !within(kTail, 68405247, 2) && !within(kTail, 68407295, 2) && !within(kHead, 0, 0) && !kHead.writes && !kTail.writes);
-    for (const Region &e : {kHead, kTail}) CHECK(mayWrite(kArea, e.first, 256) && e.first >= kDataFirst + kDataBlocks + 1 && e.first + 256 <= kMarkers[1]);
-    Record in;
-    makeRecord(m, {1, 2, 3}); CHECK(readRecord(m, &in) && in.head == 1 && in.tail == 2 && in.system == 3);
-    for (unsigned bit = 0; bit < 8 * 60; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!readRecord(m, &in)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
-    memset(m, 0, sizeof m); CHECK(!readRecord(m, &in));
     const uint64_t w[] = {1, 2, 3}, v[] = {1, 3, 2}; CHECK(mix(1, w, 3) != mix(1, v, 3) && mix(mix(1, w, 1), w + 1, 2) == mix(1, w, 3));
 }
 static void answers() {
@@ -313,6 +321,75 @@ def check_area(work):
     put(data, data)
     run('release', False, data)
     run('look', True, data)
+
+    # grow: a made-up change of five blocks, two of them behind the old Data, where anything may lie
+    small, large, start, guid = 4194304, 16776192, 104996864, bytes(range(16))
+    first = 9593384                                                                          # userdata's place on the disk
+
+    def marker(blocks):
+        body = bytearray(4096)
+        body[:32] = struct.pack('<8sIIIIII', data, 1, 104996859, 16777216, start, blocks, 0)[:32]
+        body[32:48] = guid
+        body[64:68] = struct.pack('<I', zlib.crc32(bytes(body[:64])))
+        return bytes(body)
+
+    was = {start: b'a' * 4096, start + 7: b'b' * 4096, start + small - 1: b'c' * 4096, start + small: b'd' * 4096, start + large + 767: b'e' * 4096}
+    comes = {at: bytes([at % 251]) * 4096 for at in was}
+    change = work / 'change'
+
+    def write_change(cut=0, spoil=None):
+        body = struct.pack('<8sIIII', b'AXRPGROW', 1, len(was), small, large) + guid
+        for at in sorted(was):
+            body += struct.pack('<IIII', at, zlib.crc32(was[at]), zlib.crc32(comes[at]), at < start + small) + comes[at]
+        if spoil is not None:
+            body = body[:spoil] + bytes([body[spoil] ^ 1]) + body[spoil + 1:]
+        change.write_bytes(body[:len(body) - cut])
+
+    def disk(marks, blocks):
+        put(*marks)
+        with raw.open('r+b') as f:
+            for at, body in blocks.items():
+                f.seek((at - first) * 4096)
+                f.write(body)
+
+    def there(places_):
+        with raw.open('rb') as f:
+            return {at: (f.seek((at - first) * 4096), f.read(4096))[1] for at in places_}
+
+    def grow(works, marks, blocks):
+        ran = subprocess.run([str(program), 'grow', str(raw), str(plain), str(change)], capture_output=True, text=True)
+        if (ran.returncode == 0) != works or there(was) != blocks or list(there([start - 5, 121774074]).values()) != marks:
+            fail(f'area grow: {ran.returncode} {ran.stdout}{ran.stderr}')
+
+    before, after, empty = marker(small), marker(large), bytes(4096)
+    write_change()
+    disk([before] * 2, was)
+    grow(True, [after] * 2, comes)
+    grow(True, [after] * 2, comes)                                                           # a second time: nothing to do
+    half = dict(was)
+    half[start] = comes[start]
+    for marks in ([empty] * 2, [after, empty], [empty, before]):                             # interrupted: the same again
+        disk(marks, half)
+        grow(True, [after] * 2, comes)
+    changed = dict(was)
+    changed[start + 7] = b'x' * 4096                                                         # visionOS ran since: nothing is written, the markers stay
+    disk([before] * 2, changed)
+    grow(False, [before] * 2, changed)
+    behind = dict(was)
+    behind[start + small] = b'y' * 4096
+    disk([before] * 2, behind)
+    grow(True, [after] * 2, comes)
+    for cut, spoil in ((1, None), (4096, None), (0, 60), (0, 40), (0, 20), (0, 0)):          # too short, damaged
+        write_change(cut, spoil)
+        disk([before] * 2, was)
+        grow(False, [before] * 2, was)
+    write_change()
+    disk([noise * 512, before], was)
+    grow(False, [noise * 512, before], was)
+    filesystem(area + 1)
+    disk([before] * 2, was)
+    grow(False, [before] * 2, was)                                                           # Android's filesystem reaches into it
+    filesystem(area)
     run('clear', True, nothing)
 
 
@@ -382,10 +459,10 @@ def main():
         fail('one doorbell, behind harmless()')
     test, data = code[code.index('void writeTest()'):], code[code.index('bool prepareData('):]
     if re.findall(r'gOut = ([^;]*);', code) != ['&kWritten', 'nullptr', '&kArea', 'there ? &kArea : nullptr', 'nullptr', '&kArea'] or test.index('if (wrong)') > test.index('gOut = &kWritten') or \
-            not data.index('markersThere(guid)') < data.index('!copy') < data.index('!released()') < data.index('gOut = &kArea'):
+            not data.index('markersThere(guid, *disk)') < data.index('!copy') < data.index('!released()') < data.index('gOut = &kArea'):
         fail('writes are let through in writeTest() and prepareData() only, after a look at the area')
     alone = code[code.index('qcom_usb_block_local_alone(void)'):]
-    if alone.index('!wholeDisk()') > alone.index('gOut = &kArea') or 'markersThere(guid)' not in code[code.index('bool wholeDisk()'):code.index('bool gBegun')]:
+    if alone.index('!wholeDisk(kDisks[1]) && !wholeDisk(kDisks[0])') > alone.index('gOut = &kArea') or '!markersThere(guid, disk)' not in code[code.index('bool wholeDisk('):code.index('bool gBegun')]:
         fail('without a Mac, writes are let through only when the whole disk is there')
     print('check-ufs-host: ok')
 

@@ -8,7 +8,7 @@ Done once, on one puck, on 2026-12-27. The numbers are that puck's (512 GB class
 | Blocks of `userdata` | What |
 | --- | --- |
 | 0 to 95403474 | Android's f2fs, before: 112180691 blocks |
-| 95403475 to 112180690 | the area, 64 GiB: visionOS's Data (16 GiB) from the next MiB boundary on, behind it the disk's partition table, a marker at each end |
+| 95403475 to 112180690 | the area, 64 GiB: visionOS's Data (16 GiB, or nearly all of the area once grown) from the next MiB boundary on, behind it the disk's partition table, a marker at each end |
 
 f2fs takes its size from its own superblock, so a filesystem smaller than its partition is valid, and Android does not write behind its end.
 
@@ -73,6 +73,32 @@ Android runs normally and is rooted, the charger is connected, no update is half
    before visionOS starts. If it is interrupted, the Mac's Data is used as before; begin again with step 6.
 
 8. From then on every image uses it without an argument (`ufs=5`).
+
+## A larger Data
+
+What is copied from the Mac is 16 GiB. `scripts/storage/grow.py` gives Data the rest of the area, 64 GiB less 2 MiB. The filesystem is made larger in a copy on the Mac, and only the blocks that changed
+are written to the puck: 932 of them on 2026-12-28. **Images before v587 do not know the larger size** and take the Mac's Data then; v587 and later know both.
+
+1. **Back up** the area from Android, and read the copy back. visionOS must not run again until step 5 is done.
+
+   ```sh
+   adb exec-out "su -c 'dd if=/dev/block/sda12 bs=4096 skip=95403475 count=4195077 2>/dev/null'" > area.img
+   adb shell "su -c 'dd if=/dev/block/sda12 bs=4096 skip=95403475 count=4195077 2>/dev/null | sha256sum'"; shasum -a 256 area.img      # the same
+   ```
+
+2. **Make it larger** on a Mac with 90 GB free. Nothing gets mounted. The size must be this one: with `0` macOS takes one MiB more than there is room for.
+
+   ```sh
+   scripts/storage/grow.py make area.img disk.img
+   hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage disk.img         # says which disk it is
+   fsck_apfs -n /dev/diskNs2
+   diskutil apfs resizeContainer diskNs2 68715282432B
+   fsck_apfs -n /dev/diskNs2 && hdiutil detach diskN
+   ```
+
+3. **Compare:** `scripts/storage/grow.py diff area.img disk.img change.bin`
+4. **Write,** in Android: `area grow change.bin`. It looks at every block first and writes nothing if Data has changed since the backup. The markers go first and come back last. If it is interrupted, do the same again.
+5. **Start** an image that knows the size. The log says `the whole disk is here, Data of 64 GiB`.
 
 ## visionOS's system
 

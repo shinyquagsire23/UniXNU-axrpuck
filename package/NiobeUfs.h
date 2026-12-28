@@ -217,13 +217,27 @@ inline uint32_t place(const Packed &p, const uint32_t *map, uint32_t block, uint
 // ---- visionOS's Data partition in kArea, block for block from kDataFirst on. A marker in the first and in the last block of kArea says that it is there and
 // complete. Android formats or discards the area only with a factory reset, and then the markers are gone. Its own superblock says nothing here: Android encrypts it.
 constexpr uint64_t kDataSector = 34850816;       // on the host's disk
-constexpr uint32_t kDataFirst = 104996864, kDataBlocks = 4194304, kMarkers[] = {kArea.first, kArea.first + kArea.blocks - 1};
-static_assert(kDataFirst % kPieceBlocks == 0 && kDataFirst > kMarkers[0] && kDataFirst + kDataBlocks <= kMarkers[1], "Data between the markers");
-constexpr uint64_t kDataSectors = uint64_t(kDataBlocks) * 8;
-constexpr bool inData(uint64_t sector, uint64_t count) {
-    return count && sector >= kDataSector && count <= kDataSectors && sector - kDataSector <= kDataSectors - count;
-}
-constexpr bool touchesData(uint64_t sector, uint64_t count) {return sector < kDataSector + kDataSectors && sector + count > kDataSector;}
+constexpr uint32_t kDataFirst = 104996864, kMarkers[] = {kArea.first, kArea.first + kArea.blocks - 1};
+constexpr uint32_t kEdgeSectors = 2048, kEdgeBlocks = kEdgeSectors / 8;
+struct Region {uint64_t sector, sectors; uint32_t first; bool writes;};
+constexpr bool within(const Region &r, uint64_t sector, uint64_t count) {return count && sector >= r.sector && count <= r.sectors && sector - r.sector <= r.sectors - count;}
+// The disk by the size of its Data: 16 GiB as it is copied from the host, or all of the area (scripts/storage/grow.py). The markers, the record and the partition table
+// all say which, and must agree.
+// Behind Data: a record, and the disk's first and last MiB, so that no host is needed (Record, below).
+struct Disk {
+    uint32_t blocks;
+    constexpr uint64_t dataSectors() const {return uint64_t(blocks) * 8;}
+    constexpr uint64_t sectors() const {return kDataSector + dataSectors() + kEdgeSectors;}
+    constexpr uint32_t recordAt() const {return kDataFirst + blocks;}
+    constexpr Region data() const {return {kDataSector, dataSectors(), kDataFirst, true};}
+    constexpr Region head() const {return {0, kEdgeSectors, recordAt() + 256, false};}
+    constexpr Region tail() const {return {sectors() - kEdgeSectors, kEdgeSectors, recordAt() + 512, false};}
+    constexpr bool touchesData(uint64_t sector, uint64_t count) const {return sector < kDataSector + dataSectors() && sector + count > kDataSector;}
+    constexpr bool fits() const {return blocks % kPieceBlocks == 0 && tail().first + kEdgeBlocks <= kMarkers[1];}
+};
+constexpr Disk kDisks[] = {{4194304}, {16776192}};
+static_assert(kDataFirst % kPieceBlocks == 0 && kDataFirst > kMarkers[0] && kDisks[0].fits() && kDisks[1].fits(), "Data and what is behind it between the markers");
+static_assert(kSystemSector == kEdgeSectors && kSystemSector + kSystemBytes / 512 == kDataSector, "head, system, Data, tail");
 // Before Data is first copied there (ufs=6), both places hold this instead: written from Android by scripts/storage/area.cpp, which has seen that the filesystem ends
 // before the area. On a puck whose filesystem still fills its partition the area is Android's live data, and only Android can tell the two apart.
 inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false);
@@ -246,48 +260,44 @@ constexpr uint32_t elsewhere(uint32_t lba) {return kWritten.first + lba % (kWrit
 
 // The rest of the disk, so that no host is needed: its first and its last MiB (the partition table twice), behind Data, and a record with the checksums of both and
 // of samples of the packed system. Written once, from the host's disk, when the system and Data here are good; the record last.
-constexpr uint32_t kEdgeSectors = 2048, kEdgeBlocks = kEdgeSectors / 8, kRecordAt = kDataFirst + kDataBlocks, kHeadAt = kRecordAt + 256, kTailAt = kRecordAt + 512;
-constexpr uint64_t kDiskSectors = kDataSector + kDataSectors + kEdgeSectors;
-static_assert(kSystemSector == kEdgeSectors && kSystemSector + kSystemBytes / 512 == kDataSector && kTailAt + kEdgeBlocks <= kMarkers[1], "head, system, Data, tail");
-struct Region {uint64_t sector, sectors; uint32_t first; bool writes;};
-constexpr Region kDataRegion = {kDataSector, kDataSectors, kDataFirst, true}, kHead = {0, kEdgeSectors, kHeadAt, false}, kTail = {kDiskSectors - kEdgeSectors, kEdgeSectors, kTailAt, false};
-constexpr bool within(const Region &r, uint64_t sector, uint64_t count) {return count && sector >= r.sector && count <= r.sectors && sector - r.sector <= r.sectors - count;}
 struct Record {uint64_t head, tail, system;};
 inline void le64(uint8_t *at, uint64_t v) {le32(at, uint32_t(v)); le32(at + 4, uint32_t(v >> 32));}
-inline void makeRecord(uint8_t *b, const Record &r) {
+inline void makeRecord(uint8_t *b, const Record &r, const Disk &disk) {
     static const char magic[] = "AXRPDISK";
     for (uint32_t i = 0; i < kBlock; ++i) b[i] = 0;
     for (unsigned i = 0; i < 8; ++i) b[i] = uint8_t(magic[i]);
-    le32(b + 8, 1); le32(b + 12, kHeadAt); le64(b + 16, kDiskSectors); le64(b + 24, r.head); le64(b + 32, r.tail); le64(b + 40, r.system);
+    le32(b + 8, 1); le32(b + 12, disk.head().first); le64(b + 16, disk.sectors()); le64(b + 24, r.head); le64(b + 32, r.tail); le64(b + 40, r.system);
     le32(b + 48, crc32(b, 48));
 }
-inline bool readRecord(const uint8_t *b, Record *r) {
+inline bool readRecord(const uint8_t *b, Record *r, const Disk &disk) {
     static uint8_t want[kBlock];                                                             // one caller, before the disk exists
     *r = {le64(b + 24), le64(b + 32), le64(b + 40)};
-    makeRecord(want, *r);
+    makeRecord(want, *r, disk);
     for (uint32_t i = 0; i < kBlock; ++i) if (b[i] != want[i]) return false;
     return true;
 }
 // `guid`: the partition's own on the disk.
-inline void makeMarker(uint8_t *b, const uint8_t *guid) {
+inline void makeMarker(uint8_t *b, const uint8_t *guid, const Disk &disk) {
     static const char magic[] = "AXRPDATA";
     for (uint32_t i = 0; i < kBlock; ++i) b[i] = 0;
     for (unsigned i = 0; i < 8; ++i) b[i] = uint8_t(magic[i]);
-    le32(b + 8, 1); le32(b + 12, kArea.first); le32(b + 16, kArea.blocks); le32(b + 20, kDataFirst); le32(b + 24, kDataBlocks);
+    le32(b + 8, 1); le32(b + 12, kArea.first); le32(b + 16, kArea.blocks); le32(b + 20, kDataFirst); le32(b + 24, disk.blocks);
     for (unsigned i = 0; i < 16; ++i) b[32 + i] = guid[i];
     le32(b + 64, crc32(b, 64));
 }
-inline bool isMarker(const uint8_t *b, const uint8_t *guid) {
+inline bool isMarker(const uint8_t *b, const uint8_t *guid, const Disk &disk) {
     static uint8_t want[kBlock];                                                             // one caller, before the disk exists
-    makeMarker(want, guid);
+    makeMarker(want, guid, disk);
     for (uint32_t i = 0; i < kBlock; ++i) if (b[i] != want[i]) return false;
     return true;
 }
-// The second entry of the host disk's table (sectors 0 to 33): Data, where it is expected. *guid points into it.
-inline bool hostData(const uint8_t *sectors, const uint8_t **guid) {
+// The second entry of a disk's table (sectors 0 to 33): the disk whose Data lies there, or null. *guid points into it.
+inline const Disk *hostData(const uint8_t *sectors, const uint8_t **guid) {
     const uint8_t *h = sectors + 512, *e = sectors + 1024 + 128;
     *guid = e + 16;
-    return le32(h) == 0x20494645 && le32(h + 4) == 0x54524150 && le64(h + 72) == 2 && le32(h + 84) == 128 && le64(e + 32) == kDataSector && le64(e + 40) == kDataSector + kDataSectors - 1;
+    if (le32(h) != 0x20494645 || le32(h + 4) != 0x54524150 || le64(h + 72) != 2 || le32(h + 84) != 128 || le64(e + 32) != kDataSector) return nullptr;
+    for (const Disk &d : kDisks) if (le64(e + 40) == kDataSector + d.dataSectors() - 1) return &d;
+    return nullptr;
 }
 // A sum over 8-byte words that depends on their order; for comparing what was written with what comes back.
 inline uint64_t mix(uint64_t h, const uint64_t *w, uint32_t words) {
