@@ -275,6 +275,9 @@ def main():
     # (package/AxrpuckUsbHost.cpp), bound to the collection's AppleUSBXHCI.
     compile_board(record, DEVICE / 'package/AxrpuckSmmu.cpp', OUT / 'AxrpuckSmmu.o')
     objects.append(OUT / 'AxrpuckSmmu.o')
+    # ufs=<n>: the internal storage (package/AxrpuckUfs.cpp), off by default.
+    compile_board(record, DEVICE / 'package/AxrpuckUfs.cpp', OUT / 'AxrpuckUfs.o')
+    objects.append(OUT / 'AxrpuckUfs.o')
     objects += axrpuck_xhci.build(compile_board, record, DEVICE / 'package/AxrpuckUsbHost.cpp', OUT / 'usb-host', target)
     # The glasses' time sync and IMU over that port.
     objects += axrpuck_glasses.build(compile_board, record, DEVICE / 'package/AxrpuckGlassesUsb.cpp', OUT / 'glasses')
