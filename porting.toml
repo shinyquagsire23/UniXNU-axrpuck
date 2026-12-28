@@ -149,6 +149,7 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckOrigin.h", result = "Reads where visionOS puts an app's space, for the service that gives apps their hands; joints were in place with the head more than a metre away and turned by 40 degrees, and on real hands on 2026-12-26." },
   { kind = "source", reference = "xr/AxrpuckOrigins.h", result = "The memory those places are shared in." },
   { kind = "source", reference = "xr/AxrpuckFrames.h", result = "Compositor frames counted from the panel's refreshes; checked on the host by test_frames in xr/tests, and worn on 2026-12-24 at 90 Hz: 90 composites a second in the Home View." },
+  { kind = "source", reference = "xr/AxrpuckCursor.h", result = "The gaze's and the pointer's rings in half transparent white. Seen on the puck on 2026-12-28 (v578): both light, the window shows through; they were black before, for want of a light source." },
 ]
 
 [[area]]
