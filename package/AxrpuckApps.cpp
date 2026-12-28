@@ -36,9 +36,10 @@ int refused()
     return 0;
 }
 
+// Never EAGAIN: sysctl takes that as "call me again" and stays in the kernel, at full load, until the answer changes.
 int errnoOf(IOReturn r)
 {
-    return r == kIOReturnSuccess ? 0 : r == kIOReturnBadArgument ? EINVAL : r == kIOReturnNotReady ? EAGAIN :
+    return r == kIOReturnSuccess ? 0 : r == kIOReturnBadArgument ? EINVAL : r == kIOReturnNotReady ? ENOTCONN :
            r == kIOReturnNotResponding ? ETIMEDOUT : r == kIOReturnNoMemory ? ENOMEM : EIO;
 }
 }  // namespace

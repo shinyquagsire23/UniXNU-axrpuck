@@ -582,7 +582,9 @@ int main(void) {
                 report(last, kProgress, [NSString stringWithFormat:@"%s: %llu bytes", waiting.file.name, waiting.file.bytes]);
                 handle(&waiting.file);
             }
-            sleep(error ? 30 : 2);  // a Mac without this does not answer, and the disk waits half a second for each question
+            // ENOTCONN: the kernel knows of no Mac and says so at once; the rounds have other work. Any other error: a Mac without this does not answer, and
+            // the disk waits half a second for each question.
+            sleep(error && error != ENOTCONN ? 30 : 2);
         }
     }
 }

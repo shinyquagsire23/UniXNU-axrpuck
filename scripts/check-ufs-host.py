@@ -130,6 +130,19 @@ static void area() {
     for (unsigned bit = 0; bit < 8 * 80; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!isMarker(m, guid)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
     memcpy(t + 512, "EFI PART", 8); t[512 + 72] = 2; t[512 + 84] = 128; le32(t + 1152 + 32, 34850816); le32(t + 1152 + 40, 34850816 + 33554431);
     CHECK(hostData(t, &g) && g == t + 1152 + 16); t[1152 + 32] ^= 8; CHECK(!hostData(t, &g));
+    // Every sector of the disk has one place: head, system, Data or tail. The record.
+    CHECK(kDiskSectors == 68407296 && kRecordAt == 109191168);
+    for (uint64_t at : {0ull, 1ull, 2047ull, 2048ull, 34850815ull, 34850816ull, 68405247ull, 68405248ull, 68407295ull, 68407296ull, ~0ull}) {
+        uint32_t block;
+        CHECK(within(kHead, at, 1) + inSystem(at, 1, &block) + within(kDataRegion, at, 1) + within(kTail, at, 1) == (at < 68407296));
+        CHECK(within(kDataRegion, at, 1) == inData(at, 1));
+    }
+    CHECK(!within(kHead, 2047, 2) && !within(kTail, 68405247, 2) && !within(kTail, 68407295, 2) && !within(kHead, 0, 0) && !kHead.writes && !kTail.writes);
+    for (const Region &e : {kHead, kTail}) CHECK(mayWrite(kArea, e.first, 256) && e.first >= kDataFirst + kDataBlocks + 1 && e.first + 256 <= kMarkers[1]);
+    Record in;
+    makeRecord(m, {1, 2, 3}); CHECK(readRecord(m, &in) && in.head == 1 && in.tail == 2 && in.system == 3);
+    for (unsigned bit = 0; bit < 8 * 60; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!readRecord(m, &in)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
+    memset(m, 0, sizeof m); CHECK(!readRecord(m, &in));
     const uint64_t w[] = {1, 2, 3}, v[] = {1, 3, 2}; CHECK(mix(1, w, 3) != mix(1, v, 3) && mix(mix(1, w, 1), w + 1, 2) == mix(1, w, 3));
 }
 static void answers() {
@@ -176,7 +189,8 @@ static void packed() {
     le32(h + 28, 16272); CHECK(readPacked(h, &p));
     uint32_t block, run;
     CHECK(inSystem(2048, 8, &block) && block == 0 && inSystem(2056, 256, &block) && block == 1);
-    CHECK(!inSystem(2047, 8, &block) && !inSystem(2049, 8, &block) && !inSystem(2048, 7, &block) && !inSystem(2048, 0, &block) && !inSystem(0, 8, &block));
+    CHECK(inSystem(2049, 8, &block) && block == 0 && inSystem(2055, 2, &block) && block == 0 && inSystem(2048, 7, &block));
+    CHECK(!inSystem(2047, 8, &block) && !inSystem(2048, 0, &block) && !inSystem(0, 8, &block));
     CHECK(inSystem(2048 + 34848768 - 8, 8, &block) && !inSystem(2048 + 34848768 - 8, 16, &block) && !inSystem(2048 + 34848768, 8, &block) && !inSystem(~0ull - 7, 8, &block));
     CHECK(touchesSystem(2047, 2) && !touchesSystem(2047, 1) && touchesSystem(2048 + 34848767, 1) && !touchesSystem(2048 + 34848768, 8));
     map[0] = 5; map[1] = kHole; map[2] = 16272;
@@ -304,9 +318,12 @@ def main():
     if code.count('put(kDoorbell') != 1 or code.index('!harmless(list, command, gOut)') > code.index('put(kDoorbell'):
         fail('one doorbell, behind harmless()')
     test, data = code[code.index('void writeTest()'):], code[code.index('bool prepareData('):]
-    if re.findall(r'gOut = ([^;]*);', code) != ['&kWritten', 'nullptr', '&kArea', 'there ? &kArea : nullptr', 'nullptr'] or test.index('if (wrong)') > test.index('gOut = &kWritten') or \
+    if re.findall(r'gOut = ([^;]*);', code) != ['&kWritten', 'nullptr', '&kArea', 'there ? &kArea : nullptr', 'nullptr', '&kArea'] or test.index('if (wrong)') > test.index('gOut = &kWritten') or \
             not data.index('markersThere(guid)') < data.index('!copy') < data.index('gOut = &kArea'):
         fail('writes are let through in writeTest() and prepareData() only, after a look at the area')
+    alone = code[code.index('qcom_usb_block_local_alone(void)'):]
+    if alone.index('!wholeDisk()') > alone.index('gOut = &kArea') or 'markersThere(guid)' not in code[code.index('bool wholeDisk()'):code.index('bool gBegun')]:
+        fail('without a Mac, writes are let through only when the whole disk is there')
     print('check-ufs-host: ok')
 
 

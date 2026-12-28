@@ -198,10 +198,9 @@ inline bool readPacked(const uint8_t *h, Packed *p) {
     *p = {stored, uint32_t(data / kBlock)};
     return uint64_t(p->dataBlock) + uint64_t(stored) * kPieceBlocks <= kExtents[0].blocks;
 }
-// Whether a read of the host's disk lies in the system partition and in whole blocks; *block is the first one, counted from the partition's start.
+// Whether a read of the disk lies in the system partition; *block is the first block it touches, counted from the partition's start.
 constexpr bool inSystem(uint64_t sector, uint64_t count, uint32_t *block) {
     if (sector < kSystemSector || !count || count > kSystemBytes / 512 || sector - kSystemSector > kSystemBytes / 512 - count) return false;
-    if ((sector - kSystemSector) % 8 || count % 8) return false;
     *block = uint32_t((sector - kSystemSector) / 8);
     return true;
 }
@@ -225,8 +224,32 @@ constexpr bool inData(uint64_t sector, uint64_t count) {
     return count && sector >= kDataSector && count <= kDataSectors && sector - kDataSector <= kDataSectors - count;
 }
 constexpr bool touchesData(uint64_t sector, uint64_t count) {return sector < kDataSector + kDataSectors && sector + count > kDataSector;}
-// `guid`: the partition's own on the host's disk.
+// The rest of the disk, so that no host is needed: its first and its last MiB (the partition table twice), behind Data, and a record with the checksums of both and
+// of samples of the packed system. Written once, from the host's disk, when the system and Data here are good; the record last.
+constexpr uint32_t kEdgeSectors = 2048, kEdgeBlocks = kEdgeSectors / 8, kRecordAt = kDataFirst + kDataBlocks, kHeadAt = kRecordAt + 256, kTailAt = kRecordAt + 512;
+constexpr uint64_t kDiskSectors = kDataSector + kDataSectors + kEdgeSectors;
+static_assert(kSystemSector == kEdgeSectors && kSystemSector + kSystemBytes / 512 == kDataSector && kTailAt + kEdgeBlocks <= kMarkers[1], "head, system, Data, tail");
+struct Region {uint64_t sector, sectors; uint32_t first; bool writes;};
+constexpr Region kDataRegion = {kDataSector, kDataSectors, kDataFirst, true}, kHead = {0, kEdgeSectors, kHeadAt, false}, kTail = {kDiskSectors - kEdgeSectors, kEdgeSectors, kTailAt, false};
+constexpr bool within(const Region &r, uint64_t sector, uint64_t count) {return count && sector >= r.sector && count <= r.sectors && sector - r.sector <= r.sectors - count;}
+struct Record {uint64_t head, tail, system;};
 inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false);
+inline void le64(uint8_t *at, uint64_t v) {le32(at, uint32_t(v)); le32(at + 4, uint32_t(v >> 32));}
+inline void makeRecord(uint8_t *b, const Record &r) {
+    static const char magic[] = "AXRPDISK";
+    for (uint32_t i = 0; i < kBlock; ++i) b[i] = 0;
+    for (unsigned i = 0; i < 8; ++i) b[i] = uint8_t(magic[i]);
+    le32(b + 8, 1); le32(b + 12, kHeadAt); le64(b + 16, kDiskSectors); le64(b + 24, r.head); le64(b + 32, r.tail); le64(b + 40, r.system);
+    le32(b + 48, crc32(b, 48));
+}
+inline bool readRecord(const uint8_t *b, Record *r) {
+    static uint8_t want[kBlock];                                                             // one caller, before the disk exists
+    *r = {le64(b + 24), le64(b + 32), le64(b + 40)};
+    makeRecord(want, *r);
+    for (uint32_t i = 0; i < kBlock; ++i) if (b[i] != want[i]) return false;
+    return true;
+}
+// `guid`: the partition's own on the disk.
 inline void makeMarker(uint8_t *b, const uint8_t *guid) {
     static const char magic[] = "AXRPDATA";
     for (uint32_t i = 0; i < kBlock; ++i) b[i] = 0;

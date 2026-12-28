@@ -172,6 +172,8 @@ struct Bridge {
   bool haveInfo;
   QcomUsbBlock *device;
   IOService *provider;
+  bool usb;               // the link has the window
+  bool alone;             // the board has the whole disk (QcomUsbBlockLocal.h): the host is not needed, and never asked for a sector
 } bridge;
 
 void setState(BridgeState state) { __atomic_store_n(&qcom_usb_block_state, state, __ATOMIC_RELEASE); }
@@ -252,7 +254,7 @@ Outcome attempt(uint32_t op, uint32_t tag, uint32_t count, uint32_t requestBytes
         if (check == UXBK_CHECK_WRONG_IMAGE) {
           printf("QCOM USB BLOCK: response from a different image (host restarted with another file?)\n");
           (void)abortExchange();
-          setState(kRefused);
+          setState(bridge.alone ? kHostLost : kRefused);  // alone, another image does not matter: ask who it is
           return kBroken;
         }
         int rearm;
@@ -306,7 +308,7 @@ int exchange(uint32_t op, uint32_t flags, uint64_t lba, uint32_t count, uint32_t
     if (n >= attempts) {
       const bool more = timeoutMs >= kIoTimeoutMs && state() != kPoisoned && state() != kRefused &&
                         nowNs() - began < uint64_t(kRetryBudgetMs) * 1000000ull;
-      if (!more || !reported)
+      if ((!more || !reported) && !(bridge.alone && op == UXBK_OP_INFO))  // nobody there is normal then
         printf("QCOM USB BLOCK: op %u tag %u lba %llu: %u attempts failed in %llu ms, last: %s result %d transfer %#x on cpu %d%s\n", op, tag,
                lba, n, (nowNs() - began) / 1000000ull, failure.where ? failure.where : "?", failure.result, failure.outResult, failure.cpu,
                more ? "; still trying" : "");
@@ -351,6 +353,14 @@ bool reconnect(uint32_t timeoutMs)
 {
   uxbk_info info;
   if (!probeInfo(timeoutMs, 1, &info)) return false;
+  if (bridge.alone) {
+    bridge.info.flags = info.flags;
+    bridge.info.max_transfer = info.max_transfer;
+    bridge.cookie = cookieOf(info);
+    setState(kOnline);
+    printf("QCOM USB BLOCK: host there, for files and pictures\n");
+    return true;
+  }
   if (info.bytes != bridge.info.bytes || cookieOf(info) != bridge.cookie ||
       ((info.flags ^ bridge.info.flags) & UXBK_INFO_READ_ONLY)) {
     printf("QCOM USB BLOCK: host now serves a different image (%llu bytes, label %s); refusing it\n",
@@ -665,6 +675,8 @@ bool readHost(uint64_t block, uint32_t count, void *out)
   return true;
 }
 
+void serve();  // the disk's and the host's requests; does not return
+
 void bridgeThread(void *, wait_result_t)
 {
   thread_set_thread_name(current_thread(), "qcom-usb-block");
@@ -679,6 +691,27 @@ void bridgeThread(void *, wait_result_t)
     setState(kRefused);
     if (processor) thread_bind(PROCESSOR_NULL);
     return;
+  }
+  if (const uint64_t bytes = qcom_usb_block_local_alone()) {
+    bridge.alone = localOn = true;
+    bridge.info.bytes = bytes;
+    bridge.info.max_transfer = UXBK_MAX_TRANSFER;
+    strlcpy(bridge.info.label, "on the device", sizeof(bridge.info.label));
+    if (!publish()) {
+      setState(kRefused);
+      thread_bind(PROCESSOR_NULL);
+      return;
+    }
+    printf("QCOM USB BLOCK: device registered, %llu bytes without a host\n", bytes);
+  }
+  if (!bridge.usb) {
+    setState(kRefused);
+    thread_bind(PROCESSOR_NULL);
+    return;
+  }
+  if (bridge.alone) {
+    setState(kHostLost);
+    return serve();
   }
   // Wait for a host as long as it takes; nothing else waits on this thread until the device exists.
   setState(kWaitingForHost);
@@ -705,16 +738,27 @@ void bridgeThread(void *, wait_result_t)
     return;
   }
   printf("QCOM USB BLOCK: device registered\n");
+  serve();
+}
+
+void serve()
+{
   const bool canSendFrames = qcom_usb_debug_register_frame(askFrame) != 0;
   bool frameTurn = false;  // a disk request and a piece of a frame take turns
+  uint64_t probed = 0;
   for (;;) {
+    if (bridge.alone && state() == kHostLost && nowNs() - probed > 2000000000ull) {  // no disk request would ask for it
+      (void)reconnect(kLostProbeTimeoutMs);
+      probed = nowNs();
+    }
     if (canSendFrames && frameTurn && framePending()) {
       frameTurn = false;
       if (state() == kOnline) sendFramePiece(); else endFrames("sent, then the host went away");
     }
     IOLockLock(bridge.lock);
     // The control worker must not take locks, so it cannot wake this thread: look for its request every 20 ms.
-    while (!bridge.head && !(canSendFrames && framePending())) {
+    while (!bridge.head && !(canSendFrames && framePending()) &&
+           !(bridge.alone && state() == kHostLost && nowNs() - probed > 2000000000ull)) {
       AbsoluteTime deadline;
       clock_interval_to_deadline(20, kMillisecondScale, &deadline);
       IOLockSleepDeadline(bridge.lock, &bridge.head, deadline, THREAD_UNINT);
@@ -730,6 +774,9 @@ void bridgeThread(void *, wait_result_t)
     IOReturn status = kIOReturnIOError;
     if (p->op == UXBK_OP_PACKAGE || p->op == UXBK_OP_REPORT) {
       status = transferPackage(p);
+      if (bridge.alone && status == kIOReturnNotResponding && state() == kOnline) setState(kHostLost);  // no disk request would notice
+    } else if (bridge.alone) {
+      status = kIOReturnIOError;  // the board could not answer; a host's image may be another one
     } else if (state() == kHostLost && !reconnect(kLostProbeTimeoutMs)) {
       status = kIOReturnIOError;  // fail fast while the host is away; each request probes once
     } else if (state() == kOnline) {
@@ -857,6 +904,7 @@ extern "C" void qcom_usb_block_local_done(qcom_usb_block_local *request, uint32_
   if (how == kQcomUsbBlockLocalAskHost) (void)submitPending(p);
   else finish(p, how == kQcomUsbBlockLocalGood ? kIOReturnSuccess : kIOReturnIOError);
 }
+extern "C" __attribute__((weak)) uint64_t qcom_usb_block_local_alone(void) { return 0; }
 extern "C" __attribute__((weak)) bool qcom_usb_block_local_start(bool (*)(uint64_t, uint32_t, void *)) { return false; }
 extern "C" __attribute__((weak)) bool qcom_usb_block_local_take(qcom_usb_block_local *) { return false; }
 extern "C" __attribute__((weak)) void qcom_usb_block_local_written(uint64_t, uint64_t) {}
@@ -916,13 +964,12 @@ extern "C" void qcom_usb_block_runtime_start(void)
   if (!PE_parse_boot_argn("qcom-usb-block", &enabled, sizeof(enabled)) || enabled != 1) return;
   if (state() != kOff) return;
   setState(kStarting);
-  if (!qcom_usb_block_supported()) {
+  bridge.usb = qcom_usb_block_supported() != 0;
+  if (!bridge.usb) {
     qcom_usb_debug_status status = {};
     qcom_usb_debug_get_status(&status);
     printf("QCOM USB BLOCK: vendor interface not active (usb phase %u, uxbk state %u, fifo3 %u)\n",
-           status.phase, status.block_state, status.block_fifo);
-    setState(kRefused);
-    return;
+           status.phase, status.block_state, status.block_fifo);  // the board may still have the disk
   }
   OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
   if (loaded != kOSReturnSuccess) {
@@ -975,14 +1022,11 @@ extern "C" void qcom_usb_block_runtime_start(void)
     contiguous = pages[i] && !(pages[i] & (kPage - 1)) && length >= kPage;
   }
   bzero(bridge.window, kWindowBytes);
-  const int attached = contiguous ? qcom_usb_block_attach(bridge.window, pages, kWindowPages, &bridge.iova) : -1;
+  const int attached = contiguous && bridge.usb ? qcom_usb_block_attach(bridge.window, pages, kWindowPages, &bridge.iova) : -1;
   printf("QCOM USB BLOCK: window %u pages pa=0x%llx..0x%llx iova=0x%llx attach=%d\n", kWindowPages,
          pages ? pages[0] : 0ull, pages ? pages[kWindowPages - 1] + kPage - 1 : 0ull, bridge.iova, attached);
   if (pages) IOFree(pages, sizeof(uint64_t) * kWindowPages);
-  if (attached) {
-    setState(kRefused);
-    return;
-  }
+  if (attached) bridge.usb = false;
   thread_t thread;
   if (kernel_thread_start(bridgeThread, nullptr, &thread) != KERN_SUCCESS) {
     printf("QCOM USB BLOCK: thread start failed\n");
