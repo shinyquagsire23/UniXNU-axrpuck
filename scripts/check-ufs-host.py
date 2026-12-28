@@ -3,8 +3,9 @@
 
 1. The register addresses against the puck's live device tree and the vendor's gcc-niobe.c (skipped with a notice when a file is absent).
 2. When the controller may be read.
-3. The requests: the six that exist pass the last check before the doorbell, everything else does not: each other opcode, data going out, encryption,
+3. The requests: the seven that exist pass, the write only in its own mode and area the last check before the doorbell, everything else does not: each other opcode, data going out, encryption,
    another unit, every single changed bit, blocks outside the partition table, rawdump and testparti.
+   Without that mode all of this is refused for every write, too.
 4. The partition table check, on a made-up table and on the puck's own (--table, skipped when absent).
 5. The driver writes to the controller in one place only, and nothing in it could offer the storage to visionOS.
 """
@@ -17,6 +18,7 @@ from pathlib import Path
 DEVICE = Path(__file__).resolve().parents[1]
 WORKSPACE = DEVICE.parents[1]
 TEST = r'''
+#include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 #include "NiobeUfs.h"
@@ -32,6 +34,8 @@ static_assert(!writable(kLinkCommand) && !writable(kHce), "not through put()");
 static_assert(mayRead(0, 6) && !mayRead(0, 7) && !mayRead(6, 1) && !mayRead(5, 2) && !mayRead(0, 0), "table");
 static_assert(!mayRead(4219431, 1) && !mayRead(4219431, 2) && mayRead(4219432, 256) && !mayRead(4219432, 257) && mayRead(8544552, 256) && !mayRead(8544553, 256),
               "rawdump; a read across its end into testparti is refused");
+static_assert(mayWrite(9069096, 256) && mayWrite(9085479, 1) && !mayWrite(9069095, 1) && !mayWrite(9069095, 2) && !mayWrite(9085479, 2) && !mayWrite(9085480, 1) &&
+              !mayWrite(9069096, 257) && !mayWrite(9069096, 0) && !mayWrite(0, 1) && !mayWrite(4219432, 1) && !mayWrite(9593384, 1), "64 MiB, nothing else");
 static_assert(mayRead(9593128, 256) && !mayRead(9593129, 256) && !mayRead(9593384, 1) && !mayRead(kUnitBlocks - 1, 1) && !mayRead(~0u, 1) && !mayRead(~0u, 256), "testparti");
 static unsigned failed;
 #define CHECK(x) do {if (!(x)) {printf("failed line %d: %s\n", __LINE__, #x); ++failed;}} while (0)
@@ -62,6 +66,19 @@ static void requests() {
         make(Ask::PowerMode); command[12] = uint8_t(op); CHECK(harmless(list, command) == (op == 3));
         make(Ask::PowerMode); command[5] = uint8_t(op); CHECK(harmless(list, command) == (op == 1));
         make(Ask::Ping); command[0] = uint8_t(op); CHECK(harmless(list, command) == (op == 0 || op == 1));   // 1: TEST UNIT READY
+    }
+    for (uint32_t lba : {0u, 1u, 2u, 4219432u, 8544808u, 9069095u, 9085480u, 9593384u, kUnitBlocks - 1, ~0u}) CHECK(make(Ask::Write, lba, 1) == ~0u);
+    CHECK(make(Ask::Write, 9069096, 256) == 1u << 20 && harmless(list, command, true) && !harmless(list, command));
+    CHECK(command[1] == 0x20 && command[17] == 8 && le32(list) == 0x12000000);
+    for (unsigned op = 0; op < 256; ++op) {make(Ask::Write, 9069096, 1); command[16] = uint8_t(op); CHECK(harmless(list, command, true) == (op == 0x2a) && !harmless(list, command));}
+    for (Ask a : {Ask::Ping, Ask::PowerMode, Ask::Ready, Ask::Capacity, Ask::Wake}) {make(a); CHECK(harmless(list, command, true)); le32(list, 0x12000000); CHECK(!harmless(list, command, true));}
+    make(Ask::Read, 9069096, 1); command[16] = 0x2a; CHECK(!harmless(list, command, true)); le32(list, 0x12000000); CHECK(!harmless(list, command, true));
+    for (unsigned bit = 0; bit < 8 * (32 + kPointersAt + 16); ++bit) {                         // a write with one bit changed: refused, or still inside the area
+        if (bit / 8 >= 8 && bit / 8 < 12) continue;
+        make(Ask::Write, 9069104, 8);
+        if (bit < 256) list[bit / 8] ^= uint8_t(1u << bit % 8); else command[(bit - 256) / 8] ^= uint8_t(1u << bit % 8);
+        CHECK(!harmless(list, command));
+        if (harmless(list, command, true)) CHECK(command[16] == 0x2a && mayWrite(be32(command + 18), uint32_t(command[23]) << 8 | command[24]) && be32(command + 12) == 8 * kBlock);
     }
     // Every single changed bit of every request: refused, or still one of the five with blocks that may be read.
     struct {Ask a; uint32_t lba, blocks; unsigned passes;} all[] = {{Ask::Ping, 0, 0, 0}, {Ask::PowerMode, 0, 0, 0}, {Ask::Ready, 0, 0, 0}, {Ask::Capacity, 0, 0, 0}, {Ask::Wake, 0, 0, 0}, {Ask::Read, 8544808, 8, 0}};
@@ -109,6 +126,11 @@ static void made() {
     entry(2, "testparti", 8544808, 9593383); entry(3, "userdata", 9593383, 121774074); seal(); CHECK(checkTable(table) == 6);
 }
 int main(int argc, char **argv) {
+    if (argc > 2) {                                                                          // the pattern, to compare with what Android reads
+        FILE *f = fopen(argv[2], "wb");
+        for (uint32_t b = 0; f && b < kWritten.blocks; ++b) for (uint32_t w = 0; w < 512; ++w) {const uint64_t v = patternWord(kWritten.first + b, w); fwrite(&v, 8, 1, f);}
+        return !f || fclose(f);
+    }
     requests(); answers(); made();
     if (argc > 1) {
         FILE *f = fopen(argv[1], "rb");
@@ -142,11 +164,15 @@ def main():
     parser.add_argument('--dts', type=Path, default=WORKSPACE / 'captures/dt/android-live.dts')
     parser.add_argument('--gcc', type=Path, default=WORKSPACE / 'tmp/iris/ref/niobe-kernel/drivers/clk/qcom/gcc-niobe.c')
     parser.add_argument('--table', type=Path, help="the first six blocks of the puck's sda; its serial numbers stay out of Git")
+    parser.add_argument('--pattern', type=Path, help='only write the 64 MiB of the write test into this file')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         source, program = Path(work) / 'test.cpp', Path(work) / 'test'
         source.write_text(TEST)
         subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-I', str(DEVICE / 'package'), str(source), '-o', str(program)], check=True)
+        if args.pattern:
+            subprocess.run([str(program), '-', str(args.pattern)], check=True)
+            return
         ran = subprocess.run([str(program)] + ([str(args.table)] if args.table else []), capture_output=True, text=True)
         if ran.returncode:
             fail(ran.stdout + ran.stderr)
@@ -187,8 +213,11 @@ def main():
             re.findall(r'\.wr\(([^;]*)\);', wake) != ['kLinkArg2 - 4, 0', 'kLinkArg2, 0', 'kLinkArg2 + 4, 0', 'kLinkCommand, kLinkWake'] or \
             wake.index('!asleep(') > wake.index('.wr('):
         fail('registers are written in put() and, behind asleep(), in wakeLink() only')
-    if code.count('put(kDoorbell') != 1 or code.index('!harmless(list, command)') > code.index('put(kDoorbell'):
+    if code.count('put(kDoorbell') != 1 or code.index('!harmless(list, command, gWrites)') > code.index('put(kDoorbell'):
         fail('one doorbell, behind harmless()')
+    test = code[code.index('void writeTest()'):]
+    if code.count('gWrites = true') != 1 or code.count('Ask::Write,') != 1 or 'gWrites = true' not in test or test.index('if (wrong)') > test.index('gWrites = true'):
+        fail('writes are let through in writeTest() only, after a look at the area')
     print('check-ufs-host: ok')
 
 

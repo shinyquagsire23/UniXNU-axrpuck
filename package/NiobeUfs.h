@@ -54,6 +54,17 @@ constexpr bool mayRead(uint32_t lba, uint32_t blocks) {
     return blocks <= kMostBlocks && (inside(kTable, lba, blocks) || inside(kExtents[0], lba, blocks) || inside(kExtents[1], lba, blocks));
 }
 
+// The only blocks that are ever written (ufs=3; the user's yes of 2026-12-27): 64 MiB in the middle of testparti, with the pattern below.
+constexpr Extent kWritten = {"write test", 8544808 + 524288, 16384};
+constexpr bool mayWrite(uint32_t lba, uint32_t blocks) {return blocks <= kMostBlocks && inside(kWritten, lba, blocks) && inside(kExtents[1], lba, blocks);}
+// The pattern: 512 words a block, each from its own place on the disk, so that a block in a wrong place or an old one is seen (splitmix64).
+constexpr uint64_t patternWord(uint32_t lba, uint32_t word) {
+    uint64_t z = ((uint64_t(lba) << 9 | word) + 1) * 0x9e3779b97f4a7c15ull;
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ z >> 27) * 0x94d049bb133111ebull;
+    return z ^ z >> 31;
+}
+
 // ---- Requests. One at a time, in slot 0. The memory the controller sees: the list, the command (request, response, one data pointer per 128 KiB), the data.
 constexpr uint32_t kBus = 0x40000000, kMemory = 2u << 20, kCommandAt = 0x1000, kResponseAt = 512, kPointersAt = 1024, kCommandBytes = 2048, kDataAt = 0x100000;
 constexpr uint32_t kPiece = 128u << 10, kResponseBytes = 512;
@@ -61,7 +72,7 @@ constexpr uint32_t kPiece = 128u << 10, kResponseBytes = 512;
 // the device unit, as Linux sends it (ufshcd_set_dev_pwr_mode): the present power state only, no stored data and no setting; gone with a reset.
 constexpr uint8_t kDeviceUnit = 0xd0;
 constexpr uint32_t kActive = 0x11, kPowerDown = 0x33;
-enum class Ask : uint8_t {Ping, PowerMode, Ready, Capacity, Read, Wake};
+enum class Ask : uint8_t {Ping, PowerMode, Ready, Capacity, Read, Wake, Write};
 
 inline void be32(uint8_t *at, uint32_t v) {at[0] = uint8_t(v >> 24); at[1] = uint8_t(v >> 16); at[2] = uint8_t(v >> 8); at[3] = uint8_t(v);}
 inline uint32_t be32(const uint8_t *at) {return uint32_t(at[0]) << 24 | uint32_t(at[1]) << 16 | uint32_t(at[2]) << 8 | at[3];}
@@ -82,17 +93,23 @@ inline uint32_t build(uint8_t *list, uint8_t *command, Ask ask, uint32_t lba, ui
             command[0] = 0x01; command[16] = 0x28; be32(command + 18, lba); command[23] = uint8_t(blocks >> 8); command[24] = uint8_t(blocks);
             bytes = blocks * kBlock;
             break;
+        case Ask::Write:                                                                     // with FUA: done means on the medium, no flush is needed
+            if (!mayWrite(lba, blocks)) return ~0u;
+            command[0] = 0x01; command[16] = 0x2a; command[17] = 0x08; be32(command + 18, lba); command[23] = uint8_t(blocks >> 8); command[24] = uint8_t(blocks);
+            bytes = blocks * kBlock;
+            break;
         case Ask::Wake: command[0] = 0x01; command[2] = kDeviceUnit; command[16] = 0x1b; command[20] = 0x10; break;
         default: return ~0u;
     }
-    if (bytes) {command[1] = 0x40; be32(command + 12, bytes);}                               // data comes in
+    const bool out = ask == Ask::Write;
+    if (bytes) {command[1] = out ? 0x20 : 0x40; be32(command + 12, bytes);}
     uint32_t pointers = 0;
     for (uint32_t at = 0; at < bytes; at += kPiece, ++pointers) {
         uint8_t *p = command + kPointersAt + 16 * pointers;
         le32(p, kBus + kDataAt + at);
         le32(p + 12, (bytes - at < kPiece ? bytes - at : kPiece) - 1);
     }
-    le32(list, 1u << 28 | (bytes ? 2u : 0u) << 25);
+    le32(list, 1u << 28 | (bytes ? out ? 1u : 2u : 0u) << 25);
     le32(list + 8, 0xf);                                                                     // no result yet
     le32(list + 16, kBus + kCommandAt);
     le32(list + 24, kResponseBytes / 4 | (kResponseAt / 4) << 16);
@@ -100,14 +117,17 @@ inline uint32_t build(uint8_t *list, uint8_t *command, Ask ask, uint32_t lba, ui
     return bytes;
 }
 
-// Reads the finished bytes again, not knowing what was meant: true only for one of the six requests above, with data coming in or none.
-inline bool harmless(const uint8_t *list, const uint8_t *command) {
+// Reads the finished bytes again, not knowing what was meant: true only for one of the requests above. Data goes out only with `writes`, for a write
+// into kWritten; without it a write is refused like any unknown request.
+inline bool harmless(const uint8_t *list, const uint8_t *command, bool writes = false) {
     const uint32_t word = le32(list), pointers = le32(list + 28) & 0xffff;
     const bool in = word == (1u << 28 | 2u << 25);
-    if (!in && word != 1u << 28) return false;                                               // no data going out, no encryption
+    const bool out = writes && word == (1u << 28 | 1u << 25);
+    if (!in && !out && word != 1u << 28) return false;                                       // nothing else, no encryption
+    if (out != (command[0] == 0x01 && command[16] == 0x2a)) return false;
     if (le32(list + 4) || le32(list + 12) || le32(list + 16) != kBus + kCommandAt || le32(list + 20) || le32(list + 24) != (kResponseBytes / 4 | (kResponseAt / 4) << 16) ||
-        le32(list + 28) >> 16 != kPointersAt / 4 || in != (pointers != 0) || pointers > kMostBlocks * kBlock / kPiece) return false;
-    if (command[2] != (command[0] == 0x01 && command[16] == 0x1b ? kDeviceUnit : 0) || command[3] || command[4] || command[1] != (in ? 0x40 : 0)) return false;   // unit 0 (the device unit for the wake), tag 0
+        le32(list + 28) >> 16 != kPointersAt / 4 || (in || out) != (pointers != 0) || pointers > kMostBlocks * kBlock / kPiece) return false;
+    if (command[2] != (command[0] == 0x01 && command[16] == 0x1b ? kDeviceUnit : 0) || command[3] || command[4] || command[1] != (in ? 0x40 : out ? 0x20 : 0)) return false;   // unit 0 (the device unit for the wake), tag 0
     const uint32_t bytes = be32(command + 12);
     uint32_t zeroFrom = 12;
     if (command[0] == 0x00) {
@@ -122,6 +142,7 @@ inline bool harmless(const uint8_t *list, const uint8_t *command) {
         else if (command[16] == 0x1b) {if (in || bytes || command[17] || command[18] || command[19] || command[20] != 0x10) return false; zeroFrom = 21;}
         else if (command[16] == 0x25) {if (!in || bytes != 8) return false; zeroFrom = 17;}
         else if (command[16] == 0x28) {if (!in || command[17] || command[22] || !mayRead(lba, blocks) || bytes != blocks * kBlock) return false; zeroFrom = 25;}
+        else if (command[16] == 0x2a) {if (!out || command[17] != 0x08 || command[22] || !mayWrite(lba, blocks) || bytes != blocks * kBlock) return false; zeroFrom = 25;}
         else return false;
     } else return false;
     for (uint32_t i = 6; i < 12; ++i) if (command[i]) return false;
@@ -133,7 +154,7 @@ inline bool harmless(const uint8_t *list, const uint8_t *command) {
         if (le32(p) != kBus + kDataAt + total || le32(p + 4) || le32(p + 8) || !piece || piece > kPiece) return false;
         total += piece;
     }
-    return total == (in ? bytes : 0);
+    return total == (in || out ? bytes : 0);
 }
 
 // 0 when the answer belongs to the request and says it worked; else where it differs. A failed SCSI command gives 0x100 | status.

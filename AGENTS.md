@@ -9,9 +9,9 @@ Hard rules (the puck has no EDL recovery; fastboot is the only way back):
 1. Android stays the default boot. Test images go through `fastboot boot` only. Never flash
    `boot`, `vendor_boot`, `init_boot`, `dtbo`, `vbmeta` or any firmware partition, and never
    change the GPT.
-2. The internal storage (UFS) is off by default (`ufs=0`). Work on it is read-only (decided on
-   2026-12-27), and only the `rawdump` and `testparti` extents may be used for tests. Writes to those
-   two need a new decision once reading is proven. No other extent, no GPT, no RPMB, no flags,
+2. The internal storage (UFS) is off by default (`ufs=0`). Only the `rawdump` and `testparti` extents
+   may be used for tests. Reading was allowed on 2026-12-27, and writing to 64 MiB in the middle of
+   `testparti` (`kWritten`, `ufs=3`); a larger or another area needs a new decision. No other extent, no GPT, no RPMB, no flags,
    attributes or descriptors of the storage chip are ever written. (The one request
    that is not a question wakes the chip from power-down.) The driver
    (`package/AxrpuckUfs.cpp`) holds no code for a command it may not send.

@@ -5,8 +5,9 @@
 //   ufs=1   a look: the power, clock, controller and IOMMU state the boot firmware left. No write to any register, no command
 //   ufs=2   then reads: takes over the idle controller as it is, wakes the link if the firmware left it in hibernate (NiobeUfs.h says which registers may be written) and reads the partition table and
 //           pieces of rawdump and testparti into its own memory. Nothing of it is offered to visionOS
+//   ufs=3   then the write test: a pattern into 64 MiB in the middle of testparti (kWritten), which must be empty or hold that pattern already, and back
 //
-// There is no code here for a command that changes stored data or a setting of the storage; the one that is not a question wakes the chip (Ask::Wake). ring() is the only place that starts a request, and it asks harmless() first.
+// No command here changes a setting of the storage. One wakes the chip (Ask::Wake), one writes, into kWritten only and only with ufs=3. ring() is the only place that starts a request, and it asks harmless() first.
 // Any surprise stops the driver for good: no retry, no reset of the controller or the link.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -51,6 +52,7 @@ bool look() {
 AxrpuckWindow gHost;
 AxrpuckDma gDma;
 bool gStopped;   // after a surprise: nothing is started any more
+bool gWrites;    // set by writeTest() alone, once the table and the area are as expected
 
 void put(uint32_t at, uint32_t value) {if (writable(at)) gHost.wr(at, value);}
 uint64_t now() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns;}
@@ -118,7 +120,7 @@ uint32_t ring(Ask ask, uint32_t lba = 0, uint32_t blocks = 0) {
     if (gStopped) return ~0u;
     bzero(list, 1024);
     bzero(command, kCommandBytes);
-    if (build(list, command, ask, lba, blocks) == ~0u || !harmless(list, command)) {surprise("a request that may not be sent"); return ~0u;}
+    if (build(list, command, ask, lba, blocks) == ~0u || !harmless(list, command, gWrites)) {surprise("a request that may not be sent"); return ~0u;}
     __asm__ volatile("dsb sy" ::: "memory");
     put(kDoorbell, 1);
     if (!until(kDoorbell, 1, 0, ask == Ask::Wake ? 10000 : 2000)) {surprise("no answer"); return ~0u;}
@@ -159,44 +161,96 @@ bool powerMode(uint32_t *mode) {
     return true;
 }
 
-void readSome() {
-    if (!takeOver() || !good("ping", ring(Ask::Ping))) return;
+bool readSome() {
+    if (!takeOver() || !good("ping", ring(Ask::Ping))) return false;
     printf("axrpuck ufs: the storage answers\n");
     uint32_t power = 0;
-    if (!powerMode(&power)) return;
+    if (!powerMode(&power)) return false;
     if ((power & 0xff) == kPowerDown) {
         uint32_t woke = ~0u;
         for (unsigned i = 0; i < 3 && woke && !gStopped; ++i) woke = ring(Ask::Wake);        // the first answer may be a notice of the last reset
-        if (!good("wake", woke)) return;
+        if (!good("wake", woke)) return false;
         IOSleep(50);
-        if (!powerMode(&power)) return;
+        if (!powerMode(&power)) return false;
     }
-    if ((power & 0xff) != kActive) {printf("axrpuck ufs: neither active nor in power-down, this ends here\n"); put(kRun, 0); return;}
+    if ((power & 0xff) != kActive) {printf("axrpuck ufs: neither active nor in power-down, this ends here\n"); put(kRun, 0); return false;}
     uint32_t ready = ~0u;
     for (unsigned i = 0; i < 5 && ready && !gStopped; ++i) ready = ring(Ask::Ready);         // the first answers may be a notice of the last reset
-    if (!good("ready", ready) || !good("capacity", ring(Ask::Capacity))) return;
+    if (!good("ready", ready) || !good("capacity", ring(Ask::Capacity))) return false;
     const uint8_t *data = gDma.va + kDataAt;
     printf("axrpuck ufs: %u blocks of %u bytes\n", be32(data) + 1, be32(data + 4));
-    if (be32(data) + 1 != kUnitBlocks || be32(data + 4) != kBlock) {surprise("another size than this puck's"); return;}
-    if (!good("table", ring(Ask::Read, kTable.first, kTable.blocks))) return;
+    if (be32(data) + 1 != kUnitBlocks || be32(data + 4) != kBlock) {surprise("another size than this puck's"); return false;}
+    if (!good("table", ring(Ask::Read, kTable.first, kTable.blocks))) return false;
     const unsigned wrong = checkTable(data);
     printf("axrpuck ufs: partition table: %u, crc of its %u blocks %#x\n", wrong, kTable.blocks, crc32(data, kTable.blocks * kBlock));
-    if (wrong) {surprise("the partition table is not the known one"); return;}
+    if (wrong) {surprise("the partition table is not the known one"); return false;}
     for (const Extent &e : kExtents) {
         const uint32_t places[] = {0, e.blocks / 2, e.blocks - 16384};                       // 64 MiB each
         for (const uint32_t at : places) {
             uint64_t ns;
             const int64_t other = survey(e.first + at, 16384, &ns);
-            if (other < 0) return;
+            if (other < 0) return false;
             printf("axrpuck ufs: %s +%u: 64 MiB in %llu ms, %lld bytes not zero\n", e.name, at, ns / 1000000, other);
         }
         uint64_t ns = 0, sum = 0;
-        for (uint32_t i = 0; i < 500; ++i) {if (survey(e.first + i * 7919 % e.blocks, 1, &ns) < 0) return; sum += ns;}
+        for (uint32_t i = 0; i < 500; ++i) {if (survey(e.first + i * 7919 % e.blocks, 1, &ns) < 0) return false; sum += ns;}
         printf("axrpuck ufs: %s: a block here and there takes %llu us\n", e.name, sum / 500000);
     }
-    put(kRun, 0);
     const AxrpuckSmmuFault f = axrpuck_smmu_fault(&gDma.domain);
-    printf("axrpuck ufs: reads done, list stopped (hcs %#x is %#x fault %#x)\n", gHost.rd(kHcs), gHost.rd(kIs), f.fsr);
+    printf("axrpuck ufs: reads done (hcs %#x is %#x fault %#x)\n", gHost.rd(kHcs), gHost.rd(kIs), f.fsr);
+    return true;
+}
+
+constexpr uint32_t kSteps[] = {kMostBlocks, 1};
+// Reads kWritten in pieces of `step` blocks. Words that are neither zero nor the pattern in *wrong, zero ones in *zero.
+bool compare(uint32_t step, uint64_t *zero, uint64_t *wrong, uint64_t *ns) {
+    const uint64_t *data = reinterpret_cast<const uint64_t *>(gDma.va + kDataAt);
+    *zero = *wrong = *ns = 0;
+    for (uint32_t done = 0; done < kWritten.blocks; done += step) {
+        memset(gDma.va + kDataAt, 0xa5, step * kBlock);
+        const uint64_t began = now();
+        if (!good("read", ring(Ask::Read, kWritten.first + done, step))) return false;
+        *ns += now() - began;
+        for (uint32_t b = 0; b < step; ++b)
+            for (uint32_t w = 0; w < 512; ++w) {
+                const uint64_t is = data[b * 512 + w];
+                if (!is) ++*zero;
+                else if (is != patternWord(kWritten.first + done + b, w)) ++*wrong;
+            }
+    }
+    return true;
+}
+bool write(uint32_t first, uint32_t blocks, uint64_t *ns) {
+    uint64_t *data = reinterpret_cast<uint64_t *>(gDma.va + kDataAt);
+    for (uint32_t b = 0; b < blocks; ++b) for (uint32_t w = 0; w < 512; ++w) data[b * 512 + w] = patternWord(first + b, w);
+    const uint64_t began = now();
+    const bool well = good("write", ring(Ask::Write, first, blocks));
+    *ns += now() - began;
+    return well;
+}
+
+void writeTest() {
+    uint64_t zero, wrong, ns, small = 0;
+    constexpr uint64_t kWords = uint64_t(kWritten.blocks) * 512;
+    constexpr uint32_t kSmall = 256;                                                         // the last MiB goes out block by block
+    if (!compare(kMostBlocks, &zero, &wrong, &ns)) return;
+    printf("axrpuck ufs: write test at %u, %u blocks: before, %llu of %llu words are zero, %llu are neither zero nor the pattern\n", kWritten.first, kWritten.blocks,
+           zero, kWords, wrong);
+    if (wrong) {printf("axrpuck ufs: the area holds something else: not written\n"); return;}
+    ns = 0;
+    gWrites = true;
+    bool well = true;
+    for (uint32_t done = 0; well && done < kWritten.blocks - kSmall; done += kMostBlocks) well = write(kWritten.first + done, kMostBlocks, &ns);
+    for (uint32_t done = kWritten.blocks - kSmall; well && done < kWritten.blocks; ++done) well = write(kWritten.first + done, 1, &small);
+    gWrites = false;
+    if (!well) {surprise("a write failed"); return;}
+    printf("axrpuck ufs: written: 63 MiB in %llu ms, a single block in %llu us\n", ns / 1000000, small / kSmall / 1000);
+    for (const uint32_t step : kSteps) {
+        if (!compare(step, &zero, &wrong, &ns)) return;
+        printf("axrpuck ufs: read back, %u blocks at a time, in %llu ms: %llu words zero, %llu wrong\n", step, ns / 1000000, zero, wrong);
+        if (zero || wrong) {surprise("what was written does not come back"); return;}
+    }
+    printf("axrpuck ufs: write test GOOD\n");
 }
 
 unsigned gMode;
@@ -206,15 +260,17 @@ void ufsThread(void *, wait_result_t) {
     IOSleep(60000);   // the log leaves the device by then: the last line names a read that never returned
     printf("axrpuck ufs: looking\n");
     IOSleep(1000);
-    if (!look() || gMode != 2) return;
+    if (!look() || gMode < 2) return;
     IOSleep(1000);
-    readSome();
+    if (readSome() && gMode == 3) writeTest();
+    if (gHost.va && gDma.domain.live) put(kRun, 0);
+    printf("axrpuck ufs: end\n");
 }
 }  // namespace
 
 extern "C" void axrpuck_ufs_start(void) {
     PE_parse_boot_argn("ufs", &gMode, sizeof gMode);
-    if (gMode != 1 && gMode != 2) return;
+    if (gMode < 1 || gMode > 3) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(ufsThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
