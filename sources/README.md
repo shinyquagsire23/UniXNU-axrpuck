@@ -5,7 +5,7 @@ public repositories, kept here as patches until they have a home of their own:
 
 | Name | What | Licence |
 |---|---|---|
-| `Adreno830.patch` | the kernel's GPU driver: Adreno 831, 32 GiB of addresses, two rings with preemption | MIT |
+| `Adreno830.patch` | the kernel's GPU driver: Adreno 831, 64 GiB of addresses, two rings with preemption | MIT |
 | `AdrenoMetal.patch` | the older Metal driver, which still serves most apps | MIT; `bridge/` as its own licence files say |
 | `QcomIris.patch` | hardware video, the VideoToolbox side | GPL-2.0 |
 | `QcaBluetooth-visionos.patch` | builds the adapted `bluetoothd` for visionOS 27.2.1 | as QcaBluetooth |

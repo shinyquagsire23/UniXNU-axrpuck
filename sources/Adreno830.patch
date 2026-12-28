@@ -1,7 +1,7 @@
 From feb0094b69e7a80bf6d4ecb5f3a104218e22e6ec Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:45:40 -0700
-Subject: [PATCH 01/48] build: arm64e/iOS 27 fileset kernels (24A446)
+Subject: [PATCH 01/49] build: arm64e/iOS 27 fileset kernels (24A446)
 
 Take the minimum OS for the LC_BUILD_VERSION audit from the kernel record's
 -mios-version-min instead of assuming iOS 17. For an arm64e fileset target
@@ -142,7 +142,7 @@ index e89f9b0c65c285ee72e090aea2bff3710c4a9907..3782c473c3cf249928c374a48aed09fe
 From 8e2b98b894ce9a34ddb5e0f6cc14537212ef72b1 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:45:40 -0700
-Subject: [PATCH 02/48] start: take the 128 KiB cmd-db snapshot from the heap
+Subject: [PATCH 02/49] start: take the 128 KiB cmd-db snapshot from the heap
 
 As static storage the snapshot pushed the native kernel's __DATA 0x18000 bytes
 past the room the 24A446 fileset leaves before its first retained kext, and
@@ -222,7 +222,7 @@ index 40b1d464fdda47db57ff52161f6416432a4c36c6..3cacad5ad37c8dd97bedbfd2c3e5061a
 From 68036eb8330b6755e81c30751386911de98f66ae Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:45:40 -0700
-Subject: [PATCH 03/48] niobe: Adreno 831 (gen8_4_0) on the XREAL Android XR
+Subject: [PATCH 03/49] niobe: Adreno 831 (gen8_4_0) on the XREAL Android XR
  Puck
 
 - A831_CHIPID 0x44050100 with GMU chip id 8.4.0. A830Cp applies the three
@@ -688,7 +688,7 @@ index 0866f009976d5a84edc4bdbf9a6504affe868009..590b43403537b547173c296e25718931
 From fe552775d04d4538cd3c06d73cad29af02439970 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:59:39 -0700
-Subject: [PATCH 04/48] gpu-context: room for newer SQE/AQE microcode (0x20000
+Subject: [PATCH 04/49] gpu-context: room for newer SQE/AQE microcode (0x20000
  / 0x8000)
 
 The XREAL puck's gen80000_sqe.fw and gen80000_aqe.fw are newer than the 13T
@@ -806,7 +806,7 @@ index fba6273087c349b77f109b390f77b184f75a251c..2b506e774e550d4c11062ea7a7498455
 From 125abe39b00ccaa08d5ad8675fd72f9cdafdc251 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Thu, 17 Dec 2026 09:28:36 -0700
-Subject: [PATCH 05/48] recovery: print the hang snapshot (two 'a830: hang'
+Subject: [PATCH 05/49] recovery: print the hang snapshot (two 'a830: hang'
  lines)
 
 The snapshot (ring and IB positions, fence, RBBM, per-pipe CP fault,
@@ -874,7 +874,7 @@ index 10a10a68e197ab581c4e0308b69ed212531a9955..e4f23b13a82c805e4e6276c5c59fa4f3
 From 0db666febe48e045e9909678aa32b4fd5fd57507 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 01:43:50 -0700
-Subject: [PATCH 06/48] recovery: dump what the CP stood on at a hang
+Subject: [PATCH 06/49] recovery: dump what the CP stood on at a hang
 
 An SQE software fault (CP_INTERRUPT_STATUS_PIPE ILLEGALINSTRUCTION /
 OPCODEERROR) raises no RBBM interrupt, so only the watchdog sees it and the
@@ -1038,7 +1038,7 @@ index a9d56b8fdd17a205f63b84dcdf8fc05a480a1c45..6db3d088193190f9e766a74521ebf661
 From 38531b9ec7f6ad5b27c458c18dd924ad4415c2e5 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 01:55:40 -0700
-Subject: [PATCH 07/48] recovery: hang dump with SQE_STAT 0-15 and both pipes'
+Subject: [PATCH 07/49] recovery: hang dump with SQE_STAT 0-15 and both pipes'
  IB positions
 
 Also the whole IB1 up to its fetch position (at most 1024 words), IB2 at
@@ -1151,7 +1151,7 @@ index 6db3d088193190f9e766a74521ebf66176dfbb93..3c6fc1166fed28bef5868dfb9dd4970b
 From 88701c7bbcbe2c0fcbe78df4b2d965dfddec2c2c Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 02:04:21 -0700
-Subject: [PATCH 08/48] recovery: describe the last dispatches' buffer
+Subject: [PATCH 08/49] recovery: describe the last dispatches' buffer
  arguments at a hang
 
 NativeAdrenoVm::describe gives the mapping holding an address (base, size,
@@ -1267,7 +1267,7 @@ index 3c6fc1166fed28bef5868dfb9dd4970b6242ea91..03c02a0f43e031488f1d053534d6dcb4
 From 1aa36c54c13183609d0d4a050e15fe4ca8aabf2b Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 02:49:26 -0700
-Subject: [PATCH 09/48] recovery: dump the last compute program and its shader
+Subject: [PATCH 09/49] recovery: dump the last compute program and its shader
  at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1328,7 +1328,7 @@ index d40499947305eacf6fa4e419b654fb40e19b7148..27a18833e54cca3b709e8e297d64547f
 From f21be31ac41b844e5c93d0c7aad04067b8187603 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 02:54:58 -0700
-Subject: [PATCH 10/48] recovery: read SP_CS_BASE from CP_CONTEXT_REG_BUNCH
+Subject: [PATCH 10/49] recovery: read SP_CS_BASE from CP_CONTEXT_REG_BUNCH
  pairs
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1375,7 +1375,7 @@ index 27a18833e54cca3b709e8e297d64547f8199efb5..b4c401e1c73c9f091d149c997efe8a61
 From b86499a92238c3bfe17389dc7ae5b4d2636a724e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:12:23 -0700
-Subject: [PATCH 11/48] recovery: dump the last dispatches' push constants and
+Subject: [PATCH 11/49] recovery: dump the last dispatches' push constants and
  UBO at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1423,7 +1423,7 @@ index b4c401e1c73c9f091d149c997efe8a61633e3718..3b157521216eb8b24beaba89b54d32d7
 From fe9824c9e5b4007d8da72d5865041b9911d246a3 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:20:44 -0700
-Subject: [PATCH 12/48] recovery: walk the page tables for the last kernel's
+Subject: [PATCH 12/49] recovery: walk the page tables for the last kernel's
  pointer argument
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1527,7 +1527,7 @@ index 03c02a0f43e031488f1d053534d6dcb4f857f11d..61d29d444f1c9cf0aa2f31456dfc1ff3
 From 1b6f25a8751e32ff6beb9085a8d7663f03df01a8 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:27:57 -0700
-Subject: [PATCH 13/48] VM: ring of the last 256 unmaps; the hang dump reports
+Subject: [PATCH 13/49] VM: ring of the last 256 unmaps; the hang dump reports
  those covering the kernel's pointer
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1623,7 +1623,7 @@ index 61d29d444f1c9cf0aa2f31456dfc1ff325a740c7..88d9431c0c396ff0cd5de482a658d871
 From 035216b3add1fd4afa8f3afc085ea42051cac7ed Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:32:41 -0700
-Subject: [PATCH 14/48] VM: unmap ring counter without a volatile increment
+Subject: [PATCH 14/49] VM: unmap ring counter without a volatile increment
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
@@ -1653,7 +1653,7 @@ index c5feed67886ac2667d8e3fa6c4efa38e2df8fb34..5c8dd7f7c76ee0a905140a44c1e876af
 From 69310edde4249e2088e64637c68c2dc57a5ad814 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:43:49 -0700
-Subject: [PATCH 15/48] recovery: report the mappings nearest the last kernel's
+Subject: [PATCH 15/49] recovery: report the mappings nearest the last kernel's
  pointer
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1747,7 +1747,7 @@ index 88d9431c0c396ff0cd5de482a658d8710ae93c4f..c3463caa9d5286db1dc5194c221f9f5f
 From b3d62be308b5270a848de8f80b07b8dc93d0c19d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:46:29 -0700
-Subject: [PATCH 16/48] recovery: live CB0 fault registers and the fault ring
+Subject: [PATCH 16/49] recovery: live CB0 fault registers and the fault ring
  at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1834,7 +1834,7 @@ index c3463caa9d5286db1dc5194c221f9f5fac10d603..6495f21716ef92dfcc370d750a26da36
 From ffdd2b688d3dd93920b7d148dd293147de8130f6 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:56:08 -0700
-Subject: [PATCH 17/48] recovery: dump each pipe's ROQ at a hang
+Subject: [PATCH 17/49] recovery: dump each pipe's ROQ at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
@@ -1898,7 +1898,7 @@ index a2895bfb00d4e43973cd0af522d213c50cdeaabb..4556ae28f791ce92339dbae20b87395a
 From cfea3a26c329ae86b192809b95cd7658ba7d3260 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 04:03:53 -0700
-Subject: [PATCH 18/48] recovery: the tile-clear kernel's load address and
+Subject: [PATCH 18/49] recovery: the tile-clear kernel's load address and
  image descriptor at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1954,7 +1954,7 @@ index 4556ae28f791ce92339dbae20b87395adf4d714f..dc10b668786e243dff3c93d532122422
 From 57e00d57e98542a82b60eeedb6f19eb222f2babc Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 04:21:00 -0700
-Subject: [PATCH 19/48] recovery: dump the tile list the hung kernel loads from
+Subject: [PATCH 19/49] recovery: dump the tile list the hung kernel loads from
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
@@ -1981,7 +1981,7 @@ index dc10b668786e243dff3c93d5321224220b985886..e557191162608b56c5c0c4e689971f98
 From 122dd869deee6e5b3bb86f796b3167026a560723 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 04:32:42 -0700
-Subject: [PATCH 20/48] A831: nonctxt values of KGSL 16.0 gen8_4_0
+Subject: [PATCH 20/49] A831: nonctxt values of KGSL 16.0 gen8_4_0
  (UCHE_MODE_CNTL 0x80000, no UCHE_CACHE_WAYS, TPL1_DBG_ECO_CNTL1)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -2042,7 +2042,7 @@ index c96e16ad0dc126b54cad09411435e031d77c5368..4694b69fed877522167de48ca1e654f6
 From 125e519340c98b5e001edf413bbe5a0d6eef7e1c Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 08:54:58 -0700
-Subject: [PATCH 21/48] Board recovery_budget: recoveries allowed per window (0
+Subject: [PATCH 21/49] Board recovery_budget: recoveries allowed per window (0
  keeps 2)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -2084,7 +2084,7 @@ index e557191162608b56c5c0c4e689971f9879aeb4a6..9acc06fe20dbcaccc70f745645561629
 From 97f3bee680619ac78ce0dc73e500370231967e44 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 13:50:34 -0700
-Subject: [PATCH 22/48] submit: detect IBs submitted over an IB still in
+Subject: [PATCH 22/49] submit: detect IBs submitted over an IB still in
  flight; the hang dump lists the IBs over the hung IB1
 
 A ring of the last 256 IBs (address, size, fence). Each new IB is checked
@@ -2241,7 +2241,7 @@ index fed00841b08ddeecfd9f204e28f69fb854eeb3a6..bc40b81df0b95e92e59d47c1ab07a5d8
 From 00a11de95249644f8e3bae58a02cd938dd64a29e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 14:50:49 -0700
-Subject: [PATCH 23/48] Hang report: print the IRQ-time CP fault record
+Subject: [PATCH 23/49] Hang report: print the IRQ-time CP fault record
  (per-pipe SW/HW status, CP_PROTECT_STATUS, SQE_STAT)
 
 The snapshot reads CP_PROTECT_STATUS after it cleared; a830_fault_last holds the
@@ -2283,7 +2283,7 @@ index c86760d293115ae71191e0270649b91a180cbc41..1ff8bbd510221c5fbb24926563be7953
 From 6d9278105283a0c7947d2fef2ded6109f600077e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 10:52:44 -0700
-Subject: [PATCH 24/48] Hang report: measure the GPU core clock (CP cycle
+Subject: [PATCH 24/49] Hang report: measure the GPU core clock (CP cycle
  counter against the always-on counter)
 
 "a830: hang clk" reprograms CP_PERFCTR_CP_SEL[0] (a GX collapse clears it) and gives two ~2 ms windows in kHz. On the
@@ -2337,7 +2337,7 @@ index 1ff8bbd510221c5fbb24926563be79533a5b110b..e0bd3ce3741d17a46e1b2d205b1f7546
 From d95ea02ca0f9e2aaadc5f774a31431839d38989f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 11:57:39 -0700
-Subject: [PATCH 25/48] Publish: a 1.5 GiB slot 1 for the compositor (visionOS
+Subject: [PATCH 25/49] Publish: a 1.5 GiB slot 1 for the compositor (visionOS
  wakeboardd) in the 16 GiB table
 
 wakeboardd allocates an 8184x8184 mipmapped BGRA8 texture (357 MiB) that its 448 MiB small window refused
@@ -2537,7 +2537,7 @@ index 232ed79a1ae4b103e008bf5d6c1970c6d7d2b426..f4cfce652223c2f232ebd18a009ecae2
 From 83eb74c210a484f1419b29b59d4184d236a7e4a7 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 11:57:39 -0700
-Subject: [PATCH 26/48] CP hang hunt: BV IB dump, ACD and coherence verdict
+Subject: [PATCH 26/49] CP hang hunt: BV IB dump, ACD and coherence verdict
  lines, opt-in kopt bits for HWCG and table walks
 
 - 'a830: hang w bv1+': BV's own IB1 around its fetch point (BV often faults in an IB BR has not reached).
@@ -2692,7 +2692,7 @@ index 1650145048a2083e74a29499ddd8dcdd2c39055b..b5692aba376d88bfcedf10acfe881b38
 From e3c949258cd9ab8e319a567fd7f3f62ed04dc92d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 13:08:11 -0700
-Subject: [PATCH 27/48] Ring: sync BV to BR before the user IB; hang report:
+Subject: [PATCH 27/49] Ring: sync BV to BR before the user IB; hang report:
  SQE GPRs
 
 The framed prologue's flush/invalidate (standing in for
@@ -2849,7 +2849,7 @@ index 0bcb10fa180578e06b679e9f24a709d5bb10a89f..b7a153a55b2a7c5cc17533c71ac0a3cd
 From 3857895c04c6564b0e4f7e28e3c1cb31fac86eed Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 13:31:09 -0700
-Subject: [PATCH 28/48] Submit: write-combine every scattered BO page XNU
+Subject: [PATCH 28/49] Submit: write-combine every scattered BO page XNU
  reset, before each submission
 
 Lab log 60. XNU returns scattered BOs' pages to its default (cacheable)
@@ -2975,7 +2975,7 @@ index 72f71942505cab950d631a2d04c82e26aa7918dc..c5db31f83c809f1419c2d28310bd7474
 From 390d3284090282e5377f46cf5ebe23795146d15f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 11:21:15 -0700
-Subject: [PATCH 29/48] Hang dump: fault syndrome, kernel textures and compute
+Subject: [PATCH 29/49] Hang dump: fault syndrome, kernel textures and compute
  state
 
 For the near-null SMMU faults (family 3) the hang line now prints FSYNR1,
@@ -3223,7 +3223,7 @@ index 8343d83553e96481f7722e8516a2d482d5f91d15..f68af314e6096a1ccd1c9fb3e4f4d03f
 From a53f9f9f4c28e98c7078082f263a52b7cc81f50d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 12:02:22 -0700
-Subject: [PATCH 30/48] GPU VM: the first 64 KiB of the null guard read zeros
+Subject: [PATCH 30/49] GPU VM: the first 64 KiB of the null guard read zeros
 
 Turnip's null descriptor is all zero, its base included, and metal2vulkan
 relies on robustness2's nullDescriptor for nil, freed and unowned texture
@@ -3347,7 +3347,7 @@ index af6687aed9fd2a82142f9d0016e28142b93eb2db..efd3b8391cbdc40232137b9f2077dce7
 From 9d8ed2f7bb85f38e8906a60687f19020fb0cfc0d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 13:43:35 -0700
-Subject: [PATCH 31/48] Hang dump: the draw programs an IB2 runs
+Subject: [PATCH 31/49] Hang dump: the draw programs an IB2 runs
 
 "a830: hang gfx prog" names the last SP_VS_BASE/SP_VS_INSTR_SIZE and
 SP_PS_BASE/SP_PS_INSTR_SIZE written before the IB2's fetch position, in the
@@ -3433,7 +3433,7 @@ index f68af314e6096a1ccd1c9fb3e4f4d03f1d318cdf..4634ddcb6eb60b9cf442e07bea2892e1
 From b46a203e6c0fd186ddaa19c793dac8ed7e6f58bd Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 17:37:32 -0700
-Subject: [PATCH 32/48] Hang dump: check the memory the IB2's draws read
+Subject: [PATCH 32/49] Hang dump: check the memory the IB2's draws read
 
 Every distinct enabled draw-state group, DMA index buffer and vertex
 buffer the IB2 sets up to its fetch position is checked against the VM's
@@ -3558,7 +3558,7 @@ index 4634ddcb6eb60b9cf442e07bea2892e1919300ba..4a3e077d3fbeec51140888f606917e6c
 From 79c9e52754893c75d24a878ed89e8e64532ade3f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 21 Dec 2026 17:18:54 -0700
-Subject: [PATCH 33/48] BO teardown: wait for every CPU view, keep pages a task
+Subject: [PATCH 33/49] BO teardown: wait for every CPU view, keep pages a task
  still maps
 
 A close or free now waits until no mapping of a view is left, and refuses new views once the client is closing. A BO page a user task still
@@ -3835,7 +3835,7 @@ index 2afa763690a37aac4e4abc3cbdd1274a872a8035..b16da6654e150d1ce5d3f8cd59bcabe8
 From ee474e37c8840df781cf2dabd7ffef3233237a12 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Tue, 22 Dec 2026 11:22:26 -0700
-Subject: [PATCH 34/48] VM: twice the range table, a large window for
+Subject: [PATCH 34/49] VM: twice the range table, a large window for
  visionOS's environments, refusals logged
 
 Every client's scattered pages share one table of ranges. At 262144 it filled up and White Sands'
@@ -4030,7 +4030,7 @@ index f4cfce652223c2f232ebd18a009ecae2d96a2017..653f82a7319c352e7cc3b01203d3c527
 From 76bbf238f856036d56f6209e611eb017bea5e99d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Tue, 22 Dec 2026 18:30:58 -0700
-Subject: [PATCH 35/48] Client views map the BO's own write-combined object;
+Subject: [PATCH 35/49] Client views map the BO's own write-combined object;
  submissions stop walking every page
 
 A CPU view was a descriptor of physical spans: a second VM object over the BO's
@@ -4384,7 +4384,7 @@ index 0cb5035621fd22d46f2b83c51ff8eebfca313c36..a77e2165f60667a9f58de93592b6df94
 From d0f52e5bcc0bd4e4a6c1727f1894fe3f029af765 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Tue, 22 Dec 2026 23:52:00 -0700
-Subject: [PATCH 36/48] Memory: the BO pool from DRAM outside the kernel's
+Subject: [PATCH 36/49] Memory: the BO pool from DRAM outside the kernel's
  window (adoptPool)
 
 A board whose XNU owns a window of its DRAM can give the pool free memory outside it (Adreno830Board pool_outside_base/bytes);
@@ -4826,7 +4826,7 @@ index 6495f21716ef92dfcc370d750a26da367a7ed8cd..3333353e7bd2b2fda83301cac2f29cde
 From a6befb3e2ca99fc863986a8b5cbb89aea490ff6a Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 23 Dec 2026 00:23:29 -0700
-Subject: [PATCH 37/48] Memory: half as much when the pool's mapping outside
+Subject: [PATCH 37/49] Memory: half as much when the pool's mapping outside
  the window is refused
 
 The kernel refused 2 GiB on the puck (v273) with 8 GiB of the range free; which limit that is, is not known yet.
@@ -4942,7 +4942,7 @@ index df80369400badd1512907346e2ff8deaa06f74da..038db7b0cfa79d43de844e109bedc140
 From 2f55e67d45f69fabf8d8ea77df6561e5e9e2e243 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 25 Dec 2026 12:16:35 -0700
-Subject: [PATCH 38/48] A board can bring its own system cache slices
+Subject: [PATCH 38/49] A board can bring its own system cache slices
 
 activate_cache, optional: called before the command processor starts; returns the slice id the GPU puts on its traffic. For boards whose
 LLCC is not the version of Sm8750Llcc.
@@ -4987,7 +4987,7 @@ index 4076409f28b6a432e88f3eac2d2eef4d71520723..0fbfd55748d5b2081ab1c4c4eb45b42e
 From ec46cb61af6ab40cf7ca363db97cc48117f087c3 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 00:51:38 -0700
-Subject: [PATCH 39/48] Memory lent read-only maps with its owner's attributes
+Subject: [PATCH 39/49] Memory lent read-only maps with its owner's attributes
 
 visionOS's compositor lends its layer data to the screen recorder as read-only shared memory. Those pages are already in the GPU's one table non-cacheable; the cached mapping read-only imports get was refused, and with it every screenshot.
 
@@ -5056,7 +5056,7 @@ index a77e2165f60667a9f58de93592b6df949790ceeb..7c4f3097f54a533e63937be779d623ea
 From 03588bc2900d373dfa2c4cee622f1c33c2a2053e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 10:20:47 -0700
-Subject: [PATCH 40/48] A refused map says what it conflicts with
+Subject: [PATCH 40/49] A refused map says what it conflicts with
 
 0xe00002c2 is mostly the same pages mapped with other cache attributes by another program. It looked like running out of memory in the log.
 
@@ -5171,7 +5171,7 @@ index 54d3454cd0cc3d21fa318404d53fda22eedf8e79..b8d9f32d6c5cd5f3a2259a94a62d6441
 From aa555e2467a8f9582aafa1d7c591900abddf401c Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 11:37:52 -0700
-Subject: [PATCH 41/48] Three more programs may use the GPU at once, and a
+Subject: [PATCH 41/49] Three more programs may use the GPU at once, and a
  refusal is always logged
 
 The 16 GiB table kept four of its 28 small slots for poster extensions that
@@ -5268,7 +5268,7 @@ index b0c1df1ce84aa904d4a41293b8b999f3ea75272e..bb3f8ed08976f27e5d081c3b236897e0
 From 49fd7f9b36f124ac3c49ce0f0cce0816c4eebcb4 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 14:40:09 -0700
-Subject: [PATCH 42/48] Masks over the programs are 64 bits wide; the log says
+Subject: [PATCH 42/49] Masks over the programs are 64 bits wide; the log says
  who holds the places
 
 Preparation for more than 32 programs at once: with each place comes how
@@ -5550,7 +5550,7 @@ index 334b6bf6bfa5591c1d877823f41bce2603f5b087..d780d5a3372110175977b937a57fc061
 From d256f7f9e6357ebd719d94411f466b9e3e4c9c37 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 16:30:13 -0700
-Subject: [PATCH 43/48] Adreno830: 64 clients in a 32 GiB address space
+Subject: [PATCH 43/49] Adreno830: 64 clients in a 32 GiB address space
 
 visionOS keeps about 20 GPU clients of its own, so a dozen programs filled
 the 32 places and every later one died without a Metal device ("no apps will
@@ -6344,7 +6344,7 @@ index 7c4f3097f54a533e63937be779d623ea93e9f8bf..21e80297bfdca6f8530ab9cbece258e4
 From 31a074b8084417aa78988f5ae215da56e16076d6 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 20:31:58 -0700
-Subject: [PATCH 44/48] The buffer pool can consist of several blocks
+Subject: [PATCH 44/49] The buffer pool can consist of several blocks
 
 A board can hand over up to three more blocks of DRAM outside the kernel's
 window (pool_outside_more). A buffer lies in one block, and free extents
@@ -6678,7 +6678,7 @@ index 038db7b0cfa79d43de844e109bedc1402ea4fc22..b021f05a14eb971ad225bb9042aafced
 From 35d83ce4a41c582a200a76bb551d414755b4cb33 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 12:47:35 -0700
-Subject: [PATCH 45/48] Two rings: the compositor's jobs overtake everybody
+Subject: [PATCH 45/49] Two rings: the compositor's jobs overtake everybody
  else's (off by default)
 
 The compositor waited 3.5 to 4.2 ms on average, up to 18 ms, behind other programs' jobs with a full-screen film and an environment
@@ -8359,7 +8359,7 @@ index 0000000000000000000000000000000000000000..f6458f035d8434d64ed70661ecb04859
 From cedc7009bf9a2771cd6a0bfae4defa52c6f22f50 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 14:00:33 -0700
-Subject: [PATCH 46/48] Two rings: time of a switch in each direction, full
+Subject: [PATCH 46/49] Two rings: time of a switch in each direction, full
  save as a choice
 
 Status: the switches to the compositor's ring by themselves (average, longest). kopt bits 15 and 16:
@@ -8538,7 +8538,7 @@ index f6458f035d8434d64ed70661ecb0485918350626..a3632797c9ffbc1ca00d9586b22307de
 From 99cba74a731e8391b672806bdbd156143e52fe65 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 15:02:05 -0700
-Subject: [PATCH 47/48] Room for the render server: 3.5 GiB of addresses,
+Subject: [PATCH 47/49] Room for the render server: 3.5 GiB of addresses,
  objects of 288 MiB
 
 RealityKit asks for one heap of 257 MiB for its shadow maps at every start and was refused (256 MiB
@@ -8759,7 +8759,7 @@ index 8714f81a2e7539938c274fed5fb5e844c4478bd2..e84862fbb63e3753ebcb4fb9ad552970
 From 95aafd133f127791be54eff46c05fec4261fe55a Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 15:02:05 -0700
-Subject: [PATCH 48/48] Documents: the two rings (4.18), windows, what to do
+Subject: [PATCH 48/49] Documents: the two rings (4.18), windows, what to do
  when addresses run out again
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -8890,6 +8890,342 @@ index fe193d38a54c08ac0d111696dab8135f67728422..6c93d2bca4ff389da9140bf1bf36141d
  ## 2026-11-01：阶段 1.5 第二次首测、打字根因与第十六阶段集成
  
  - **硬件观察（一加 13T，iPadOS 17.7.11，内核 `75e75d4e`，`boot-A830-阶段15-首测.img`，`工具/gpu-test-loop/runs/20261101-110201-stage15-smoke-1`）**：走满 420 s 定时复位，没有 panic。UFS 156 轮 0 写错误，窗口外基线六项不变。`gpu aperture GiB, table pages 10 2011`（16 GiB、8209 页），`gpu va past 4 GiB` 的 `iova 0x100000000`，无 `gpu fault`。`SystemOS root refs` 的 use 8、7，关机修复生效。用户在 240.8 s 真实触摸中止了脚本（`abort kb wake: real touch`）。探针第一次上机，M 359 秒、Q 218 次。亮度探针 P0–P2 跑完，P3 因 AHB 全关跳过。
+-- 
+2.55.0
+
+
+From fdf3746f35b00a7b7c86dfdc51c36a24152c6116 Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Mon, 28 Dec 2026 16:12:47 -0700
+Subject: [PATCH 49/49] 64 GiB of GPU addresses: small clients get 1 GiB each
+
+An app that sets up its buffers at the start needs more than the 384 MiB
+of a small window: Dusklight asks for about 362 MiB before its first
+picture and gave up there. pagani-gpu-va=64 is the default now, a 36-bit
+input with 32833 table pages (128 MiB), and falls back to 32, 16 and
+4 GiB. Slots 0 to 7 and the environment's stay as they were.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ A830Regs.h                 |  5 +++--
+ Adreno830Board.h           |  6 +++---
+ Adreno830Start.cpp         |  6 +++---
+ NativeAdrenoGpuContext.cpp | 14 +++++++++-----
+ NativeAdrenoGpuContext.h   | 10 +++++-----
+ NativeAdrenoPublish.h      | 29 ++++++++++++++++++++++++-----
+ NativeAdrenoSmmuContext.h  |  4 ++--
+ docs/ARCHITECTURE.md       |  3 ++-
+ tests/test_a830smmu.cpp    | 10 ++++++----
+ tests/test_userclient.cpp  |  5 +++++
+ 10 files changed, 62 insertions(+), 30 deletions(-)
+
+diff --git a/A830Regs.h b/A830Regs.h
+index fd1bfd26c99a2fd1e39002364d1f181474e62009..4a034690cb7eebfdd47ad91aa79fb7d50d0bb587 100644
+--- a/A830Regs.h
++++ b/A830Regs.h
+@@ -935,7 +935,8 @@
+ #define A830_GPU_VA_CLIENT_END_4G       0x0000000100000000ull  /* pagani-gpu-va=4 与默认的退路：4 GiB 光圈（不含） */
+ #define A830_GPU_VA_CLIENT_END_2G       0x0000000080000000ull  /* pagani-gpu-va=2 回退 */
+ #define A830_GPU_VA_CLIENT_END_16G      0x0000000400000000ull  /* 默认（pagani-gpu-va=16）：34 位输入（须 IDR2.UBS ≥ 34 位，SM8750 为 48），32 个客户端窗口 */
+-#define A830_GPU_VA_CLIENT_END_32G      0x0000000800000000ull  /* pagani-gpu-va=32, the default: a 35-bit input, 64 client windows */
++#define A830_GPU_VA_CLIENT_END_64G      0x0000001000000000ull  /* pagani-gpu-va=64, the default: a 36-bit input, windows of 1 GiB for apps */
++#define A830_GPU_VA_CLIENT_END_32G      0x0000000800000000ull  /* pagani-gpu-va=32: a 35-bit input, 64 client windows */
+ #define A830_GPU_VA_UCHE_TRAP           A830_UCHE_TRAP_ADDR
+ /* PTE（4K 页描述符；ARCH 4.6.3） */
+ #define A830_PTE_PAGE                   0x3ull                 /* bits[1:0] = 0b11 */
+@@ -1598,7 +1599,7 @@ A830_STATIC_ASSERT(A830_GPU_VA_SQE + A830_GPU_VA_SQE_BYTES <= A830_GPU_VA_AQE &&
+                    A830_GPU_VA_SCRATCH == A830_GPU_VA_PWRUP + A830_GPU_VA_KERNEL_PAGE_BYTES &&
+                    A830_GPU_VA_SCRATCH + A830_GPU_VA_KERNEL_PAGE_BYTES <= A830_GPU_VA_GMEM, "CB0 kernel layout");
+ A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= 0x100000000ull && A830_GPU_VA_CLIENT_END_4G == 0x100000000ull, "trap beyond 32-bit input");
+-A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= A830_GPU_VA_CLIENT_END_32G && A830_GPU_VA_CLIENT_END_16G == 0x400000000ull,
++A830_STATIC_ASSERT(A830_GPU_VA_UCHE_TRAP >= A830_GPU_VA_CLIENT_END_64G && A830_GPU_VA_CLIENT_END_16G == 0x400000000ull,
+                    "trap beyond the 34-bit input of pagani-gpu-va=16");
+ A830_STATIC_ASSERT(A830_ZAP_FW_FILE_BYTES == 0x2F38u && A830_ZAP_METADATA_BYTES == 0x94u + (0x2F38u - 0x2000u) &&
+                    A830_ZAP_METADATA_BYTES <= 0x1000u && A830_ZAP_MEM_SETUP_BYTES <= A830_ZAP_BYTES, "ZAP image (ARCH 4.11)");
+diff --git a/Adreno830Board.h b/Adreno830Board.h
+index e8f369cab516e252d0ff4229cf0fc2be08d7197e..4f404795b75fc5c771ed7ab6f0a09291001ad165 100644
+--- a/Adreno830Board.h
++++ b/Adreno830Board.h
+@@ -168,8 +168,8 @@ inline constexpr const char *Adreno830PoolKnobName="pagani-gpu-pool";
+ inline constexpr const char *Adreno830SystemDiagName="pagani-diag";
+ 
+ /* Defaults of ARCHITECTURE 3.6: the host rail and DDR votes the author's build was measured with (rails 1, DDR level 11,
+- * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0, the 32 GiB CB0 aperture (2026-12-26: 64 client windows;
+- * the context falls back to 16 and 4 GiB by itself without the input bits or its 64 or 32 MiB of tables, pagani-gpu-va=4 asks for it). coherent defaults
++ * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0, the 64 GiB CB0 aperture (2026-12-28: 64 client windows;
++ * the context falls back to 32, 16 and 4 GiB by itself without the input bits or the memory for its tables, pagani-gpu-va=4 asks for it). coherent defaults
+  * to the S8 self-test, which a stage tells apart from an explicit 0 by the flag bit. The profile defaults to annibale; the
+  * DCVS maximum stays the design's 734 MHz here, and the annibale profile caps the governor at 342 MHz unless
+  * pagani-gpu-dcvs-max is given (A830Dcvs; the flag bit tells the two apart). The register trace is on while the bring-up
+@@ -179,7 +179,7 @@ static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
+ {
+     *knobs={};
+     knobs->stop=Adreno830StopNever;knobs->status=1;knobs->rails=1;knobs->ddr_boot=11;knobs->ddr_floor=11;knobs->actlr=0x303;
+-    knobs->dcvs=1;knobs->dcvs_min_mhz=160;knobs->dcvs_max_mhz=734;knobs->perf=2;knobs->va=32;
++    knobs->dcvs=1;knobs->dcvs_min_mhz=160;knobs->dcvs_max_mhz=734;knobs->perf=2;knobs->va=64;
+     knobs->profile=A830ProfileAnnibale;knobs->hwsched=0;knobs->trace=1;knobs->ttarget=95;knobs->kopt=NativeAdrenoKoptAll;
+ }
+ 
+diff --git a/Adreno830Start.cpp b/Adreno830Start.cpp
+index 2cf59e29d28e599ea780d1fe61d4ac8cd0f956cc..156cb139937d0628e0d029e42a86112032b727cd 100644
+--- a/Adreno830Start.cpp
++++ b/Adreno830Start.cpp
+@@ -1037,7 +1037,7 @@ IOReturn validateBoard(const Adreno830Board *board,Adreno830Failure *failure)
+     /* pagani-gpu-perf indexes the level table: 1..Adreno830LevelMax (0 is off); S0 narrows it to the selected table. */
+     if(knobs.perf<1 || knobs.perf>Adreno830LevelMax)
+         return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobPerf,knobs.perf,Adreno830LevelMax);
+-    if(knobs.va!=2 && knobs.va!=4 && knobs.va!=16 && knobs.va!=32)return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobVa,knobs.va,4);
++    if(knobs.va!=2 && knobs.va!=4 && knobs.va!=16 && knobs.va!=32 && knobs.va!=64)return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobVa,knobs.va,4);
+     if(knobs.dcvs_min_mhz>knobs.dcvs_max_mhz)
+         return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobDcvsMin,knobs.dcvs_min_mhz,knobs.dcvs_max_mhz);
+     if(!knobs.actlr)return refuse(failure,A830S0StepKnobs,A830ReasonArgument,Adreno830KnobActlr,knobs.actlr,1);
+@@ -2040,10 +2040,10 @@ IOReturn stageMetal(Adreno830Device *d,Adreno830Failure *f)
+     info={};
+     info.chip_id=b->chip_id;info.gmem_bytes=A830_GMEM_BYTES;info.gmem_base=A830_GMEM_BASE;info.uche_trap_base=A830_UCHE_TRAP_ADDR;
+     info.va_start=A830_GPU_VA_CLIENT_BASE;
+-    /* The aperture the GPU context actually built (pagani-gpu-va=32 falls back to 16 GiB, and that to 4 GiB, without the input bits or its 64 or 32 MiB of tables):
++    /* The aperture the GPU context actually built (pagani-gpu-va=64 falls back to 32, 16 and 4 GiB without the input bits or the memory for the tables):
+      * the publish shell picks its client windows from this VA (NativeAdrenoClientWindowsFor). */
+     const uint64_t aperture=d->gpu_context.apertureBytes();
+-    info.va_size=(aperture>A830_GPU_VA_CLIENT_END_16G?A830_GPU_VA_CLIENT_END_32G:aperture>A830_GPU_VA_CLIENT_END_4G?A830_GPU_VA_CLIENT_END_16G:b->knobs.va==2?A830_GPU_VA_CLIENT_END_2G:
++    info.va_size=(aperture>A830_GPU_VA_CLIENT_END_32G?A830_GPU_VA_CLIENT_END_64G:aperture>A830_GPU_VA_CLIENT_END_16G?A830_GPU_VA_CLIENT_END_32G:aperture>A830_GPU_VA_CLIENT_END_4G?A830_GPU_VA_CLIENT_END_16G:b->knobs.va==2?A830_GPU_VA_CLIENT_END_2G:
+         A830_GPU_VA_CLIENT_END_4G)-A830_GPU_VA_CLIENT_BASE;
+     info.highest_bank_bit=b->highest_bank_bit;info.ubwc_swizzle=A830_UBWC_SWIZZLE;info.macrotile_mode=A830_UBWC_MACROTILE_MODE;
+     info.ubwc_version=b->ubwc_mode;
+diff --git a/NativeAdrenoGpuContext.cpp b/NativeAdrenoGpuContext.cpp
+index 631d9c9d88ebd7ad0450fac21a536f707e25d134..e0e63a94763788af6eeafa6aedcf3dbd9c1f7ce9 100644
+--- a/NativeAdrenoGpuContext.cpp
++++ b/NativeAdrenoGpuContext.cpp
+@@ -33,7 +33,7 @@ IOReturn NativeAdrenoGpuContext::bringUp(const NativeAdrenoGpuContextConfig &con
+     const NativeAdrenoSmmuProgrammer *programmer=config.programmer;
+     if(!programmer || config.bank>63 || !config.asid || config.asid>0xffff || config.slot>127 || config.lpac_slot>127 ||
+         config.slot==config.lpac_slot || config.sid==config.lpac_sid || config.sid>0x7fff || config.lpac_sid>0x7fff ||
+-        (config.aperture_gib!=2 && config.aperture_gib!=4 && config.aperture_gib!=16 && config.aperture_gib!=32) || config.output_bits>48)
++        (config.aperture_gib!=2 && config.aperture_gib!=4 && config.aperture_gib!=16 && config.aperture_gib!=32 && config.aperture_gib!=64) || config.output_bits>48)
+         return kIOReturnBadArgument;
+     used_=true;
+     IOReturn status=kIOReturnSuccess;
+@@ -43,20 +43,24 @@ IOReturn NativeAdrenoGpuContext::bringUp(const NativeAdrenoGpuContextConfig &con
+     if(bits>40)bits=40;
+     output_bits_=bits;report->output_bits=bits;
+     if(!bits)status=kIOReturnUnsupported;
+-    /* pagani-gpu-va: 32 GiB (16417 table pages, 64 MiB, a 35-bit input) by default for 64 client windows, else 16 GiB (8209, a 34-bit input), 4 GiB (2053), 2 GiB (1027) as the old
++    /* pagani-gpu-va: 64 GiB (32833 table pages, 128 MiB, a 36-bit input) by default for 64 client windows, else 32 GiB (16417, a 35-bit input), 16 GiB (8209, a 34-bit input), 4 GiB (2053), 2 GiB (1027) as the old
+      * fallback (ARCHITECTURE 4.6.1, 6.2). 16 GiB needs IDR2.UBS of 34 bits or more and a 32 MiB contiguous table pool; without either
+      * the context takes the 4 GiB aperture, and the publish shell the 4 GiB windows (apertureBytes()). */
+     const unsigned input=smmuInputBits(programmer->id2);
+-    const bool widest=config.aperture_gib==32 && input>=35,wide=widest || (config.aperture_gib>=16 && input>=34);
+-    aperture_=config.aperture_gib==2?uint64_t(GpuApertureBytes2G):widest?uint64_t(GpuApertureBytes32G):
++    const bool most=config.aperture_gib==64 && input>=36,widest=most || (config.aperture_gib>=32 && input>=35),wide=widest || (config.aperture_gib>=16 && input>=34);
++    aperture_=config.aperture_gib==2?uint64_t(GpuApertureBytes2G):most?uint64_t(GpuApertureBytes64G):widest?uint64_t(GpuApertureBytes32G):
+         wide?uint64_t(GpuApertureBytes16G):uint64_t(GpuApertureBytes);
+-    size_t pages=config.aperture_gib==2?TablePages2G:widest?TablePages32G:wide?TablePages16G:TablePages;
++    size_t pages=config.aperture_gib==2?TablePages2G:most?TablePages64G:widest?TablePages32G:wide?TablePages16G:TablePages;
+     /* The BO pool first, while the VM still has long contiguous runs (normally the orchestrator reserved it before CB2; then this
+      * only reports it). Not fatal: without it each BO is scattered and changes its own pages' attribute. */
+     if(!status && config.pool_mib)
+         status=NativeAdrenoMemory::reservePoolBestEffort(bits,config.pool_mib,16,config.write_combined_pool,&pool_mib_);
+     if(!status) {
+         status=tables_.allocate(pages*0x1000,bits,true,pages*0x1000);
++        if(status && most && !tables_.quarantined()) {
++            aperture_=GpuApertureBytes32G;pages=TablePages32G;
++            status=tables_.allocate(pages*0x1000,bits,true,pages*0x1000);
++        }
+         if(status && widest && !tables_.quarantined()) {
+             aperture_=GpuApertureBytes16G;pages=TablePages16G;
+             status=tables_.allocate(pages*0x1000,bits,true,pages*0x1000);
+diff --git a/NativeAdrenoGpuContext.h b/NativeAdrenoGpuContext.h
+index 22315ec66b06742bd9dcbc27c3ab0a3aaa7a5d67..97419330c30498244ce76acda2cc32062f0e9df8 100644
+--- a/NativeAdrenoGpuContext.h
++++ b/NativeAdrenoGpuContext.h
+@@ -25,7 +25,7 @@
+ enum : uint64_t {
+     GpuSqeIova=0x100000, GpuAqeIova=0x180000, GpuRingIova=0x200000, GpuMemptrsIova=0x300000, GpuPwrupIova=0x301000,
+     GpuScratchIova=0x302000, GpuNullGuardBytes=0x100000, GpuNullPageBytes=0x10000, GpuGmemIova=0x4000000, GpuGmemBytes=0xC00000,
+-    GpuApertureBytes=0x100000000, GpuApertureBytes2G=0x80000000, GpuApertureBytes16G=0x400000000, GpuApertureBytes32G=0x800000000, GpuClientBase=0x20000000
++    GpuApertureBytes=0x100000000, GpuApertureBytes2G=0x80000000, GpuApertureBytes16G=0x400000000, GpuApertureBytes32G=0x800000000, GpuApertureBytes64G=0x1000000000, GpuClientBase=0x20000000
+ };
+ /* Between the scratch page and GMEM's window. */
+ enum : uint64_t {GpuPreemptIova=0x1000000};
+@@ -41,7 +41,7 @@ struct NativeAdrenoGpuContextConfig {
+     unsigned slot,lpac_slot;        /* the surveyed GPU and LPAC slots (preferred 0 and 3) */
+     uint16_t sid,lpac_sid;          /* 0, 1 */
+     unsigned output_bits;           /* 0: from the programmer's IDR2 (capped at 40) */
+-    uint32_t aperture_gib;          /* pagani-gpu-va: 32 (16417 table pages, a 35-bit input; else 16), 16 (8209 table pages, a 34-bit input; else 4), 4 (2053) or 2 (1027) */
++    uint32_t aperture_gib;          /* pagani-gpu-va: 64 (32833 table pages, a 36-bit input; else 32), 32 (16417 table pages, a 35-bit input; else 16), 16 (8209 table pages, a 34-bit input; else 4), 4 (2053) or 2 (1027) */
+     uint32_t pool_mib;              /* pagani-gpu-pool (512); 0: no pool, every BO scattered */
+     bool write_combined_pool;       /* the pool's pages write-combined once (user BOs are write-combined) */
+     bool preempt=false;               /* a second ring and two preemption records (A830Preempt); without the memory for them there are none */
+@@ -64,7 +64,7 @@ public:
+     /* 4 GiB with a 32-bit input: 1 L1 + 4 L2 + 2048 L3 pages; 2 GiB: 1 + 2 + 1024; 16 GiB with a 34-bit input: 1 + 16 + 8192, 32 MiB
+      * (ARCHITECTURE 4.6.1); 32 GiB with a 35-bit input: 1 + 32 + 16384, 64 MiB. The alias scratch holds one entry per range of the smaller compared side: never more than the VM's
+      * 262144 table ranges, whatever the aperture. */
+-    enum : size_t {TablePages=2053,TablePages2G=1027,TablePages16G=8209,TablePages32G=16417,AliasScratchEntries=size_t(1)<<19};
++    enum : size_t {TablePages=2053,TablePages2G=1027,TablePages16G=8209,TablePages32G=16417,TablePages64G=32833,AliasScratchEntries=size_t(1)<<19};
+     NativeAdrenoGpuContext()=default;
+     NativeAdrenoGpuContext(const NativeAdrenoGpuContext &)=delete;
+     NativeAdrenoGpuContext &operator=(const NativeAdrenoGpuContext &)=delete;
+@@ -79,8 +79,8 @@ public:
+     NativeAdrenoVm *vm() {return ready_?&vm_:nullptr;}
+     NativeAdrenoSmmuContext &smmu() {return smmu_;}
+     uint64_t apertureBytes() const {return aperture_;}
+-    /* The input size the context was prepared with: 35 bits for the 32 GiB aperture, 34 for the 16 GiB one, else 32 (the publish shell's input_bits). */
+-    unsigned inputBits() const {return aperture_>GpuApertureBytes16G?35u:aperture_>GpuApertureBytes?34u:32u;}
++    /* The input size the context was prepared with: 36 bits for the 64 GiB aperture, 35 for the 32 GiB aperture, 34 for the 16 GiB one, else 32 (the publish shell's input_bits). */
++    unsigned inputBits() const {return aperture_>GpuApertureBytes32G?36u:aperture_>GpuApertureBytes16G?35u:aperture_>GpuApertureBytes?34u:32u;}
+     uint64_t guardTable() const {return guard_.spanCount()?guard_.spans()[0].physical:0;}
+     unsigned outputBits() const {return output_bits_;}
+     uint32_t poolMib() const {return pool_mib_;}   /* the pool reserved (0: none) */
+diff --git a/NativeAdrenoPublish.h b/NativeAdrenoPublish.h
+index 96da3135c49580485b217f2fc63c14b08fccf925..ec8dab01fffd74450d57bafe6f51637f991d204a 100644
+--- a/NativeAdrenoPublish.h
++++ b/NativeAdrenoPublish.h
+@@ -87,14 +87,31 @@ inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows32G[NativeAdr
+     {0x618000000ull,0x18000000ull},{0x630000000ull,0x18000000ull},{0x648000000ull,0x18000000ull},{0x660000000ull,0x18000000ull},{0x678000000ull,0x18000000ull},
+     {0x690000000ull,0x18000000ull},{0x6A8000000ull,0x18000000ull},{0x6C0000000ull,0x18000000ull},{0x6D8000000ull,0x18000000ull},{0x700000000ull,0x18000000ull},
+     {0x718000000ull,0x18000000ull},{0x730000000ull,0x18000000ull},{0x748000000ull,0x18000000ull},{0x760000000ull,0x18000000ull},{0x7C0000000ull,0x3FFFE000ull}};
++/* 64 GiB (2026-12-28), the default: slots 0-7 as in the 32 GiB table, then 55 small windows of 1 GiB and the environment's. An app that sets up
++ * its buffers at the start needs more than 384 MiB: Dusklight takes 362 before its first picture and ended there. 128 MiB of tables. */
++inline constexpr NativeAdrenoClientWindow NativeAdrenoClientWindows64G[NativeAdrenoMaxClients]={
++    {0x20000000ull,0xE0000000ull},
++    {0x100000000ull,0x60000000ull},{0x160000000ull,0x1C000000ull},{0x180000000ull,0x20000000ull},
++    {0x1A0000000ull,0x18000000ull},{0x1B8000000ull,0x18000000ull},{0x1D0000000ull,0x18000000ull},{0x1E8000000ull,0x18000000ull},{0x200000000ull,0x40000000ull},
++    {0x240000000ull,0x40000000ull},{0x280000000ull,0x40000000ull},{0x2C0000000ull,0x40000000ull},{0x300000000ull,0x40000000ull},{0x340000000ull,0x40000000ull},
++    {0x380000000ull,0x40000000ull},{0x3C0000000ull,0x40000000ull},{0x400000000ull,0x40000000ull},{0x440000000ull,0x40000000ull},{0x480000000ull,0x40000000ull},
++    {0x4C0000000ull,0x40000000ull},{0x500000000ull,0x40000000ull},{0x540000000ull,0x40000000ull},{0x580000000ull,0x40000000ull},{0x5C0000000ull,0x40000000ull},
++    {0x600000000ull,0x40000000ull},{0x640000000ull,0x40000000ull},{0x680000000ull,0x40000000ull},{0x6C0000000ull,0x40000000ull},{0x700000000ull,0x40000000ull},
++    {0x740000000ull,0x40000000ull},{0x780000000ull,0x40000000ull},{0x7C0000000ull,0x40000000ull},{0x800000000ull,0x40000000ull},{0x840000000ull,0x40000000ull},
++    {0x880000000ull,0x40000000ull},{0x8C0000000ull,0x40000000ull},{0x900000000ull,0x40000000ull},{0x940000000ull,0x40000000ull},{0x980000000ull,0x40000000ull},
++    {0x9C0000000ull,0x40000000ull},{0xA00000000ull,0x40000000ull},{0xA40000000ull,0x40000000ull},{0xA80000000ull,0x40000000ull},{0xAC0000000ull,0x40000000ull},
++    {0xB00000000ull,0x40000000ull},{0xB40000000ull,0x40000000ull},{0xB80000000ull,0x40000000ull},{0xBC0000000ull,0x40000000ull},{0xC00000000ull,0x40000000ull},
++    {0xC40000000ull,0x40000000ull},{0xC80000000ull,0x40000000ull},{0xCC0000000ull,0x40000000ull},{0xD00000000ull,0x40000000ull},{0xD40000000ull,0x40000000ull},
++    {0xD80000000ull,0x40000000ull},{0xDC0000000ull,0x40000000ull},{0xE00000000ull,0x40000000ull},{0xE40000000ull,0x40000000ull},{0xE80000000ull,0x40000000ull},
++    {0xEC0000000ull,0x40000000ull},{0xF00000000ull,0x40000000ull},{0xF40000000ull,0x40000000ull},{0xF80000000ull,0x40000000ull},{0xFC0000000ull,0x3FFFE000ull}};
+ /* The tables of visionOS: slot 1 is the compositor's and the last one with a window the environment's. */
+ static inline bool NativeAdrenoClientWindowsWide(const NativeAdrenoClientWindow *windows)
+ {
+-    return windows==NativeAdrenoClientWindows16G || windows==NativeAdrenoClientWindows32G;
++    return windows==NativeAdrenoClientWindows16G || windows==NativeAdrenoClientWindows32G || windows==NativeAdrenoClientWindows64G;
+ }
+ static inline unsigned NativeAdrenoEnvironmentSlot(const NativeAdrenoClientWindow *windows)
+ {
+-    return windows==NativeAdrenoClientWindows32G?63u:31u;
++    return windows==NativeAdrenoClientWindows32G || windows==NativeAdrenoClientWindows64G?63u:31u;
+ }
+ /* Whether a table is page aligned, ordered and without overlap inside [base, end), and its slots without a window come after the
+  * last one with a window. */
+@@ -114,17 +131,19 @@ static_assert(NativeAdrenoClientWindowsValid(NativeAdrenoClientWindows4G,0x20000
+               NativeAdrenoClientWindowsValid(NativeAdrenoClientWindows2G,0x20000000ull,0x80000000ull) &&
+               NativeAdrenoClientWindowsValid(NativeAdrenoClientWindows16G,0x20000000ull,0x3FFFFE000ull) &&
+               NativeAdrenoClientWindowsValid(NativeAdrenoClientWindows32G,0x20000000ull,0x7FFFFE000ull) &&
++              NativeAdrenoClientWindowsValid(NativeAdrenoClientWindows64G,0x20000000ull,0xFFFFFE000ull) &&
++              NativeAdrenoClientWindows64G[63].start+NativeAdrenoClientWindows64G[63].bytes==0xFFFFFE000ull &&
+               NativeAdrenoClientWindows4G[11].start+NativeAdrenoClientWindows4G[11].bytes==0xFFFFE000ull &&
+               NativeAdrenoClientWindows4G[0].bytes==0x60000000ull && !NativeAdrenoClientWindows4G[12].bytes &&
+               NativeAdrenoClientWindows16G[31].start+NativeAdrenoClientWindows16G[31].bytes==0x3FFFFE000ull && !NativeAdrenoClientWindows16G[32].bytes &&
+               NativeAdrenoClientWindows32G[63].start+NativeAdrenoClientWindows32G[63].bytes==0x7FFFFE000ull && NativeAdrenoClientWindows16G[0].bytes==0x60000000ull &&
+               NativeAdrenoLargeSlots<NativeAdrenoMaxClients && NativeAdrenoMaxClients<=64,"client windows");
+-/* The table for the aperture the published DeviceInfo describes (va_start + va_size; 0 = none: the 4 GiB one): above 16 GiB the 32 GiB
+- * table, above 4 GiB the 16 GiB one, above 2 GiB the 4 GiB one, else the 2 GiB one. */
++/* The table for the aperture the published DeviceInfo describes (va_start + va_size; 0 = none: the 4 GiB one): above 32 GiB the 64 GiB
++ * table, above 16 GiB the 32 GiB one, above 4 GiB the 16 GiB one, above 2 GiB the 4 GiB one, else the 2 GiB one. */
+ static inline const NativeAdrenoClientWindow *NativeAdrenoClientWindowsFor(uint64_t va_end)
+ {
+     if(!va_end)return NativeAdrenoClientWindows4G;
+-    return va_end>0x400000000ull?NativeAdrenoClientWindows32G:va_end>0x100000000ull?NativeAdrenoClientWindows16G:va_end>0x80000000ull?NativeAdrenoClientWindows4G:NativeAdrenoClientWindows2G;
++    return va_end>0x800000000ull?NativeAdrenoClientWindows64G:va_end>0x400000000ull?NativeAdrenoClientWindows32G:va_end>0x100000000ull?NativeAdrenoClientWindows16G:va_end>0x80000000ull?NativeAdrenoClientWindows4G:NativeAdrenoClientWindows2G;
+ }
+ /* The end (exclusive) of the highest window of a table: it must lie inside the GPU's input range. */
+ static inline uint64_t NativeAdrenoClientWindowsEnd(const NativeAdrenoClientWindow *windows)
+diff --git a/NativeAdrenoSmmuContext.h b/NativeAdrenoSmmuContext.h
+index f65717fca9af8402bdeb2f7d9fd7e3b4d29838bf..4396d710cb8c7bc8aca5863b4fc2c1bdc394d6cc 100644
+--- a/NativeAdrenoSmmuContext.h
++++ b/NativeAdrenoSmmuContext.h
+@@ -84,9 +84,9 @@ public:
+     ~NativeAdrenoSmmuContext()=default;
+     NativeAdrenoSmmuContext(const NativeAdrenoSmmuContext &)=delete;
+     NativeAdrenoSmmuContext &operator=(const NativeAdrenoSmmuContext &)=delete;
+-    /* A 32 GiB lower aperture (the GPU's by default) is 8388608 leaves, the 16 GiB one 4194304, the 4 GiB one (pagani-gpu-va=4) 1048576;
++    /* A 64 GiB lower aperture (the GPU's by default) is 16777216 leaves, the 32 GiB one 8388608, the 16 GiB one 4194304, the 4 GiB one (pagani-gpu-va=4) 1048576;
+      * the GMU's 2 GiB is 524288. */
+-    enum : size_t {MaxLeaves=size_t(1)<<23};
++    enum : size_t {MaxLeaves=size_t(1)<<24};
+     enum : size_t {MaxStreams=8};
+     /* iova/bytes describe the aperture in the chosen region; the pool must be contiguous.
+      * output_bits: the context's output size, at most the SMMU's ID2.OAS (Linux uses OAS for stage 1). input_bits: the context's
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index d16e6172fb146f41ce03100284c29d35ddbea3d0..3ffe6485f078845213fcf59a3547f80a9a0d9b7d 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -1211,7 +1211,8 @@ MDP `INTR_STATUS` bit26（INTF1 欠载）计数一旦增长：主机 DDR 底线
+ 
+ - 用户客户端类名 `AGXDeviceUserClient`（原厂沙箱配置只允许打开这个类名；`adrenoprobed` 的权利 `com.apple.security.iokit-user-client-class` 也只列它）。
+ - 开类型：`0x4147` GPU 连接（挂载一个核心）；`0x4148` 只做显示交接（不占槽）；`0x4147xxxx`（xxxx≠0）为进度标记，一律返回 `kIOReturnUnsupported` 且不建立连接（`0x7000–0x70FF` 文本字符、`0x7FFE/0x7FFF` 开新行、`0x8000–0xBFFF` 两个遥测字符、`0xC0rr` 选行，`NativeAdrenoPublish.cpp:574-623`）；其余类型返回 `kIOReturnUnsupported`。
+-- **地址再不够时**（2026-12-28 定，暂不做）：不再挪窗口边界（32 GiB 光圈只剩约 1.6 GiB），改为按需建第 3 级页表：39 位输入只需约 2 MiB 的上级表，之后每 2 MiB 有映射的区域一张 4 KiB 表，只增不减（回收才需要先失效 TLB；12 GiB 全映射也只要 24 MiB）。现在的 64 MiB 是整个光圈一次建好的，窗口大小本身不花内存。按进程页表更彻底（隔离、各有全部地址），但每个作业要切表，改动大得多。
++- 2026-12-28 晚起默认 64 GiB 光圈（`pagani-gpu-va=64`，36 位输入，32833 张页表 = 128 MiB；没有这个输入位宽或内存时依次退回 32、16、4 GiB）：槽 0–7 与 32 GiB 表相同，槽 8–62 各 1 GiB，槽 63 仍给环境（`NativeAdrenoClientWindows64G`）。原因：Dusklight 启动时一次就要约 362 MiB 缓冲区，384 MiB 的小窗口装不下。
++- **地址再不够时**（2026-12-28 定，暂不做）：不再挪窗口边界，改为按需建第 3 级页表：39 位输入只需约 2 MiB 的上级表，之后每 2 MiB 有映射的区域一张 4 KiB 表，只增不减（回收才需要先失效 TLB；12 GiB 全映射也只要 24 MiB）。现在的 128 MiB 是整个光圈一次建好的，窗口大小本身不花内存。按进程页表更彻底（隔离、各有全部地址），但每个作业要切表，改动大得多。
+ - 2026-12-26 起 64 个槽（`NativeAdrenoMaxClients=64`，`NativeAdrenoSubmitRanges=64`、`NativeAdrenoSubmitJobs=76`，作业句柄改放堆上；共享 VM 的页表区段上限 1048576）：visionOS 开机后约有 20 个 GPU 客户端，再开十几个 App 就占满 32 个槽，之后的 App 拿不到 Metal 设备而退出。puck 上 v534 同时 41 个客户端无拒绝、无故障。下面是 32 槽时的说明。
+ - 2026-10-30 晚起 32 个槽（`NativeAdrenoMaxClients=32`，`NativeAdrenoSubmitRanges=32`、`NativeAdrenoSubmitJobs=44`）：信息 App（MobileSMS）没列进插件名单，拿不到 Metal 设备，Core Image 退回 OpenGL ES，在 `CI::GLContext::init` 跳空指针（`runs/20261030-213341-island-apps-1`），插件名单因此按类开放（`@apps @extensions`，AdrenoMetal `ClientRule.h`）。4 GiB 光圈下表不变（12 个窗口，槽 12–31 没有窗口）；`pagani-gpu-va=16`（`NativeAdrenoClientWindows16G`）：槽 0 同上，槽 1–3 自 `0x80000000` 起各 `0x20000000`（512 MiB），槽 4–31 自 `0xE0000000` 起各 `0x1C000000`（448 MiB；最后一个槽 31 是 `0x1FFFE000`，约 512 MiB，到 `0x3FFFFE000`）。没有窗口跨过 4 GiB 的整数倍（2026-11-01）：槽 4 止于 `0xFC000000`，槽 5、14、23 分别从 4、8、12 GiB 起，每条线下面 64 MiB 不属于任何窗口。地址超过 4 GiB 在 Linux 和上游是常态，单个 BO 横跨这条线没有任何运行证据，而最初的表里开机约 60 s 进槽 5 的 PhotosPosterProvider 用到 64 MiB 就会碰上。选槽（`NativeAdrenoClientSlotFor`，2026-10-31 按审查改为名单内的进程优先）：`NativeAdrenoSandboxGrantList` 列出的小类进程（海报扩展等）先取空闲小槽，小槽满了可以借空闲大槽；名单外的进程（插件按 `@apps @extensions` 放进来的 App 与扩展）只取小槽，而且只在空闲小槽多于 K 个时才取（4 GiB 表的 8 个小槽给名单留 3 个，`NativeAdrenoListedSmallKeep4G`；16 GiB 表的 28 个留 4 个，`NativeAdrenoListedSmallKeep16G`），从不占大槽；没有小窗口的 2 GiB 表只分给名单内的进程。此前 4 GiB 表（默认，也是 16 GiB 的退路）的 8 个小槽可以被 App 占满，名单里的 17 个客户端（海报扩展、图标代理、小组件）又不能借大槽，锁屏海报会因拿不到设备而黑屏。每条连接的对象上限按类（`NativeAdrenoClientObjectsFor`）：渲染服务器与内核客户端 16384，大类 8192，其余 4096（句柄索引按实际容量分配，`NativeAdrenoHandleIndex::allocate(slots)`，CPU 视图表同样按容量），32 条全满约 38 MiB 内核内存；渲染服务器按身份而不是按槽算：重启的 backboardd 在前一个进程的孤儿还占着槽 0 时落进大槽，照样是 16384、不带保留额度（`NativeAdrenoClientTermsFor`，邮箱仍只给槽 0）。渲染服务器以外的连接带保留额度（`NativeAdrenoUserClient::setReserve`）：映射时共享 VM 至少留 8192 条映射记录、32768 个页表区段给渲染服务器（`NativeAdrenoVmRenderReserve*`，VM 映射表 16384→32768），分配时缓冲池至少留四分之一（`NativeAdrenoPoolRenderShare`），不够就退到池外分配（不持 Memory 锁，5.4）；超出保留的映射返回 `kIOReturnNoResources`（`native_adreno_vm_reserve_refused` 计数），只影响那个 App。挂死归责：恢复开始时 `NativeAdrenoSubmit::halt` 给出 CP 停在其作业里的范围（已完成栅栏之后仍在途的最近那个；毒化后来不及回收的已完成作业和 fence 为 0 的毒化提交都不算，没有就不归责），不是渲染服务器就给该进程名记一次挂死，满 `NativeAdrenoClientHangLimit`（2）次后本次开机拒绝它打开（`kIOReturnNotPermitted`），以免一个 App 反复挂死把整机 GPU 拖到第 3 次恢复判死；渲染服务器从不拒绝。只有客户端作业能造成的原因才归责（`A830FaultBlamesClient`：RBBM 挂死检测、CP_HW_ERROR、软件看门狗，恢复闸门带着原因传给 `native_adreno_recovery_begin`）；GMU 故障与看门狗、HFI、WPTR 围栏写、slumber/唤醒、S8 自检是驱动自己的问题，照样停环、给有在途作业的连接记故障，但不记到碰巧在途的进程头上。每个进程名一行的记录表 64 行用满后，新名字接管一个没有活连接、没有挂死记录、打开次数最少的行（`NativeAdrenoClientRecordFor`），挂死次数不会因为表满而不再记、不再拒。沙箱：加速器另带 `NativeSandboxGrantAll=true`，只有打了可选 XNU 补丁 `zzwc-native-adreno-sandbox-grant-all.patch` 时生效（所有进程打开本加速器的用户客户端都免沙箱判定，设置属性不受影响），没有补丁时无作用。
+ - 槽位拒绝行（2026-10-31，`NativeAdrenoSlotLine`，`adreno830_status_diag_lines()`：`pagani-diag` 非 0、`pagani-gpu-status` 2 或 3、日志在跑）：一行最长约 600 字节、每次开机最多 40 行，没有 UFS 日志的回路镜像放不下，所以和 `gpu sec` 同一个条件。`gpu noslot <进程> <L|l|a> small <空闲小窗>/<保留数>[ +<限流丢掉的行数>] <槽>:[~]<占用者>/<连续无调用秒数>...`，`L` 大类、`l` 名单内、`a` 其他，`~` 孤儿，名字截到 10 个字符。限流：每 5 s 一行，每次开机 40 行（`NativeAdrenoSlotLogDue`）。它回答“谁占着”，以及占着的连接是否已经长时间没有调用。同样的条件下，每次开机第一次映射到 4 GiB 以上时写一行 `gpu va past 4 GiB: <进程> slot <n> iova <映射起点> end <映射终点>`（`NativeAdrenoPast4GLine`，在 BoMap 成功之后、`g.lock` 内），只有 16 GiB 光圈到得了这里。看地址不看窗口：槽 5 从 4 GiB 起，它的客户端第一次映射就过线；导入也走 BoMap，邮箱走同一条 `runCore`，没有绕过的映射路径。窗口表不再允许横跨，所以 `iova` 小于 4 GiB、`end` 大于 4 GiB 的行不该出现。
+diff --git a/tests/test_a830smmu.cpp b/tests/test_a830smmu.cpp
+index 2061be7e0f5dad39651ba35b6fbc1fcf5e442695..12c21e968b31ddf069615e64573f35873dbf06fb 100644
+--- a/tests/test_a830smmu.cpp
++++ b/tests/test_a830smmu.cpp
+@@ -42,7 +42,7 @@ static uint32_t tcrOf(unsigned cb) {return annibale()?0x00803519u:cb==0?0xB5A035
+ /* CB0's TCR for an aperture: the design's T0SZ (and the guard's T1SZ) follow the input size, 34 bits for 16 GiB (T0SZ 30), 35 for 32 GiB. */
+ static uint32_t tcrOf0(uint32_t aperture_gib)
+ {
+-    return annibale() || aperture_gib<16?tcrOf(0):(0xB5A03520u&~0x003F003Fu)|(aperture_gib==32?0x001D001Du:0x001E001Eu);
++    return annibale() || aperture_gib<16?tcrOf(0):(0xB5A03520u&~0x003F003Fu)|(aperture_gib==64?0x001C001Cu:aperture_gib==32?0x001D001Du:0x001E001Eu);
+ }
+ static uint32_t mair0() {return annibale()?0xF404FF44u:0xFF44u;}
+ 
+@@ -289,8 +289,8 @@ static void takeOverCases(uint32_t aperture_gib)
+     NativeAdrenoGpuContextConfig gpuConfig{programmer,0,1,smmu.gpuStream().slot,smmu.lpacStream().slot,0,1,0,aperture_gib,0,true};
+     const unsigned wcBefore=wcPages;
+     CHECK(gpu.bringUp(gpuConfig,nullptr,&gpuReport)==kIOReturnSuccess && gpu.ready());
+-    CHECK(gpuReport.streams==2 && gpuReport.table_pages==(aperture_gib==32?16417u:aperture_gib==16?8209u:aperture_gib==4?2053u:1027u));
+-    CHECK(gpu.apertureBytes()==(uint64_t(aperture_gib)<<30) && gpu.inputBits()==(aperture_gib==32?35u:aperture_gib==16?34u:32u));
++    CHECK(gpuReport.streams==2 && gpuReport.table_pages==(aperture_gib==64?32833u:aperture_gib==32?16417u:aperture_gib==16?8209u:aperture_gib==4?2053u:1027u));
++    CHECK(gpu.apertureBytes()==(uint64_t(aperture_gib)<<30) && gpu.inputBits()==(aperture_gib==64?36u:aperture_gib==32?35u:aperture_gib==16?34u:32u));
+     CHECK(gpu.smmu().arena()->bytes==gpu.apertureBytes() && gpu.smmu().stateHandle()->tables.table_pages==gpuReport.table_pages);
+     CHECK(wcPages-wcBefore==(0x20000+0x8000+0x8000+3*0x1000+(NativeAdrenoKoptOn(NativeAdrenoKoptNullGuard)?0:GpuNullPageBytes))/4096);   /* every kernel buffer and the zero page write-combined */
+     CHECK(model.at(0x800)==0x80000000 && model.at(0xC00)==0x300 && model.at(0x800+12)==0x80000001 && model.at(0xC00+12)==0x300);
+@@ -781,7 +781,8 @@ static void wideFallbackCases()
+ {
+     struct Case {uint32_t idr2;uint32_t asked;uint64_t aperture;uint32_t pages;unsigned input_bits;};
+     const Case table[]={{0x1011,16,0x100000000ull,2053,32},{0x5510,16,0x400000000ull,8209,34},
+-                        {0x1011,32,0x100000000ull,2053,32},{0x5510,32,0x800000000ull,16417,35}};
++                        {0x1011,32,0x100000000ull,2053,32},{0x5510,32,0x800000000ull,16417,35},
++                        {0x1011,64,0x100000000ull,2053,32},{0x5510,64,0x1000000000ull,32833,36},{0x1110,64,0x1000000000ull,32833,36}};
+     for(const Case &c:table) {
+         Adreno830Status status{};
+         A830SmmuHostPlatform host;
+@@ -817,6 +818,7 @@ int main()
+         takeOverCases(2);
+         takeOverCases(16);
+         takeOverCases(32);
++        takeOverCases(64);
+         wideFallbackCases();
+         vmSyncBudget();
+         vmMapSyncCases();
+diff --git a/tests/test_userclient.cpp b/tests/test_userclient.cpp
+index e84862fbb63e3753ebcb4fb9ad55297063272086..e1e8d2d7f543e8600de1a627478de62e56f6f54c 100644
+--- a/tests/test_userclient.cpp
++++ b/tests/test_userclient.cpp
+@@ -259,6 +259,11 @@ int main()
+         const NativeAdrenoClientWindow *w16=NativeAdrenoClientWindowsFor(0x20000000ull+0x3E0000000ull);
+         const NativeAdrenoClientWindow *w32=NativeAdrenoClientWindowsFor(0x20000000ull+0x7E0000000ull);
+         CHECK(w32==NativeAdrenoClientWindows32G && NativeAdrenoClientWindowsFor(0x400000000ull)==w16 && NativeAdrenoClientWindowsFor(0x400001000ull)==w32);
++        const NativeAdrenoClientWindow *w64=NativeAdrenoClientWindowsFor(0x20000000ull+0xFE0000000ull);
++        CHECK(w64==NativeAdrenoClientWindows64G && NativeAdrenoClientWindowsFor(0x800000000ull)==w32 && NativeAdrenoClientWindowsFor(0x800001000ull)==w64);
++        for(unsigned i=0;i<8;++i)CHECK(w64[i].start==w32[i].start && w64[i].bytes==w32[i].bytes);
++        for(unsigned i=8;i<63;++i)CHECK(w64[i].bytes==0x40000000ull && w64[i].start==uint64_t(i)*0x40000000ull);   /* none across a multiple of 4 GiB */
++        CHECK(NativeAdrenoClientWindowsWide(w64) && NativeAdrenoEnvironmentSlot(w64)==63 && NativeAdrenoClientWindowsEnd(w64)<=(UINT64_C(1)<<36));
+         CHECK(w4==NativeAdrenoClientWindows4G && w2==NativeAdrenoClientWindows2G && NativeAdrenoClientWindowsFor(0)==w4 &&
+               w16==NativeAdrenoClientWindows16G && NativeAdrenoClientWindowsFor(0x100000000ull)==w4 &&
+               NativeAdrenoClientWindowsFor(0x100001000ull)==w16 && NativeAdrenoClientWindowsFor(0x80000000ull)==w2);
 -- 
 2.55.0
 
