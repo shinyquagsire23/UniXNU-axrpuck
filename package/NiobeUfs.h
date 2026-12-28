@@ -224,6 +224,26 @@ constexpr bool inData(uint64_t sector, uint64_t count) {
     return count && sector >= kDataSector && count <= kDataSectors && sector - kDataSector <= kDataSectors - count;
 }
 constexpr bool touchesData(uint64_t sector, uint64_t count) {return sector < kDataSector + kDataSectors && sector + count > kDataSector;}
+// Before Data is first copied there (ufs=6), both places hold this instead: written from Android by scripts/storage/area.cpp, which has seen that the filesystem ends
+// before the area. On a puck whose filesystem still fills its partition the area is Android's live data, and only Android can tell the two apart.
+inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false);
+inline void makePermit(uint8_t *b) {
+    static const char magic[] = "AXRPFREE";
+    for (uint32_t i = 0; i < kBlock; ++i) b[i] = 0;
+    for (unsigned i = 0; i < 8; ++i) b[i] = uint8_t(magic[i]);
+    le32(b + 8, 1); le32(b + 12, kArea.first); le32(b + 16, kArea.blocks); le32(b + 20, kUserdata.first); le32(b + 24, kUserdata.blocks);
+    le32(b + 64, crc32(b, 64));
+}
+inline bool isPermit(const uint8_t *b) {
+    static uint8_t want[kBlock];                                                             // one caller, before the disk exists
+    makePermit(want);
+    for (uint32_t i = 0; i < kBlock; ++i) if (b[i] != want[i]) return false;
+    return true;
+}
+// ufs=7, a rehearsal: this puck as one without any of it. What says that something is there is looked for in the write test's area, which holds a pattern
+// and so looks like Android's encrypted data.
+constexpr uint32_t elsewhere(uint32_t lba) {return kWritten.first + lba % (kWritten.blocks - kMostBlocks);}
+
 // The rest of the disk, so that no host is needed: its first and its last MiB (the partition table twice), behind Data, and a record with the checksums of both and
 // of samples of the packed system. Written once, from the host's disk, when the system and Data here are good; the record last.
 constexpr uint32_t kEdgeSectors = 2048, kEdgeBlocks = kEdgeSectors / 8, kRecordAt = kDataFirst + kDataBlocks, kHeadAt = kRecordAt + 256, kTailAt = kRecordAt + 512;
@@ -233,7 +253,6 @@ struct Region {uint64_t sector, sectors; uint32_t first; bool writes;};
 constexpr Region kDataRegion = {kDataSector, kDataSectors, kDataFirst, true}, kHead = {0, kEdgeSectors, kHeadAt, false}, kTail = {kDiskSectors - kEdgeSectors, kEdgeSectors, kTailAt, false};
 constexpr bool within(const Region &r, uint64_t sector, uint64_t count) {return count && sector >= r.sector && count <= r.sectors && sector - r.sector <= r.sectors - count;}
 struct Record {uint64_t head, tail, system;};
-inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false);
 inline void le64(uint8_t *at, uint64_t v) {le32(at, uint32_t(v)); le32(at + 4, uint32_t(v >> 32));}
 inline void makeRecord(uint8_t *b, const Record &r) {
     static const char magic[] = "AXRPDISK";

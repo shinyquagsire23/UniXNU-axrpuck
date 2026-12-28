@@ -11,7 +11,8 @@
 //   ufs=5   (default) as 4, and visionOS's Data partition lives in kArea, the 64 GiB behind the end of Android's filesystem: reads, writes and flushes. Without the two
 //           markers there the Mac's Data is used. With them the Mac's copy is old, so an error there is an error and is never answered by the Mac
 //           Then the disk's edges with its partition table are kept there, too, and from the next start on no Mac is needed: it is not asked for any block
-//   ufs=6   as 5, but without markers the Mac's Data is first copied there and read back
+//   ufs=6   as 5, but without markers the Mac's Data is first copied there and read back. Only into an area that scripts/storage/area.cpp has released (SHRINK.md)
+//   ufs=7   as 6, on a puck that has none of this: a rehearsal for one whose filesystem was not made smaller. All must come from the Mac, nothing may be written
 //
 // No command here changes a setting of the storage. One wakes the chip (Ask::Wake), two write, into what gOut names, one empties the chip's write cache. ring() is the only place that starts a request, and it asks harmless() first.
 // Any surprise stops the driver for good: no retry, no reset of the controller or the link.
@@ -61,6 +62,8 @@ bool look() {
 AxrpuckWindow gHost;
 AxrpuckDma gDma;
 unsigned gLinkErrors;   // the link repeats what was damaged; the request itself came through
+bool gBlind;     // ufs=7
+uint32_t sign(uint32_t lba) {return gBlind ? elsewhere(lba) : lba;}   // where to look for what says that something is there
 bool gStopped;   // after a surprise: nothing is started any more
 const Extent *gOut;   // what may be written: nothing, until writeTest() or prepareData() has seen that the table and the area are as expected
 
@@ -384,7 +387,7 @@ bool sumIs(const void *data, size_t bytes, const uint8_t *want) {
 bool prepareSystem(bool (*host)(uint64_t, uint32_t, void *), uint64_t *sum) {
     constexpr uint32_t kSamples = 64, kSampleBlocks = 32;                                     // 128 KiB each, evenly over the partition, the last one at its end
     const uint8_t *data = gDma.va + kDataAt;
-    if (!good("header", ring(Ask::Read, kExtents[0].first, 1 + kMapBlocks))) return false;
+    if (!good("header", ring(Ask::Read, sign(kExtents[0].first), 1 + kMapBlocks))) return false;
     if (!readPacked(data, &gPacked)) {printf("axrpuck ufs: no packed system in rawdump\n"); return false;}
     if (!sumIs(data, 0x70, data + 0x70) || !sumIs(data + kBlock, kSystemPieces * 4, data + 0x50)) {printf("axrpuck ufs: the packed system's header or map is damaged\n"); return false;}
     if (!gMap) gMap = static_cast<uint32_t *>(IOMallocData(kSystemPieces * 4));
@@ -461,7 +464,12 @@ bool copyData(bool (*host)(uint64_t, uint32_t, void *), const uint8_t *guid) {
 }
 
 bool markersThere(const uint8_t *guid) {
-    for (const uint32_t at : kMarkers) if (!good("marker", ring(Ask::Read, at, 1)) || !isMarker(gDma.va + kDataAt, guid)) return false;
+    for (const uint32_t at : kMarkers) if (!good("marker", ring(Ask::Read, sign(at), 1)) || !isMarker(gDma.va + kDataAt, guid)) return false;
+    return true;
+}
+
+bool released() {
+    for (const uint32_t at : kMarkers) if (!good("release", ring(Ask::Read, sign(at), 1)) || !isPermit(gDma.va + kDataAt)) return false;
     return true;
 }
 
@@ -473,6 +481,7 @@ bool prepareData(bool (*host)(uint64_t, uint32_t, void *), bool copy) {
     if (!host(0, 34, table) || !hostData(table, &guid)) printf("axrpuck ufs: the Mac's disk has no Data where it is expected\n");
     else if (markersThere(guid)) {there = true; if (copy) printf("axrpuck ufs: Data is here already, not copied again\n");}
     else if (!copy) printf("axrpuck ufs: no Data in the area; the Mac's is used\n");
+    else if (!released()) printf("axrpuck ufs: the area was not released from Android (SHRINK.md): nothing is written, the Mac's Data is used\n");
     else {
         gOut = &kArea;
         there = copyData(host, guid) && markersThere(guid);
@@ -510,7 +519,7 @@ bool wholeDisk() {
     const uint8_t *in = nullptr;
     Record record;
     uint64_t system = 0;
-    if (!good("record", ring(Ask::Read, kRecordAt, 1))) return false;
+    if (!good("record", ring(Ask::Read, sign(kRecordAt), 1))) return false;
     if (!readRecord(data, &record)) {printf("axrpuck ufs: no record of the whole disk here\n"); return false;}
     if (!good("edge", ring(Ask::Read, kTail.first, kEdgeBlocks)) || mix(1, words, kEdgeBlocks * 512) != record.tail) return false;
     if (!good("edge", ring(Ask::Read, kHead.first, kEdgeBlocks)) || mix(1, words, kEdgeBlocks * 512) != record.head || !hostData(data, &in)) return false;
@@ -551,7 +560,8 @@ extern "C" void axrpuck_ufs_start(void) {
 // ---- For the USB disk (QcomUsbBlockLocal.h)
 extern "C" uint64_t qcom_usb_block_local_alone(void) {
     PE_parse_boot_argn("ufs", &gMode, sizeof gMode);
-    if (gMode < 4 || gMode > 6) return 0;
+    if (gMode < 4 || gMode > 7) return 0;
+    gBlind = gMode == 7;
     const uint64_t began = now();
     gLock = IOLockAlloc();
     gBegun = gLock && look() && begin();
@@ -568,7 +578,7 @@ extern "C" bool qcom_usb_block_local_start(bool (*host)(uint64_t, uint32_t, void
     uint64_t system = 0;
     if (!gBegun || gStopped) return false;
     gServing = prepareSystem(host, &system);
-    gData = !gStopped && gMode > 4 && prepareData(host, gMode == 6);
+    gData = !gStopped && gMode > 4 && prepareData(host, gMode >= 6);
     if (gServing && gData && !gStopped) keepDisk(host, system);
     if (gStopped) gServing = gData = false;
     if (!gServing && !gData) {if (!gStopped) put(kRun, 0); return false;}

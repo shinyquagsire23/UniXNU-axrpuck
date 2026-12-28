@@ -8,10 +8,12 @@
    the last 64 GiB of userdata. Data's place there, its markers and its place on the Mac's disk.
    The packed system partition: its header, its map and which reads of the disk it may answer.
 4. The partition table check, on a made-up table and on the puck's own (--table, skipped when absent).
-5. The driver writes to the controller in one place only, and it opens an area for writes only after looking at it.
+5. scripts/storage/area.cpp, which releases the area from Android: only when the filesystem ends before it.
+6. The driver writes to the controller in one place only, and it opens an area for writes only after looking at it.
 """
 import argparse
 import re
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -124,6 +126,9 @@ static void area() {
     CHECK(inData(34850816, 1) && !inData(34850815, 1) && !inData(34850815, 2) && inData(34850816 + 33554431, 1) && !inData(34850816 + 33554431, 2) && !inData(34850816, 0) && !inData(~0ull, 1));
     CHECK(touchesData(34850815, 2) && !touchesData(34850815, 1) && touchesData(34850816 + 33554431, 8) && !touchesData(34850816 + 33554432, 8) && !touchesData(2048, 34848768));
     static uint8_t m[kBlock], t[34 * 512];
+    makePermit(m); CHECK(isPermit(m) && !isMarker(m, m));
+    for (unsigned bit = 0; bit < 8 * 80; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!isPermit(m)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
+    for (uint32_t at : {kMarkers[0], kMarkers[1], kRecordAt, kExtents[0].first}) CHECK(inside(kWritten, elsewhere(at), 256));
     uint8_t guid[16] = {1, 2, 3}, other[16] = {1, 2, 4};
     const uint8_t *g;
     makeMarker(m, guid); CHECK(isMarker(m, guid) && !isMarker(m, other));
@@ -254,6 +259,63 @@ def fail(message):
     raise SystemExit('check-ufs-host: ' + message)
 
 
+def check_area(work):
+    """scripts/storage/area.cpp on made-up files: it releases only what the filesystem has left, and only once."""
+    program, raw, plain = work / 'area', work / 'raw', work / 'plain'
+    subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-DAREA_TEST', '-fsanitize=address,undefined', str(DEVICE / 'scripts/storage/area.cpp'), '-o', str(program)], check=True)
+    whole, area = 112180691, 95403475
+    places = [area, whole - 1]
+
+    def filesystem(blocks, flags=0, damaged=False):
+        body = bytearray(1025 * 4096)
+        for copy in (0, 4096):
+            at = copy + 1024
+            body[at:at + 4] = struct.pack('<I', 0xf2f52010)
+            body[at + 36:at + 44] = struct.pack('<Q', blocks - (damaged and copy > 0))
+            body[at + 76:at + 80] = struct.pack('<I', 512)
+        for number, value in ((512, 0), (1024, flags)):                                      # the second checkpoint is the newer one
+            body[number * 4096:number * 4096 + 8] = struct.pack('<Q', number)
+            body[number * 4096 + 132:number * 4096 + 136] = struct.pack('<I', value)
+        plain.write_bytes(body)
+
+    def put(*blocks):
+        with raw.open('wb') as f:                                                            # sparse
+            f.truncate(whole * 4096)
+            for place, body in zip(places, blocks):
+                f.seek(place * 4096)
+                f.write(body)
+
+    def held():
+        with raw.open('rb') as f:
+            return [(f.seek(place * 4096), f.read(8))[1] for place in places]
+
+    def run(what, works, holds):
+        ran = subprocess.run([str(program), what, str(raw), str(plain)], capture_output=True, text=True)
+        if (ran.returncode == 0) != works or held() != [holds, holds]:
+            fail(f'area {what}: {ran.returncode} {held()} {ran.stdout}{ran.stderr}')
+
+    noise, nothing, free, data = b'\x5a' * 8, bytes(8), b'AXRPFREE', b'AXRPDATA'
+    for blocks, flags, damaged in ((whole, 0, False), (area + 1, 0, False), (area, 0x10, False), (area, 0, True)):
+        filesystem(blocks, flags, damaged)
+        put(noise, noise)
+        run('release', False, noise)                                                         # not smaller, one block too long, not checked yet, damaged
+    filesystem(whole)
+    put(data, data)
+    run('clear', False, data)                                                                # grown again: whatever lies there is Android's
+    filesystem(area)
+    put(noise, noise)
+    run('look', True, noise)
+    run('erase', False, noise)
+    run('clear', True, noise)
+    run('release', True, free)
+    run('release', True, free)
+    run('clear', True, nothing)
+    put(data, data)
+    run('release', False, data)
+    run('look', True, data)
+    run('clear', True, nothing)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dts', type=Path, default=WORKSPACE / 'captures/dt/android-live.dts')
@@ -275,6 +337,7 @@ def main():
         if args.pattern:
             subprocess.run([str(program), '-', str(args.pattern)], check=True)
             return
+        check_area(Path(work))
         ran = subprocess.run([str(program)] + ([str(args.table)] if args.table else []), capture_output=True, text=True)
         if ran.returncode:
             fail(ran.stdout + ran.stderr)
@@ -319,7 +382,7 @@ def main():
         fail('one doorbell, behind harmless()')
     test, data = code[code.index('void writeTest()'):], code[code.index('bool prepareData('):]
     if re.findall(r'gOut = ([^;]*);', code) != ['&kWritten', 'nullptr', '&kArea', 'there ? &kArea : nullptr', 'nullptr', '&kArea'] or test.index('if (wrong)') > test.index('gOut = &kWritten') or \
-            not data.index('markersThere(guid)') < data.index('!copy') < data.index('gOut = &kArea'):
+            not data.index('markersThere(guid)') < data.index('!copy') < data.index('!released()') < data.index('gOut = &kArea'):
         fail('writes are let through in writeTest() and prepareData() only, after a look at the area')
     alone = code[code.index('qcom_usb_block_local_alone(void)'):]
     if alone.index('!wholeDisk()') > alone.index('gOut = &kArea') or 'markersThere(guid)' not in code[code.index('bool wholeDisk()'):code.index('bool gBegun')]:
