@@ -100,7 +100,7 @@ completion = ["XNU mounts the visionOS root and Data without touching UFS."]
 limits = ["Needs a tethered host; loading the shared cache dominates boot time.", "No on-device storage."]
 next_action = ["Speed up the block bridge."]
 evidence = [
-  { kind = "source", reference = "package/NiobeUfs.h", result = "The requests and their limits. On 2026-12-27 the driver read the partition table with the same checksum Android reads, and 384 MiB of rawdump and testparti. A comparison of all partition tables from Android after that run is still to be made." },
+  { kind = "source", reference = "package/NiobeUfs.h", result = "The requests and their limits. On 2026-12-27 the driver read the partition table with the same checksum Android reads, and 384 MiB of rawdump and testparti. Afterwards Android started normally; both copies of all six partition tables were unchanged and the two partitions still empty." },
   { kind = "source", reference = "package/AxrpuckUfs.cpp", result = "A read-only look at the UFS controller's state, off by default. scripts/check-ufs-host.py compares the addresses with the device tree and gcc-niobe.c, and fails when the source writes." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "The program that asks the bridge for apps (apps=1) is here since 2026-12-27; AxrpuckApps.cpp changed in a comment only." },
   { kind = "source", reference = "package/AxrpuckApps.cpp", result = "A file for the host goes in pieces of up to 32 KiB. With 508 bytes each, a film of 94 MB came at 360 KB/s and took over four minutes (2026-12-26). tests/test_block.c and the host's test_uxbk.py check the sizes." },
@@ -183,6 +183,7 @@ completion = ["RealityKit renders the Home View and apps through Metal."]
 limits = ["Occasional command-processor hangs are recovered, not eliminated.", "AdrenoMetal is deprecated upstream, and the NativeMetal port is not published.", "The GPU runs at a fixed level of 607 MHz or less, because its driver has no temperature readings."]
 next_action = ["Move the apps to NativeMetal and try it on the glasses."]
 evidence = [
+  { kind = "source", reference = "scripts/build-axrpuck-gpu.py", result = "The board archive this script builds also holds the storage driver (package/AxrpuckUfs.cpp), off by default. Nothing of the GPU changed (2026-12-27)." },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "Board glue of the Adreno830 driver; says every 30 s why the GPU did not start (axrpuck_gpu_say), since the driver's own lines come before the USB log. 64 clients in a 32 GiB address space ran on the puck (v534, 2026-12-26): 41 at once, no fault. With 1 GiB the pool was full there (973 MiB), and every further buffer was made of the kernel's memory and unmapped again: up to 1.3 processors of kernel time in backboardd. With the pool of 2080 MiB (v545, 1728 used) it is 0.4, and a screenshot takes 13 instead of 17 s." },
   { kind = "source", reference = "scripts/data/mesa/ir3-mad-mixed-size-delay.patch", result = "The mad timing rule, with the measurement it comes from." },
   { kind = "source", reference = "scripts/axrpuck_video.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area video." },
