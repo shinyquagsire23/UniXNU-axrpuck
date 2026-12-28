@@ -1,0 +1,35 @@
+# A panic says its text and its caller first. Three stops of the puck (v549, v597 ...) left nothing in the log.
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1260,6 +1260,30 @@
+ #if XNU_QCOM_USB_DEBUG
+ 	/* Diagnosis only: an inactive sink returns immediately. */
+ 	qcom_usb_debug_panic_prepare();
++	/* niobe-panic-told.patch: who panics and with what, before anything that can fail in its turn: a panic within a panic ended in the
++	 * reset of niobe-panic-psci-reset.patch with nothing in the log. The caller without the slide, for kplaces.py. */
++	{
++		extern size_t qcom_usb_debug_write(const void *bytes, size_t count);
++		static char niobe_told[2][320];
++		static uint32_t niobe_panics;
++		const uint32_t nth = os_atomic_inc_orig(&niobe_panics, relaxed);
++		if (nth < 2) {
++			char *const told = niobe_told[nth];
++			(void)scnprintf(told, sizeof(niobe_told[0]), "\n[xnu] panic %u from %#lx: ", nth + 1,
++			    (unsigned long)VM_KERNEL_UNSLIDE(panic_caller));
++			(void)qcom_usb_debug_write(told, strnlen(told, sizeof(niobe_told[0])));
++			(void)qcom_usb_debug_write(panic_format_str, strnlen(panic_format_str, 200));
++			(void)qcom_usb_debug_write("\n", 1);
++			if (panic_args) {
++				va_list again;
++				va_copy(again, *panic_args);
++				(void)vsnprintf(told, sizeof(niobe_told[0]), panic_format_str, again);
++				va_end(again);
++				(void)qcom_usb_debug_write(told, strnlen(told, sizeof(niobe_told[0])));
++				(void)qcom_usb_debug_write("\n", 1);
++			}
++		}
++	}
+ #endif
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
