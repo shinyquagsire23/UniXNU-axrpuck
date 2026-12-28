@@ -168,6 +168,15 @@ void parseKnobs(Adreno830Board *b)
     if(level<1)level=1;
     if(!(b->flags&(1u<<Adreno830KnobMaxLevel)))b->knobs.maxlevel=level;
     if(!(b->flags&(1u<<Adreno830KnobPerf)))b->knobs.perf=level;
+    // The compositor's jobs have a ring of their own and interrupt everybody else's (A830Preempt): with a film in full screen and an
+    // environment 72 of 72 pictures a second instead of 57. gpu-preempt=0: one ring for all. 1: only between two command buffers (slower
+    // than one ring). 2: also within one, for which NativeMetal has to forbid it in tiled passes. +4: with the markers Linux puts around
+    // preemptible command buffers. +8: a switch leaves the tile memory alone (only with 1). +16: it saves every register.
+    uint32_t preempt=6;
+    PE_parse_boot_argn("gpu-preempt",&preempt,sizeof preempt);
+    if(preempt&3)b->knobs.kopt|=NativeAdrenoKoptPreempt|((preempt&3)>1?uint32_t(NativeAdrenoKoptPreemptFine):0u)|
+        (preempt&4?uint32_t(NativeAdrenoKoptPreemptMarks):0u)|(preempt&8?uint32_t(NativeAdrenoKoptPreemptNoGmem):0u)|
+        (preempt&16?uint32_t(NativeAdrenoKoptPreemptFullSave):0u);
     // A fixed level, adaptive clock distribution and fence interrupts are what every long run used (v117 to v245).
     if(!(b->flags&(1u<<Adreno830KnobDcvs)))b->knobs.dcvs=0;
     if(!(b->flags&(1u<<Adreno830KnobAcd)))b->knobs.acd=1;
@@ -254,6 +263,31 @@ int boot_progress_trace_enabled(void) {return 1;}
 void boot_progress_gpu_rows(const char (*rows)[Adreno830StatusRowBytes],unsigned count)
 {
     for(unsigned i=0;rows && i<count && i<Adreno830StatusRows;++i)emit("a830 row%u: %.*s",i,int(Adreno830StatusRowMax),rows[i]);
+}
+// Every 10 s: how long the compositor's jobs waited behind other programs' jobs, and how long both take (the driver's queue meter, once a second).
+void boot_progress_gpu_queue(const Adreno830StatusQueue *q)
+{
+    static struct {uint64_t wait,own,other;uint32_t seconds,jobs,waits,over,longestWait,longestOwn,others,longestOther;
+        uint64_t high,swap,up;uint32_t highs,longestHigh,swaps,longestSwap,ups,longestUp,nudges,faults;} s;
+    if(!q)return;
+    s.jobs+=q->rs_jobs;s.own+=uint64_t(q->rs_avg_us)*q->rs_jobs;if(q->rs_max_us>s.longestOwn)s.longestOwn=q->rs_max_us;
+    s.waits+=q->fw_jobs;s.wait+=uint64_t(q->fw_avg_us)*q->fw_jobs;if(q->fw_max_us>s.longestWait)s.longestWait=q->fw_max_us;
+    s.over+=q->fw_over4;s.others+=q->ext_jobs;s.other+=q->ext_busy_us;if(q->ext_max_us>s.longestOther)s.longestOther=q->ext_max_us;
+    s.highs+=q->high_jobs;s.high+=uint64_t(q->high_avg_us)*q->high_jobs;if(q->high_max_us>s.longestHigh)s.longestHigh=q->high_max_us;
+    s.swaps+=q->switches;s.swap+=uint64_t(q->switch_avg_us)*q->switches;if(q->switch_max_us>s.longestSwap)s.longestSwap=q->switch_max_us;
+    const uint32_t up=(q->switches+1)/2;       // every other switch goes to the high ring
+    s.ups+=up;s.up+=uint64_t(q->switch_high_avg_us)*up;if(q->switch_high_max_us>s.longestUp)s.longestUp=q->switch_high_max_us;
+    s.nudges+=q->nudges;s.faults+=q->faulted;
+    if(++s.seconds<10)return;
+    if(s.highs)      // two rings
+        emit("axrpuck gpu switch: high %u jobs in %llu us (longest %u); %u switches of %llu us (longest %u), to it %llu us (longest %u), %u nudged, %u refused; others %u jobs of %llu us (longest %u)",
+            s.highs,(unsigned long long)(s.high/s.highs),s.longestHigh,s.swaps,(unsigned long long)(s.swaps?s.swap/s.swaps:0),s.longestSwap,(unsigned long long)(s.ups?s.up/s.ups:0),s.longestUp,s.nudges,s.faults,
+            s.others,(unsigned long long)(s.others?s.other/s.others:0),s.longestOther);
+    if(s.jobs && s.waits)
+        emit("axrpuck gpu wait: compositor %u jobs of %llu us (longest %u), behind others %llu us (longest %u), %u over 4 ms; others %u jobs of %llu us (longest %u)",
+            s.jobs,(unsigned long long)(s.own/s.jobs),s.longestOwn,(unsigned long long)(s.wait/s.waits),s.longestWait,s.over,s.others,
+            (unsigned long long)(s.others?s.other/s.others:0),s.longestOther);
+    s={};
 }
 void boot_progress_display_status(const char *title,uint64_t value)
 {

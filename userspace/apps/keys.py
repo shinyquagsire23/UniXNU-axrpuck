@@ -74,7 +74,8 @@ def main(words):
         print(__doc__)
         return 0
     import xnu_usb_control as control
-    socket = WORK / 'tmp/qud-xnu74-r1/usb-control.sock'
+    socket = max(WORK.glob('tmp/qud-xnu74*/usb-control.sock'), key=lambda at: at.stat().st_mtime,      # the bridge starts a new folder
+                 default=WORK / 'tmp/qud-xnu74-r1/usb-control.sock')                                 # each time it finds the puck again
 
     def send(usage, modifiers, count):
         argument = control.pointer_argument(dx=usage, dy=modifiers, buttons=KEYBOARD, count=count)

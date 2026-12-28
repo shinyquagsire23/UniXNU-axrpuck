@@ -205,6 +205,7 @@ evidence = [
   { kind = "source", reference = "scripts/data/mesa/ir3-mad-mixed-size-delay.patch", result = "The mad timing rule, with the measurement it comes from." },
   { kind = "source", reference = "scripts/axrpuck_video.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area video." },
   { kind = "source", reference = "scripts/axrpuck_wireless.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area wireless." },
+  { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "The compositor has its own GPU ring and interrupts other jobs (gpu-preempt, on by default): a film in full screen with an environment draws 72 of 72 pictures a second instead of 57 (v595, 2026-12-28), and reaches the GPU after 0.2 to 0.7 ms instead of 3.5 to 4.2. Needs a NativeMetal that forbids the switch inside tiled passes; without that the GPU hung within a minute. Two new lines every 10 s: gpu switch, gpu wait." },
 ]
 
 [[area]]
@@ -317,6 +318,7 @@ evidence = [
   { kind = "source", reference = "userspace/apps/installer.m", result = "A pushed file is moved from its end and cut off the received copy as it goes, so that it needs its room only once: 200 MB came back unchanged on 2026-12-28, at 58 MB/s." },
   { kind = "source", reference = "userspace/glassesd/slamalign.h", result = "The lean between the tracker's upright and the kernel's, for the kernel to follow; tests/align_test.c. The tracker rests after 30 s off the head: on 2026-12-28 the load without a wearer fell from 39 to 14 percent, together with the lower clocks." },
   { kind = "source", reference = "userspace/hands/main.cpp", result = "The four threads of the hand tracker have a fixed priority above ordinary programs, and a hand that is missed for up to 150 ms stays (handworld.h, tests/handworld_test.c). The log says 4 of 4 threads; the rate under load is not measured yet." },
+  { kind = "source", reference = "userspace/apps/keys.py", result = "Sends to the newest control socket: the bridge starts a new folder each time it finds the puck again (2026-12-28)." },
 ]
 
 [[area]]
