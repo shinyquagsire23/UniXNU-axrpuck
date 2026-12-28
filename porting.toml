@@ -218,6 +218,7 @@ completion = ["visionOS joins a Wi-Fi network and pairs a Bluetooth device."]
 limits = ["An iPhone does not pair, in either direction.", "The driver polls instead of taking interrupts."]
 next_action = ["Find why an iPhone does not pair."]
 evidence = [
+  { kind = "source", reference = "package/AxrpuckWcnPower.cpp", result = "axrpuck_dma_create can take over the entry the boot firmware left for a stream whose master the caller has stopped; the storage driver uses it. Both radios call it as before; not run with them since (2026-12-27)." },
   { kind = "source", reference = "WIFI_BLUETOOTH.md", result = "Wiring with sources, steps, review list and plan of the first boots." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Host tests of the computations: DMA tables, allocator, resource-manager registers, UART rates, file names." },
 ]
