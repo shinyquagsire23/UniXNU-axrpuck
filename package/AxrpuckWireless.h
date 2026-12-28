@@ -44,7 +44,8 @@ struct AxrpuckDma {
     uint32_t base, bytes;
     AxrpuckSmmuDomain domain;
 };
-bool axrpuck_dma_create(const char *name, uint16_t stream, uint32_t base, uint32_t bytes, AxrpuckDma *dma);
+/* stopped: the caller has stopped the only master behind the stream, so the entry the boot firmware left for it is taken over (AxrpuckSmmu.h, master_reset). */
+bool axrpuck_dma_create(const char *name, uint16_t stream, uint32_t base, uint32_t bytes, AxrpuckDma *dma, bool stopped = false);
 int axrpuck_wireless_chip_id(const char *radio, uint8_t address[6]);   /* a stable address for a radio; 0 or an errno */
 
 /* AxrpuckPcie.cpp: the root port's link. up() runs once and returns 0 or the negative number of the step that failed. */

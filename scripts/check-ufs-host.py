@@ -3,7 +3,10 @@
 
 1. The register addresses against the puck's live device tree and the vendor's gcc-niobe.c (skipped with a notice when a file is absent).
 2. When the controller may be read.
-3. The sources hold no register write and no kernel interface that could write to the storage.
+3. The requests: the six that exist pass the last check before the doorbell, everything else does not: each other opcode, data going out, encryption,
+   another unit, every single changed bit, blocks outside the partition table, rawdump and testparti.
+4. The partition table check, on a made-up table and on the puck's own (--table, skipped when absent).
+5. The driver writes to the controller in one place only, and nothing in it could offer the storage to visionOS.
 """
 import argparse
 import re
@@ -15,17 +18,114 @@ DEVICE = Path(__file__).resolve().parents[1]
 WORKSPACE = DEVICE.parents[1]
 TEST = r'''
 #include <stdio.h>
+#include <string.h>
 #include "NiobeUfs.h"
 using namespace niobe_ufs;
 static_assert(readable(0x80000000, 1, 0), "on");
 static_assert(!readable(0x7fffffff, 1, 0) && !readable(0x80000000, 0x80000000, 0) && !readable(0x80000000, 1, 1), "off");
-int main() {
+static_assert(adoptable(1, 0x10f, 0x400, 0, 0), "as found on 2026-12-27");
+static_assert(!adoptable(0, 0x10f, 0, 0, 0) && !adoptable(1, 0x10d, 0, 0, 0) && !adoptable(1, 0x10f, 0x10000, 0, 0) && !adoptable(1, 0x10f, 0, 1, 0) &&
+              !adoptable(1, 0x10f, 0, 0, 1), "not idle");
+static_assert(asleep(0x17, 0) && !asleep(0x17, 1) && !asleep(0x18, 0) && !asleep(0x16, 0) && !asleep(0, 0) && !asleep(1, 0), "wakes only what sleeps");
+static_assert(wokeWell(0x10f) && !wokeWell(0x40f) && !wokeWell(0x00f) && !wokeWell(0x10e), "woken");
+static_assert(!writable(kLinkCommand) && !writable(kHce), "not through put()");
+static_assert(mayRead(0, 6) && !mayRead(0, 7) && !mayRead(6, 1) && !mayRead(5, 2) && !mayRead(0, 0), "table");
+static_assert(!mayRead(4219431, 1) && !mayRead(4219431, 2) && mayRead(4219432, 256) && !mayRead(4219432, 257) && mayRead(8544552, 256) && !mayRead(8544553, 256),
+              "rawdump; a read across its end into testparti is refused");
+static_assert(mayRead(9593128, 256) && !mayRead(9593129, 256) && !mayRead(9593384, 1) && !mayRead(kUnitBlocks - 1, 1) && !mayRead(~0u, 1) && !mayRead(~0u, 256), "testparti");
+static unsigned failed;
+#define CHECK(x) do {if (!(x)) {printf("failed line %d: %s\n", __LINE__, #x); ++failed;}} while (0)
+
+static uint8_t list[1024], command[2048];
+static uint32_t make(Ask a, uint32_t lba = 0, uint32_t blocks = 0) {memset(list, 0, sizeof list); memset(command, 0, sizeof command); return build(list, command, a, lba, blocks);}
+static void requests() {
+    CHECK(make(Ask::Ping) == 0 && harmless(list, command));
+    CHECK(make(Ask::PowerMode) == 0 && harmless(list, command));
+    CHECK(make(Ask::Ready) == 0 && harmless(list, command));
+    CHECK(make(Ask::Capacity) == 8 && harmless(list, command) && le32(command + kPointersAt + 12) == 7);
+    CHECK(make(Ask::Read, 4219432, 256) == 1u << 20 && harmless(list, command) && le32(list + 28) == (8u | 256u << 16));
+    CHECK(command[16] == 0x28 && be32(command + 18) == 4219432 && command[23] == 1 && command[24] == 0);
+    CHECK(make(Ask::Read, 0, 6) == 24576 && harmless(list, command));
+    CHECK(make(Ask::Read, 9593384, 1) == ~0u && make(Ask::Read, 0, 257) == ~0u && make(Ask(9)) == ~0u);
+    CHECK(make(Ask::Wake) == 0 && harmless(list, command) && command[2] == 0xd0 && command[16] == 0x1b && command[20] == 0x10);
+    for (unsigned v = 0; v < 256; ++v) {                                                     // active only: not sleep, power-down, start or stop
+        make(Ask::Wake); command[20] = uint8_t(v); CHECK(harmless(list, command) == (v == 0x10));
+        make(Ask::Wake); command[2] = uint8_t(v); CHECK(harmless(list, command) == (v == 0xd0));
+        make(Ask::Wake); command[16] = uint8_t(v); CHECK(harmless(list, command) == (v == 0x1b));
+        make(Ask::Read, 4219432, 1); command[2] = uint8_t(v); CHECK(harmless(list, command) == (v == 0));
+    }
+    // Any other opcode, with or without data, and any other direction.
+    for (unsigned op = 0; op < 256; ++op) {
+        make(Ask::Ready); command[16] = uint8_t(op); CHECK(harmless(list, command) == (op == 0));
+        make(Ask::Capacity); command[16] = uint8_t(op); CHECK(harmless(list, command) == (op == 0x25));
+        make(Ask::Read, 4219432, 1); command[16] = uint8_t(op); CHECK(harmless(list, command) == (op == 0x28));
+        make(Ask::PowerMode); command[12] = uint8_t(op); CHECK(harmless(list, command) == (op == 3));
+        make(Ask::PowerMode); command[5] = uint8_t(op); CHECK(harmless(list, command) == (op == 1));
+        make(Ask::Ping); command[0] = uint8_t(op); CHECK(harmless(list, command) == (op == 0 || op == 1));   // 1: TEST UNIT READY
+    }
+    // Every single changed bit of every request: refused, or still one of the five with blocks that may be read.
+    struct {Ask a; uint32_t lba, blocks; unsigned passes;} all[] = {{Ask::Ping, 0, 0, 0}, {Ask::PowerMode, 0, 0, 0}, {Ask::Ready, 0, 0, 0}, {Ask::Capacity, 0, 0, 0}, {Ask::Wake, 0, 0, 0}, {Ask::Read, 8544808, 8, 0}};
+    for (auto &r : all) for (unsigned bit = 0; bit < 8 * (32 + 2048); ++bit) {
+        if (bit / 8 >= 8 && bit / 8 < 12) continue;                                          // the result field, overwritten by the controller
+        make(r.a, r.lba, r.blocks);
+        if (bit < 256) list[bit / 8] ^= uint8_t(1u << bit % 8); else command[(bit - 256) / 8] ^= uint8_t(1u << bit % 8);
+        if ((bit - 256) / 8 >= kPointersAt + 16 * (le32(list + 28) & 0xffff) && bit >= 256) continue;   // behind the last data pointer: not looked at by anyone
+        if (!harmless(list, command)) continue;
+        ++r.passes;
+        const uint32_t lba = be32(command + 18), blocks = uint32_t(command[23]) << 8 | command[24];
+        if (command[0] == 1 && command[16] == 0x28) CHECK(mayRead(lba, blocks) && be32(command + 12) == blocks * kBlock);
+        else CHECK(command[0] == 0 || (command[0] == 1 && !command[16] && le32(list) == 1u << 28));
+    }
+    CHECK(!all[1].passes && !all[3].passes && !all[4].passes);
+}
+static void answers() {
+    make(Ask::Read, 0, 6);
+    uint8_t *a = command + kResponseAt;
+    CHECK(judge(list, command) == 1);
+    list[8] = 0; CHECK(judge(list, command) == 2);
+    a[0] = 0x21; CHECK(judge(list, command) == 0);
+    a[7] = 2; CHECK(judge(list, command) == 0x102); a[7] = 0;
+    be32(a + 12, 512); CHECK(judge(list, command) == 5); be32(a + 12, 0);
+    a[3] = 1; CHECK(judge(list, command) == 3);
+}
+static uint8_t table[6 * 4096];
+static void seal() {le32(table + 4096 + 88, crc32(table + 8192, 32 * 128)); le32(table + 4096 + 16, crc32(table + 4096, 92, true));}
+static void entry(unsigned i, const char *name, uint64_t first, uint64_t last) {
+    uint8_t *e = table + 8192 + 128 * i;
+    memset(e, 0, 128); e[0] = 1; le32(e + 32, uint32_t(first)); le32(e + 40, uint32_t(last));
+    for (unsigned n = 0; name[n]; ++n) e[56 + 2 * n] = uint8_t(name[n]);
+}
+static void made() {
+    uint8_t *h = table + 4096;
+    memcpy(h, "EFI PART", 8); le32(h + 12, 92); h[24] = 1; le32(h + 32, kUnitBlocks - 1); h[72] = 2; h[80] = 32; h[84] = 128;
+    entry(0, "metadata", 4203048, 4219431); entry(1, "rawdump", 4219432, 8544807); entry(2, "testparti", 8544808, 9593383); entry(3, "userdata", 9593384, 121774074);
+    seal(); CHECK(checkTable(table) == 0);
+    CHECK(crc32(reinterpret_cast<const uint8_t *>("123456789"), 9) == 0xcbf43926);
+    table[8192 + 200] ^= 1; CHECK(checkTable(table) == 4); table[8192 + 200] ^= 1;
+    h[40] ^= 1; CHECK(checkTable(table) == 2); h[40] ^= 1;
+    entry(2, "testparti", 8544808, 9593382); seal(); CHECK(checkTable(table) == 5);
+    entry(2, "testpart", 8544808, 9593383); seal(); CHECK(checkTable(table) == 6);
+    entry(2, "testparti2", 9593384, 9593384); seal(); CHECK(checkTable(table) == 7);
+    entry(2, "testparti", 8544808, 9593383); entry(3, "userdata", 9593383, 121774074); seal(); CHECK(checkTable(table) == 6);
+}
+int main(int argc, char **argv) {
+    requests(); answers(); made();
+    if (argc > 1) {
+        FILE *f = fopen(argv[1], "rb");
+        CHECK(f && fread(table, 1, sizeof table, f) == sizeof table && checkTable(table) == 0);
+        printf("crc %x\n", crc32(table, sizeof table));
+        if (f) fclose(f);
+    }
+    if (failed) return 1;
     printf("host %llx %x\nphy %llx\ngdsc %llx\nstream %x\n", (unsigned long long)kHost, kHostBytes, (unsigned long long)kPhyGdsc,
            (unsigned long long)kGccUfs + kHostGdsc, kStream);
     printf("bcr %llx\n", (unsigned long long)kGccUfs + kReset - 0x100000);
     for (const Branch &b : kBranches) printf("clock %s %llx\n", b.name, (unsigned long long)kGccUfs + b.at - 0x100000);
     uint32_t last = 0;
-    for (const Branch &r : kHostRegisters) {if (r.at + 4 > 0x100 || r.at % 4 || (r.at && r.at <= last)) return 1; last = r.at;}
+    for (const Branch &r : kHostRegisters) {if (r.at + 4 > 0x304 || r.at % 4 || (r.at && r.at <= last)) return 1; last = r.at;}
+    uint32_t open = 0;
+    for (uint32_t at = 0; at < kHostBytes; at += 4) open += writable(at);
+    printf("writable %u\n", open);
 }
 '''
 CLOCKS = {'axi': 'gcc_ufs_phy_axi_clk', 'ahb': 'gcc_ufs_phy_ahb_clk', 'tx0': 'gcc_ufs_phy_tx_symbol_0_clk', 'rx0': 'gcc_ufs_phy_rx_symbol_0_clk',
@@ -41,12 +141,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dts', type=Path, default=WORKSPACE / 'captures/dt/android-live.dts')
     parser.add_argument('--gcc', type=Path, default=WORKSPACE / 'tmp/iris/ref/niobe-kernel/drivers/clk/qcom/gcc-niobe.c')
+    parser.add_argument('--table', type=Path, help="the first six blocks of the puck's sda; its serial numbers stay out of Git")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         source, program = Path(work) / 'test.cpp', Path(work) / 'test'
         source.write_text(TEST)
-        subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', str(DEVICE / 'package'), str(source), '-o', str(program)], check=True)
-        lines = [line.split() for line in subprocess.run([str(program)], check=True, capture_output=True, text=True).stdout.splitlines()]
+        subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-I', str(DEVICE / 'package'), str(source), '-o', str(program)], check=True)
+        ran = subprocess.run([str(program)] + ([str(args.table)] if args.table else []), capture_output=True, text=True)
+        if ran.returncode:
+            fail(ran.stdout + ran.stderr)
+        lines = [line.split() for line in ran.stdout.splitlines()]
     values = {line[0]: line[1:] for line in lines if line[0] != 'clock'}
     clocks = {line[1]: line[2] for line in lines if line[0] == 'clock'}
     if args.dts.is_file():
@@ -70,13 +174,21 @@ def main():
             fail('the clock list or the reset differs from gcc-niobe.c')
     else:
         print('check-ufs-host: no gcc-niobe.c, clocks not compared')
-    code = re.sub(r'//[^\n]*|/\*.*?\*/', '', (DEVICE / 'package/AxrpuckUfs.cpp').read_text() + (DEVICE / 'package/NiobeUfs.h').read_text(), flags=re.S)
-    code = code.replace('reinterpret_cast<const volatile uint32_t *>', '')
-    for bad in (r'\bwr\w*\s*\(', r'\bstr\b', r'IOBlockStorage', r'IOMedia', r'axrpuck_smmu_(attach|share)', r'IOBufferMemoryDescriptor', r'reinterpret_cast<volatile'):
+    if values['writable'] != ['6']:
+        fail('six registers may be written')
+    if 'crc' in values:
+        print('check-ufs-host: the table is the known one, crc 0x' + values['crc'][0])
+    code = re.sub(r'//[^\n]*|/\*.*?\*/', '', (DEVICE / 'package/AxrpuckUfs.cpp').read_text(), flags=re.S)
+    for bad in (r'IOBlockStorage', r'IOMedia', r'registerService', r'kIOMapAnywhere \| kIOMapInhibitCache\)', r'reinterpret_cast<volatile', r'axrpuck_gcc_vote', r'axrpuck_rpmh'):
         if re.search(bad, code):
-            fail(f'the look must not write: {bad}')
-    if 'kIOMapReadOnly' not in code:
-        fail('the windows must be mapped read-only')
+            fail(f'not in this driver: {bad}')
+    wake = code[code.index('bool wakeLink()'):code.index('bool takeOver()')]
+    if len(re.findall(r'\.wr\(', code)) != 5 or 'if (writable(at)) gHost.wr(at, value);' not in code or \
+            re.findall(r'\.wr\(([^;]*)\);', wake) != ['kLinkArg2 - 4, 0', 'kLinkArg2, 0', 'kLinkArg2 + 4, 0', 'kLinkCommand, kLinkWake'] or \
+            wake.index('!asleep(') > wake.index('.wr('):
+        fail('registers are written in put() and, behind asleep(), in wakeLink() only')
+    if code.count('put(kDoorbell') != 1 or code.index('!harmless(list, command)') > code.index('put(kDoorbell'):
+        fail('one doorbell, behind harmless()')
     print('check-ufs-host: ok')
 
 

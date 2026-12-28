@@ -3,11 +3,18 @@
 //
 //   ufs=0   (default) nothing is mapped or read
 //   ufs=1   a look: the power, clock, controller and IOMMU state the boot firmware left. No write to any register, no command
+//   ufs=2   then reads: takes over the idle controller as it is, wakes the link if the firmware left it in hibernate (NiobeUfs.h says which registers may be written) and reads the partition table and
+//           pieces of rawdump and testparti into its own memory. Nothing of it is offered to visionOS
+//
+// There is no code here for a command that changes stored data or a setting of the storage; the one that is not a question wakes the chip (Ask::Wake). ring() is the only place that starts a request, and it asks harmless() first.
+// Any surprise stops the driver for good: no retry, no reset of the controller or the link.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckSmmu.h"
+#include "AxrpuckWireless.h"
 #include "NiobeUfs.h"
 
 namespace {
@@ -21,9 +28,9 @@ const volatile uint8_t *mapReadOnly(uint64_t base, uint32_t bytes) {
 }
 uint32_t rd(const volatile uint8_t *window, uint32_t at) {return *reinterpret_cast<const volatile uint32_t *>(window + at);}
 
-void look() {
+bool look() {
     const volatile uint8_t *gcc = mapReadOnly(kGccUfs, kGccUfsBytes), *phy = mapReadOnly(kPhyGdsc, kPhyGdscBytes);
-    if (!gcc || !phy) {printf("axrpuck ufs: no window\n"); return;}
+    if (!gcc || !phy) {printf("axrpuck ufs: no window\n"); return false;}
     const uint32_t reset = rd(gcc, kReset), power = rd(gcc, kHostGdsc), ahb = rd(gcc, kAhb);
     printf("axrpuck ufs: reset %#x, host power %#x, phy power %#x\n", reset, power, rd(phy, 0));
     char line[256];
@@ -32,26 +39,182 @@ void look() {
     for (const Branch &b : kBranches) used += size_t(snprintf(line + used, sizeof line - used, " %s %#x", b.name, rd(gcc, b.at)));
     printf("axrpuck ufs: clocks%s\n", line);
     printf("axrpuck ufs: stream %#x %s\n", kStream, axrpuck_smmu_matched("ufs", kStream) ? "has an entry" : "has no entry");
-    if (!readable(power, ahb, reset)) {printf("axrpuck ufs: the controller is off, not read\n"); return;}
+    if (!readable(power, ahb, reset)) {printf("axrpuck ufs: the controller is off, not read\n"); return false;}
     const volatile uint8_t *host = mapReadOnly(kHost, kHostBytes);
-    if (!host) {printf("axrpuck ufs: no host window\n"); return;}
+    if (!host) {printf("axrpuck ufs: no host window\n"); return false;}
     for (const Branch &r : kHostRegisters) printf("axrpuck ufs: %s %#x\n", r.name, rd(host, r.at));
     printf("axrpuck ufs: look done\n");
+    return true;
 }
+
+// ---- ufs=2
+AxrpuckWindow gHost;
+AxrpuckDma gDma;
+bool gStopped;   // after a surprise: nothing is started any more
+
+void put(uint32_t at, uint32_t value) {if (writable(at)) gHost.wr(at, value);}
+uint64_t now() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns;}
+bool until(uint32_t at, uint32_t mask, uint32_t value, unsigned ms) {
+    for (const uint64_t end = now() + ms * 1000000ull;;) {
+        const bool late = now() > end;
+        if ((gHost.rd(at) & mask) == value) return true;
+        if (late) return false;
+        IODelay(5);
+    }
+}
+bool surprise(const char *what) {
+    gStopped = true;
+    put(kRun, 0);
+    const AxrpuckSmmuFault f = axrpuck_smmu_fault(&gDma.domain);
+    printf("axrpuck ufs: STOPPED: %s (hcs %#x is %#x doorbell %#x run %#x link %#x %#x, fault %#x %#x at %#llx)\n", what, gHost.rd(kHcs), gHost.rd(kIs),
+           gHost.rd(kDoorbell), gHost.rd(kRun), gHost.rd(kLinkCommand), gHost.rd(kLinkArg2), f.fsr, f.fsynr, f.address);
+    if (gDma.domain.live) printf("axrpuck ufs: list %#x %#x %#x %#x, answer %#x\n", le32(gDma.va), le32(gDma.va + 8), le32(gDma.va + 16), le32(gDma.va + 28),
+                                 be32(gDma.va + kCommandAt + kResponseAt));
+    return false;
+}
+
+// The one write besides put(): behind asleep(), so only as the counterpart of what the firmware did last.
+bool wakeLink() {
+    const uint32_t last = gHost.rd(kLinkCommand), arg2 = gHost.rd(kLinkArg2);
+    if (!asleep(last, arg2)) {printf("axrpuck ufs: the last link command was %#x (%#x), not hibernate: link left as it is\n", last, arg2); return true;}
+    printf("axrpuck ufs: the link hibernates, waking it\n");
+    put(kIs, kIsAwake | kIsLinkDone);
+    gHost.wr(kLinkArg2 - 4, 0);
+    gHost.wr(kLinkArg2, 0);
+    gHost.wr(kLinkArg2 + 4, 0);
+    gHost.wr(kLinkCommand, kLinkWake);
+    if (!until(kIs, kIsAwake, kIsAwake, 500)) return surprise("the link does not wake");
+    const uint32_t hcs = gHost.rd(kHcs), is = gHost.rd(kIs);
+    printf("axrpuck ufs: link awake, hcs %#x is %#x\n", hcs, is);
+    if (!wokeWell(hcs) || (is & kIsFatal)) return surprise("the link woke badly");
+    put(kIs, is);
+    return true;
+}
+
+bool takeOver() {
+    if (!gHost.map(kHost, kHostBytes)) return false;
+    if (!adoptable(gHost.rd(kHce), gHost.rd(kHcs), gHost.rd(kIs), gHost.rd(kDoorbell), gHost.rd(kTmDoorbell))) {
+        printf("axrpuck ufs: not idle and ready, left alone\n");
+        return false;
+    }
+    put(kIe, 0);
+    if (!wakeLink()) return false;
+    put(kRun, 0);
+    if (!until(kRun, 1, 0, 100)) return surprise("the firmware's list does not stop");
+    if (!axrpuck_dma_create("ufs", kStream, kBus, kMemory, &gDma, true)) return surprise("no address space of its own");
+    put(kList, kBus);
+    put(kListHi, 0);
+    if (gHost.rd(kList) != kBus || gHost.rd(kListHi)) return surprise("list address");
+    put(kIs, gHost.rd(kIs));
+    put(kRun, 1);
+    if (!until(kRun, 1, 1, 100) || !until(kHcs, kHcsReady, kHcsReady, 100)) return surprise("our list does not start");
+    printf("axrpuck ufs: taken over\n");
+    return true;
+}
+
+// One request and its answer. 0, judge()'s number, or ~0 when the driver has stopped.
+uint32_t ring(Ask ask, uint32_t lba = 0, uint32_t blocks = 0) {
+    uint8_t *list = gDma.va, *command = gDma.va + kCommandAt;
+    if (gStopped) return ~0u;
+    bzero(list, 1024);
+    bzero(command, kCommandBytes);
+    if (build(list, command, ask, lba, blocks) == ~0u || !harmless(list, command)) {surprise("a request that may not be sent"); return ~0u;}
+    __asm__ volatile("dsb sy" ::: "memory");
+    put(kDoorbell, 1);
+    if (!until(kDoorbell, 1, 0, ask == Ask::Wake ? 10000 : 2000)) {surprise("no answer"); return ~0u;}
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (gHost.rd(kIs) & kIsFatal) {surprise("controller error"); return ~0u;}
+    put(kIs, gHost.rd(kIs));
+    return judge(list, command);
+}
+bool good(const char *what, uint32_t verdict) {
+    if (!verdict) return true;
+    if (gStopped) return false;
+    const uint8_t *a = gDma.va + kCommandAt + kResponseAt;
+    printf("axrpuck ufs: %s: %#x, ocs %#x, answer %#x %#x %#x, sense %#x %#x %#x\n", what, verdict, le32(gDma.va + 8), be32(a), be32(a + 4), be32(a + 8), a[36], a[46], a[47]);
+    return false;
+}
+
+// Reads `blocks` blocks from `lba` in pieces of a MiB over a pattern, so that bytes which never came are seen. How many bytes were not zero, or -1.
+int64_t survey(uint32_t lba, uint32_t blocks, uint64_t *ns) {
+    int64_t other = 0;
+    *ns = 0;
+    uint64_t *data = reinterpret_cast<uint64_t *>(gDma.va + kDataAt);
+    for (uint32_t done = 0; done < blocks;) {
+        const uint32_t n = blocks - done < kMostBlocks ? blocks - done : kMostBlocks;
+        memset(data, 0xa5, n * kBlock);
+        const uint64_t began = now();
+        if (!good("read", ring(Ask::Read, lba + done, n))) return -1;
+        *ns += now() - began;
+        for (uint32_t i = 0; i < n * kBlock / 8; ++i) if (data[i]) ++other;
+        done += n;
+    }
+    return other * 8;
+}
+
+bool powerMode(uint32_t *mode) {
+    if (!good("power mode", ring(Ask::PowerMode))) return false;
+    *mode = be32(gDma.va + kCommandAt + kResponseAt + 20);
+    printf("axrpuck ufs: power mode %#x\n", *mode);
+    return true;
+}
+
+void readSome() {
+    if (!takeOver() || !good("ping", ring(Ask::Ping))) return;
+    printf("axrpuck ufs: the storage answers\n");
+    uint32_t power = 0;
+    if (!powerMode(&power)) return;
+    if ((power & 0xff) == kPowerDown) {
+        uint32_t woke = ~0u;
+        for (unsigned i = 0; i < 3 && woke && !gStopped; ++i) woke = ring(Ask::Wake);        // the first answer may be a notice of the last reset
+        if (!good("wake", woke)) return;
+        IOSleep(50);
+        if (!powerMode(&power)) return;
+    }
+    if ((power & 0xff) != kActive) {printf("axrpuck ufs: neither active nor in power-down, this ends here\n"); put(kRun, 0); return;}
+    uint32_t ready = ~0u;
+    for (unsigned i = 0; i < 5 && ready && !gStopped; ++i) ready = ring(Ask::Ready);         // the first answers may be a notice of the last reset
+    if (!good("ready", ready) || !good("capacity", ring(Ask::Capacity))) return;
+    const uint8_t *data = gDma.va + kDataAt;
+    printf("axrpuck ufs: %u blocks of %u bytes\n", be32(data) + 1, be32(data + 4));
+    if (be32(data) + 1 != kUnitBlocks || be32(data + 4) != kBlock) {surprise("another size than this puck's"); return;}
+    if (!good("table", ring(Ask::Read, kTable.first, kTable.blocks))) return;
+    const unsigned wrong = checkTable(data);
+    printf("axrpuck ufs: partition table: %u, crc of its %u blocks %#x\n", wrong, kTable.blocks, crc32(data, kTable.blocks * kBlock));
+    if (wrong) {surprise("the partition table is not the known one"); return;}
+    for (const Extent &e : kExtents) {
+        const uint32_t places[] = {0, e.blocks / 2, e.blocks - 16384};                       // 64 MiB each
+        for (const uint32_t at : places) {
+            uint64_t ns;
+            const int64_t other = survey(e.first + at, 16384, &ns);
+            if (other < 0) return;
+            printf("axrpuck ufs: %s +%u: 64 MiB in %llu ms, %lld bytes not zero\n", e.name, at, ns / 1000000, other);
+        }
+        uint64_t ns = 0, sum = 0;
+        for (uint32_t i = 0; i < 500; ++i) {if (survey(e.first + i * 7919 % e.blocks, 1, &ns) < 0) return; sum += ns;}
+        printf("axrpuck ufs: %s: a block here and there takes %llu us\n", e.name, sum / 500000);
+    }
+    put(kRun, 0);
+    const AxrpuckSmmuFault f = axrpuck_smmu_fault(&gDma.domain);
+    printf("axrpuck ufs: reads done, list stopped (hcs %#x is %#x fault %#x)\n", gHost.rd(kHcs), gHost.rd(kIs), f.fsr);
+}
+
+unsigned gMode;
 
 void ufsThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "ufs");
     IOSleep(60000);   // the log leaves the device by then: the last line names a read that never returned
     printf("axrpuck ufs: looking\n");
     IOSleep(1000);
-    look();
+    if (!look() || gMode != 2) return;
+    IOSleep(1000);
+    readSome();
 }
 }  // namespace
 
 extern "C" void axrpuck_ufs_start(void) {
-    unsigned mode = 0;
-    PE_parse_boot_argn("ufs", &mode, sizeof mode);
-    if (mode != 1) return;
+    PE_parse_boot_argn("ufs", &gMode, sizeof gMode);
+    if (gMode != 1 && gMode != 2) return;
     thread_t thread = nullptr;
     if (kernel_thread_start(ufsThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

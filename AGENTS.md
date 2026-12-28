@@ -12,7 +12,8 @@ Hard rules (the puck has no EDL recovery; fastboot is the only way back):
 2. The internal storage (UFS) is off by default (`ufs=0`). Work on it is read-only (decided on
    2026-12-27), and only the `rawdump` and `testparti` extents may be used for tests. Writes to those
    two need a new decision once reading is proven. No other extent, no GPT, no RPMB, no flags,
-   attributes or descriptors of the storage chip are ever written. The driver
+   attributes or descriptors of the storage chip are ever written. (The one request
+   that is not a question wakes the chip from power-down.) The driver
    (`package/AxrpuckUfs.cpp`) holds no code for a command it may not send.
 3. No writes to PMIC, SPMI or QFPROM without a reviewed reason. SCM calls are allowed when their effect is known:
    name the Linux/KGSL caller and say what the call changes and whether it lasts past a reset (user, 2026-12-16). That

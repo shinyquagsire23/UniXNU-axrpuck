@@ -89,7 +89,7 @@ int axrpuck_wcn_rails(void) {
     return result;
 }
 
-bool axrpuck_dma_create(const char *name, uint16_t stream, uint32_t base, uint32_t bytes, AxrpuckDma *dma) {
+bool axrpuck_dma_create(const char *name, uint16_t stream, uint32_t base, uint32_t bytes, AxrpuckDma *dma, bool stopped) {
     if (dma->domain.live) return true;
     if (!axrpuck_dma_window_ok(base, bytes)) return false;
     const size_t tableBytes = axrpuck_dma_table_bytes(bytes);
@@ -119,7 +119,7 @@ bool axrpuck_dma_create(const char *name, uint16_t stream, uint32_t base, uint32
     __asm__ volatile("dsb sy" ::: "memory");
     dma->base = base;
     dma->bytes = bytes;
-    return axrpuck_smmu_attach(name, stream, 0, w.tables_pa, AXRPUCK_DMA_T0SZ, false, &dma->domain);
+    return axrpuck_smmu_attach(name, stream, 0, w.tables_pa, AXRPUCK_DMA_T0SZ, stopped, &dma->domain);
 }
 
 int axrpuck_wireless_chip_id(const char *radio, uint8_t address[6]) {
