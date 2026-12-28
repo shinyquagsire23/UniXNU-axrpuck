@@ -20,6 +20,7 @@
 enum {kSector = 512, kPiece = 256, kProgress = 0, kDone = 1, kFailed = 2, kFilePiece = 3, kFileBytes = 508};
 static NSString *const kKept = @"/private/var/db/com.unixnu.puck.apps";
 static NSString *const kPhotos = @"/private/var/mobile/Media/DCIM";
+static NSString *const kShared = @"/private/var/mobile/Containers/Shared/AppGroup";
 static NSString *const kStaging = @"/private/var/mobile/Media/PublicStaging";
 
 // InstallCoordination.framework and MobileInstallation.framework, used as mobile_installation_proxy does (the service Xcode talks to).
@@ -241,6 +242,7 @@ static NSString *fetch(const struct Waiting *waiting, NSString *path) {
     const uint64_t sectors = (waiting->bytes + kSector - 1) / kSector;
     NSString *wrong = nil;
     int told = 0;
+    time_t when = time(NULL);
     for (uint64_t at = 0; at < sectors && !wrong;) @autoreleasepool {
         const uint32_t count = (uint32_t)MIN(sectors - at, (uint64_t)kPiece);
         int error = 0;
@@ -252,7 +254,11 @@ static NSString *fetch(const struct Waiting *waiting, NSString *path) {
         CC_SHA256_Update(&sum, piece.bytes, (CC_LONG)bytes);
         at += count;
         const int percent = (int)(at * 100 / sectors);
-        if (!wrong && percent >= told + 20 && percent < 100) report(waiting->id, kProgress, [NSString stringWithFormat:@"%d %% received", told = percent]);
+        // Also after a while without news: the Mac gives up after three minutes, and a game's disc over USB 2 takes longer.
+        if (!wrong && percent < 100 && (percent >= told + 20 || time(NULL) - when >= 30)) {
+            when = time(NULL);
+            report(waiting->id, kProgress, [NSString stringWithFormat:@"%d %% received", told = percent]);
+        }
     }
     close(file);
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
@@ -317,8 +323,8 @@ static NSString *newestPhoto(NSUInteger before) {      // before: how many newer
     return before < all.count ? all[all.count - 1 - before] : nil;
 }
 
-// Sends a file to the Mac in pieces; its last line names it, its length and its SHA-256.
-static NSString *sendFile(uint32_t number, NSString *path) {
+// Sends a file to the Mac in pieces; its last line names it (as `name`), its length and its SHA-256.
+static NSString *sendFileAs(uint32_t number, NSString *path, NSString *name) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
     if (!data.length || data.length / kFileBytes > UINT32_MAX - 4) return [@"cannot read " stringByAppendingString:path];
     // Each write waits for the Mac's answer, 360 KB/s with one piece each. An older kernel or disk server takes no more than one.
@@ -347,9 +353,105 @@ static NSString *sendFile(uint32_t number, NSString *path) {
     for (uint64_t at = 0; at < data.length; at += 1 << 20) CC_SHA256_Update(&sum, (const uint8_t *)data.bytes + at, (CC_LONG)MIN((uint64_t)1 << 20, data.length - at));
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(digest, &sum);
-    NSMutableString *text = [NSMutableString stringWithFormat:@"file %@ %llu ", path.lastPathComponent, (unsigned long long)data.length];
+    NSMutableString *text = [NSMutableString stringWithFormat:@"file %@ %llu ", name, (unsigned long long)data.length];
     for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [text appendFormat:@"%02x", digest[i]];
     report(number, kDone, text);
+    return nil;
+}
+
+static NSString *sendFile(uint32_t number, NSString *path) {return sendFileAs(number, path, path.lastPathComponent);}
+
+// Makes the folders that are missing, the user's own as those around them.
+static bool makeFolder(NSString *path) {
+    struct stat about;
+    if (!stat(path.fileSystemRepresentation, &about)) return S_ISDIR(about.st_mode);
+    NSString *const above = path.stringByDeletingLastPathComponent;
+    if (!makeFolder(above) || stat(above.fileSystemRepresentation, &about) || mkdir(path.fileSystemRepresentation, 0755)) return false;
+    return !chown(path.fileSystemRepresentation, about.st_uid, about.st_gid);
+}
+
+// What LaunchServices knows about an app.
+static id proxy(NSString *identifier) {
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+    return ((id (*)(id, SEL, id))objc_msgSend)(NSClassFromString(@"LSApplicationProxy"), NSSelectorFromString(@"applicationProxyForIdentifier:"), identifier);
+}
+
+// The folder "Downloads" that the Files app shows under "On My Apple Vision Pro": in the group container of its local storage.
+static NSString *downloads(void) {
+    static NSString *found;
+    if (found) return found;
+    id const app = proxy(@"com.apple.DocumentsApp");
+    // Containers have made-up names, and several file providers have such a folder: LaunchServices knows which one the Files app's group has.
+    NSDictionary<NSString *, NSURL *> *const groups = app ? ((id (*)(id, SEL))objc_msgSend)(app, NSSelectorFromString(@"groupContainerURLs")) : nil;
+    NSString *const storage = [groups[@"group.com.apple.FileProvider.LocalStorage"].path stringByAppendingPathComponent:@"File Provider Storage"];
+    say([NSString stringWithFormat:@"Files keeps its own in %@", storage ?: groups.allKeys]);
+    if (storage && [NSFileManager.defaultManager fileExistsAtPath:storage]) found = [storage stringByAppendingPathComponent:@"Downloads"];
+    return found;
+}
+
+// The file or folder a path from the Mac means: a full one, or one in Downloads. Only on the volume of the user's data.
+static NSString *place(const char *text, NSString **wrong) {
+    NSString *path = memchr(text, 0, kPackagePath) ? @(text) : nil;
+    if (!path) {*wrong = @"not a path"; return nil;}
+    if ([path hasPrefix:@"app:"]) {     // app:BUNDLE_ID/Documents/..., in what belongs to an installed app
+        NSArray<NSString *> *const parts = [path substringFromIndex:4].pathComponents;
+        id const app = parts.count ? proxy(parts[0]) : nil;
+        NSURL *const home = app ? ((id (*)(id, SEL))objc_msgSend)(app, NSSelectorFromString(@"dataContainerURL")) : nil;
+        if (!home.path.length) {*wrong = @"no such app is installed"; return nil;}
+        path = home.path;
+        for (NSUInteger i = 1; i < parts.count; ++i) path = [path stringByAppendingPathComponent:parts[i]];
+    }
+    if (!path.isAbsolutePath) {
+        NSString *const folder = downloads();
+        if (!folder) {*wrong = @"visionOS has no Downloads folder yet: open Files once"; return nil;}
+        makeFolder(folder);         // visionOS makes it with the first download
+        path = path.length ? [folder stringByAppendingPathComponent:path] : folder;
+    }
+    if ([path hasPrefix:@"/var/"]) path = [@"/private" stringByAppendingString:path];
+    if ([path.pathComponents containsObject:@".."] || ![path hasPrefix:@"/private/var/"]) {*wrong = @"only places in Downloads or below /private/var"; return nil;}
+    return path;
+}
+
+// Moves what came behind the head to its place, under another name until it is whole.
+static NSString *putFile(NSString *path, NSFileHandle *in, const struct PackageHead *head, bool replace) {
+    struct stat about;
+    if (!lstat(path.fileSystemRepresentation, &about) && (!replace || !S_ISREG(about.st_mode)))
+        return S_ISREG(about.st_mode) ? @"there is a file with that name already (--replace)" : @"there is something else with that name";
+    NSString *const folder = path.stringByDeletingLastPathComponent;
+    if (!makeFolder(folder) || stat(folder.fileSystemRepresentation, &about)) return [@"no such folder: " stringByAppendingString:folder];
+    NSString *const partial = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@".puck-%08x", arc4random()]];
+    const int out = open(partial.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (out < 0) return [NSString stringWithFormat:@"cannot write there: %s", strerror(errno)];
+    int error = 0;
+    [in seekToFileOffset:head->app];
+    for (uint64_t left = head->bytes; left && !error;) @autoreleasepool {
+        NSData *const data = [in readDataOfLength:(NSUInteger)MIN(left, (uint64_t)1 << 20)];
+        if (!data.length) error = EIO;
+        else if (write(out, data.bytes, data.length) != (ssize_t)data.length) error = errno ?: EIO;
+        left -= MIN(left, (uint64_t)data.length);
+    }
+    if (!error && (fchown(out, about.st_uid, about.st_gid) || fchmod(out, 0644))) error = errno;
+    close(out);
+    if (!error && rename(partial.fileSystemRepresentation, path.fileSystemRepresentation)) error = errno;
+    if (error) unlink(partial.fileSystemRepresentation);
+    return error ? [NSString stringWithFormat:@"cannot write it: %s", strerror(error)] : nil;
+}
+
+// One line for each thing in a folder: its size, or "folder", and its name.
+static NSString *listFolder(uint32_t number, NSString *path) {
+    NSFileManager *const files = NSFileManager.defaultManager;
+    NSError *error = nil;
+    NSArray<NSString *> *const names = [files contentsOfDirectoryAtPath:path error:&error];
+    if (!names) return [NSString stringWithFormat:@"cannot list it: %@", error.localizedDescription];
+    unsigned shown = 0;
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        if ([name hasPrefix:@"."]) continue;
+        NSDictionary *const facts = [files attributesOfItemAtPath:[path stringByAppendingPathComponent:name] error:nil];
+        report(number, kProgress, [facts.fileType isEqual:NSFileTypeDirectory] ? [NSString stringWithFormat:@"%10s  %@/", "folder", name] :
+               [NSString stringWithFormat:@"%10llu  %@", facts.fileSize, name]);
+        shown++;
+    }
+    report(number, kDone, [NSString stringWithFormat:@"%u in %@", shown, path.lastPathComponent]);
     return nil;
 }
 
@@ -505,6 +607,18 @@ static void handle(const struct Waiting *waiting) {
         wrong = wanted ? sendFile(waiting->id, wanted) : @"Photos has no such picture or recording";
     } else if (!wrong && (head.action == 9 || head.action == 10)) {
         wrong = record(waiting->id, head.action == 9);
+    } else if (!wrong && head.action >= 14) {
+        NSMutableData *const text = [[in readDataOfLength:kPackagePath] mutableCopy];
+        text.length = kPackagePath;
+        NSString *const path = place(text.bytes, &wrong);
+        if (!wrong && head.action == 14) {
+            wrong = putFile(path, in, &head, [identifier isEqualToString:@"replace"]);
+            if (!wrong) report(waiting->id, kDone, [NSString stringWithFormat:@"%@ is in %@", path.lastPathComponent, path.stringByDeletingLastPathComponent.lastPathComponent]);
+        } else if (!wrong && head.action == 15) {
+            BOOL folder = NO;
+            if (![files fileExistsAtPath:path isDirectory:&folder]) wrong = @"there is no such file";
+            else wrong = folder ? @"that is a folder: name a file in it" : sendFileAs(waiting->id, path, @"pulled");
+        } else if (!wrong) wrong = listFolder(waiting->id, path);
     } else if (!wrong && head.action == 5) {
         const int error = trust(hashes);
         wrong = error ? [NSString stringWithFormat:@"the kernel refused the code hashes: %s", strerror(error)] : replaceTool(identifier, in, &head);
@@ -579,7 +693,7 @@ int main(void) {
             waiting.file.name[sizeof waiting.file.name - 1] = 0;
             if (!error && !memcmp(waiting.file.magic, "UXPACK01", 8) && waiting.file.id && waiting.file.id != last) {
                 last = waiting.file.id;
-                report(last, kProgress, [NSString stringWithFormat:@"%s: %llu bytes", waiting.file.name, waiting.file.bytes]);
+                report(last, kProgress, [NSString stringWithFormat:@"%@: %llu bytes", @(waiting.file.name) ?: @"?", waiting.file.bytes]);
                 handle(&waiting.file);
             }
             // ENOTCONN: the kernel knows of no Mac and says so at once; the rounds have other work. Any other error: a Mac without this does not answer, and

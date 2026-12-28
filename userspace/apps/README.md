@@ -21,6 +21,15 @@ More over the same cable:
 Tab, arrows and Space need Full Keyboard Access (Settings > Accessibility > Keyboards & Typing). Click once inside the window first: until then the
 focus is not in the app. After the first key visionOS hides its own keyboard until the next start.
 
+Files go the same way, checked with SHA-256 at the other end, 35 MB/s in the first test (2026-12-28):
+
+    ./puck.sh push film.mov game.iso       # into visionOS's Downloads (Files: On My Apple Vision Pro)
+    ./puck.sh push a.zip --to Work         # into a folder there, which is made; a full path below /private/var also works
+    ./puck.sh push game.iso --app com.example.MyApp    # into the app's own Documents folder
+    ./puck.sh files, ./puck.sh pull "a file"           # what is there, and one of them into the current folder
+
+Nothing is written over without `--replace`. A pushed file is copied into `tmp/apps` first, so this Mac needs room for it.
+
 Screenshots and recordings show the room behind what visionOS drew, from the glasses' colour camera, which is on only while one is taken
 (userspace/glassesd/roomfeed.mm). `./puck.sh room off` leaves it out, for good; a screenshot is then transparent where nothing was drawn. The Home
 and X buttons of the glasses together take one too. The first one after a while takes two seconds. Recordings have 36 pictures a second on the 72 Hz display: visionOS's recorder works the rate out in 32 bits, which overflows

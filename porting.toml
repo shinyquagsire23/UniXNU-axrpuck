@@ -306,6 +306,7 @@ evidence = [
   { kind = "source", reference = "userspace/apps/installer.m", result = "Without a host (ENOTCONN) the installer keeps its rounds of two seconds: recording rate, Control Center and battery no longer wait for one." },
   { kind = "source", reference = "userspace/glassesd/lens.h", result = "The formula of distortion_fisheye_spline3, checked on 2026-12-27 against a point that the factory file gives for each of two cameras (within 0.005 pixels), and the four Kannala-Brandt terms closest to it (0.12 pixels at most, 0.03 within 60 degrees). The four used before were up to 1.6 pixels off at the edge. tests/calibration_test.cpp checks lens, file reader and broken files." },
   { kind = "source", reference = "userspace/glassesd/tests/handworld_test.c", result = "Taps on an arc stay taps, a 60 mm drag arrives as 58 mm, pinches with room between the fingers count." },
+  { kind = "source", reference = "userspace/apps/installer.m", result = "Copies files both ways: on 2026-12-28 200 MB went to Downloads and back unchanged at 35 MB/s, names with spaces and accents too; an existing file is refused, and an app's Documents folder is reached with the entitlement for app containers." },
 ]
 
 [[area]]

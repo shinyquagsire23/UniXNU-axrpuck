@@ -105,6 +105,22 @@ def main():
         for action in (install.OPEN, install.CLOSE, install.SHOT, install.LATEST, install.RECORD, install.RECORDED, install.LOGS, install.ROOM):
             (tmp / 'o').write_bytes(install.package(action, 'org.example.small'))
             assert read(tmp / 'o')[:2] == [str(action), '0']
+        # Files: the path follows the head, the file starts at 4096.
+        (tmp / 'f1').write_bytes(install.file_package(install.PUT, 'a film.mov', 5) + b'12345')
+        assert read(tmp / 'f1') == ['14', '0', '4096', '5', 'new']
+        (tmp / 'f1').write_bytes(install.file_package(install.PUT, 'a film.mov', 5, True) + b'1234')
+        assert read(tmp / 'f1') == ['invalid']
+        for action, path in ((install.GET, '/private/var/tmp/\u00fc'), (install.LIST, '')):
+            (tmp / 'f1').write_bytes(install.file_package(action, path))
+            assert read(tmp / 'f1')[:4] == [str(action), '0', '0', '0']
+        for wrong in ('../x', 'a/../b', 'x' * 1024, 'a\0b'):
+            refused(lambda: install.file_package(install.GET, wrong))
+        own = install.argparse.Namespace(of='org.example.small')
+        assert install.on_puck(own, 'x y') == 'app:org.example.small/Documents/x y' and install.on_puck(own, '') == 'app:org.example.small/Documents'
+        assert install.on_puck(own, '/private/var/x') == '/private/var/x' and install.on_puck(install.argparse.Namespace(of=None), 'x') == 'x'
+        assert 'empty' in refused(lambda: install.file_package(install.PUT, 'x', 0))
+        (tmp / 'file-00000009.bin').write_bytes(b'picture')
+        assert install.receive(tmp, 9, f'file pulled 7 {good}', tmp / 'shots', tmp / 'shots/a b') == tmp / 'shots/a b'
         tool = next(p for p in next((tmp / 'a/Payload').iterdir()).iterdir() if p.is_file() and install.inspect(p)[1])
         (tmp / 't').write_bytes(install.package(install.TOOL, 'arkitd', install.code_hashes(tool), tool.read_bytes()))
         assert read(tmp / 't')[:2] == ['5', '1']
@@ -122,6 +138,16 @@ def main():
         box, apps = uxbk.PackageBox(tmp / 'apps'), tmp / 'apps'
         number = install.offer(apps, body, 'Small.app')
         assert 'another app' in refused(lambda: install.offer(apps, body, 'Small.app'))
+
+        # A file goes behind the head without being read whole; the server gives out both as one.
+        (tmp / 'long').write_bytes(bytes(range(256)) * 9000)
+        front = install.file_package(install.PUT, 'long', 2304000)
+        number = install.offer(apps, front, 'long \u00fc', tmp / 'long') if not (apps / 'waiting.pkg').unlink() else 0
+        _, given, _, size, sha, _ = uxbk.PACKAGE_HEAD.unpack_from(box.read(uxbk.Request(uxbk.OP_PACKAGE, 1, 0, 0, 1))[1])
+        got = b''.join(box.read(uxbk.Request(uxbk.OP_PACKAGE, 1, given, at, 1))[1] for at in range((size + 511) // 512))[:size]
+        assert given == number and got == front + (tmp / 'long').read_bytes() and hashlib.sha256(got).digest() == sha
+        (apps / 'waiting.pkg').unlink()
+        number = install.offer(apps, body, 'Small.app')
 
         def puck():
             _, head = box.read(uxbk.Request(uxbk.OP_PACKAGE, 1, 0, 0, 1))
