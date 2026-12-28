@@ -48,6 +48,7 @@ evidence = [
   { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "First firmware boots, payload discovery and the Android chainload." },
   { kind = "source", reference = "proprietary-files.txt", result = "Names the optional radio and video processor files a user takes from their own puck; none is pinned or included." },
   { kind = "source", reference = "sources/README.md", result = "The firmware packages, the GPU driver, the older Metal driver, hardware video and the visionOS bluetoothd tools as patches on public revisions; fetch.py rebuilt the four that are commits from GitHub with the same trees as ours; the firmware packages came out the same files, its build from there has not been tried." },
+  { kind = "source", reference = "sources/Adreno830.patch", result = "Now with 64 GiB of GPU addresses: windows of 1 GiB for 55 apps. Dusklight, which stopped at its first buffers with 384 MiB, draws its title scene in tmp/v598-sway.img (2026-12-28). fetch.py makes the same tree." },
 ]
 
 [[area]]
@@ -329,7 +330,7 @@ evidence = [
 id = "packaging"
 status = "planned"
 components = []
-paths = ["scripts/package.sh", "scripts/patch-sandbox-collections.py", "package/.gitkeep"]
+paths = ["host/**", "scripts/package.sh", "scripts/patch-sandbox-collections.py", "package/.gitkeep"]
 inputs = ["Boot image: shim, firmware volume, Linux fallback and the compressed FAT payload."]
 configuration = ["The upstream bootimg path is not used: the ABL rejects boot.img ramdisks and vendor_boot must stay stock."]
 procedure = ["./unixnu build kernel payload -D ../UniXNU-axrpuck, then pack the payload into the kernel image."]
@@ -339,6 +340,7 @@ limits = ["The boot image packer and the USB block server live outside this repo
 next_action = ["Move the packer into this repository."]
 evidence = [
   { kind = "source", reference = "userspace/README.md", result = "Which programs the add-on carries, and how each is built; patch-sandbox-collections.py changed in a comment only." },
+  { kind = "source", reference = "host/README.md", result = "The scripts on the Mac that pack, start and drive an image, copied from the private workspace in which they built tmp/v599.img. No image has been built from a fresh clone of this repository." },
 ]
 
 [[area]]

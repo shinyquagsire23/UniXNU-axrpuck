@@ -1,0 +1,9 @@
+AccessibilityUIServer
+backboardd NATIVE_METAL_DISABLE_CAPTURE_SYNC=1
+RealityEnvironment
+royad NATIVE_METAL_DISABLE_CAPTURE_SYNC=1 NATIVE_METAL_DISABLE_HW_VSC=1
+wakeboardd NATIVE_METAL_DISABLE_CAPTURE_SYNC=1
+Photos NATIVE_METAL_WAIT_SHARED=1
+replayd
+videocodecd
+DusklightVision
