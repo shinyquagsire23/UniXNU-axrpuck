@@ -9,7 +9,8 @@ Hard rules (the puck has no EDL recovery; fastboot is the only way back):
 1. Android stays the default boot. Test images go through `fastboot boot` only. Never flash
    `boot`, `vendor_boot`, `init_boot`, `dtbo`, `vbmeta` or any firmware partition, and never
    change the GPT.
-2. The internal storage (UFS) is off by default (`ufs=0`). Only the `rawdump` and `testparti` extents
+2. The internal storage (UFS) is used by default since 2026-12-27 (`ufs=5`; `ufs=0` leaves it alone), but
+   nothing is written there unless `kArea` already holds Data; only `ufs=3` and `6` begin to write. Only the `rawdump` and `testparti` extents
    and `kArea` may be used. Reading was allowed on 2026-12-27, and writing to 64 MiB in the middle of
    `testparti` (`kWritten`, `ufs=3`), and the last 64 GiB of `userdata`, behind the end of Android's shrunken
    filesystem (`kArea`, `ufs=5` and `6`: visionOS's Data); another area needs a new decision. No other extent, no GPT, no RPMB, no flags,

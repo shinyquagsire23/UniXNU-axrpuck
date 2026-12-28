@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The internal storage (boot-arg ufs, off by default). It holds Android and there is no EDL recovery: see AGENTS.md, rule 2.
+// The internal storage (boot-arg ufs; without it 5). It holds Android and there is no EDL recovery: see AGENTS.md, rule 2.
 //
-//   ufs=0   (default) nothing is mapped or read
+//   ufs=0   nothing is mapped or read, all comes from the Mac
 //   ufs=1   a look: the power, clock, controller and IOMMU state the boot firmware left. No write to any register, no command
 //   ufs=2   then reads: takes over the idle controller as it is, wakes the link if the firmware left it in hibernate (NiobeUfs.h says which registers may be written) and reads the partition table and
 //           pieces of rawdump and testparti into its own memory. Nothing of it is offered to visionOS
 //   ufs=3   then the write test: a pattern into 64 MiB in the middle of testparti (kWritten), which must be empty or hold that pattern already, and back
 //   ufs=4   no tests: reads of visionOS's system partition are answered from the packed copy in rawdump, instead of by the Mac over USB. Before the disk
 //           appears, the copy's checksums and samples of it are compared with the Mac's; if anything differs, or later fails, the Mac answers as before
-//   ufs=5   as 4, and visionOS's Data partition lives in kArea, the 64 GiB behind the end of Android's filesystem: reads, writes and flushes. Without the two
+//   ufs=5   (default) as 4, and visionOS's Data partition lives in kArea, the 64 GiB behind the end of Android's filesystem: reads, writes and flushes. Without the two
 //           markers there the Mac's Data is used. With them the Mac's copy is old, so an error there is an error and is never answered by the Mac
 //   ufs=6   as 5, but without markers the Mac's Data is first copied there and read back
 //
@@ -470,7 +470,7 @@ bool prepareData(bool (*host)(uint64_t, uint32_t, void *), bool copy) {
     return there;
 }
 
-unsigned gMode;
+unsigned gMode = 5;            // without a packed system and without the markers it reads a few blocks, writes nothing and leaves all to the Mac
 
 void ufsThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "ufs");
@@ -494,8 +494,9 @@ extern "C" void axrpuck_ufs_start(void) {
 
 // ---- For the USB disk (QcomUsbBlockLocal.h)
 extern "C" bool qcom_usb_block_local_start(bool (*host)(uint64_t, uint32_t, void *)) {
-    unsigned mode = 0;
-    if (!PE_parse_boot_argn("ufs", &mode, sizeof mode) || mode < 4 || mode > 6) return false;
+    PE_parse_boot_argn("ufs", &gMode, sizeof gMode);
+    const unsigned mode = gMode;
+    if (mode < 4 || mode > 6) return false;
     gLock = IOLockAlloc();
     thread_t thread = nullptr;
     const uint64_t began = now();
