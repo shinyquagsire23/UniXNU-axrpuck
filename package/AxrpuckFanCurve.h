@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 // Deci-degrees C and percent. The fan always turns a little: it was never seen to start again by itself from a standstill.
-enum {AXRPUCK_FAN_COOL = 480, AXRPUCK_FAN_HOT = 780, AXRPUCK_FAN_LEAST = 25};
+// Worn and busy the hottest sensor is at 60 to 66 C and the board at 57: with 48 to 78 C the fan stood at 63 % then and the metal got very warm.
+enum {AXRPUCK_FAN_COOL = 420, AXRPUCK_FAN_HOT = 660, AXRPUCK_FAN_LEAST = 25};
 struct AxrpuckFan {int32_t smooth; int duty; int known;};
 
 static inline int axrpuck_fan_for(int32_t deci) {
