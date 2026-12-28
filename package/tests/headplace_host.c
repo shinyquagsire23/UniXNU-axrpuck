@@ -32,7 +32,7 @@ static void run(int felt, double *worst, double *speed, double *jump) {
     struct AxrpuckPlace s; double head[3], q[4], p[3], v[3], last[3] = {0}, lastTrue[3] = {0}, lastOut[3] = {0}, lost[3] = {0}, drift = 0.05; uint32_t count = 0;
     axrpuck_quat_rotate(kMount, kArm, head); memset(&s, 0xa5, sizeof s); s.past = past; axrpuck_place_reset(&s); CHECK(s.past == past && !s.known && !s.count && !s.lastNs); heading(0, q); *worst = *speed = *jump = 0;
     const uint64_t start = 5000000000ull; axrpuck_place_step(&s, &kGlasses, start, 0, q, p, v); CHECK(p[0] == 0 && p[1] == 0 && p[2] == 0 && s.known == 0);
-    struct AxrpuckPlaceResult none = {start, {1, 1, 1}, {1, 1, 1}, 1, 0, {0}}; axrpuck_place_result(&s, &none); CHECK(!s.known);
+    struct AxrpuckPlaceResult none = {start, {1, 1, 1}, {1, 1, 1}, 1, 0, {0}, {0}}; axrpuck_place_result(&s, &none); CHECK(!s.known);
     axrpuck_place_step(&s, &kGlasses, start, 0, q, p, v); CHECK(p[0] == 0 && v[0] == 0);
     for (int n = 1; n < 80000; ++n) {
         const double t = n * 0.001; const uint64_t ns = start + (uint64_t)n * 1000000; double tp[3], tv[3], ta[3]; float raw[3];
@@ -58,9 +58,9 @@ static void run(int felt, double *worst, double *speed, double *jump) {
     }
     CHECK(fabs(drift) < 0.002);
     for (int i = 0; i < 3; ++i) CHECK(fabs(p[i] - lost[i]) < 0.12 && v[i] == 0);      // the tracker stopped: it stands (the head still turns)
-    struct AxrpuckPlaceResult gone = {s.lastNs, {9, 9, 9}, {9, 9, 9}, 1, 0, {0}}; axrpuck_place_result(&s, &gone);
+    struct AxrpuckPlaceResult gone = {s.lastNs, {9, 9, 9}, {9, 9, 9}, 1, 0, {0}, {0}}; axrpuck_place_result(&s, &gone);
     axrpuck_place_step(&s, &kGlasses, s.lastNs + 1000000, 0, q, p, v); for (int i = 0; i < 3; ++i) CHECK(fabs(p[i] - last[i]) < 0.001);
-    struct AxrpuckPlaceResult back = {s.lastNs, {1, 0, 0}, {0, 0, 0}, 0, 1, {0}}; axrpuck_place_result(&s, &back);     // found again a metre away: glides
+    struct AxrpuckPlaceResult back = {s.lastNs, {1, 0, 0}, {0, 0, 0}, 0, 1, {0}, {0}}; axrpuck_place_result(&s, &back);     // found again a metre away: glides
     double was = p[0]; for (int n = 0; n < 1000; ++n) {
         if (n % 33 == 0) {back.ns = s.lastNs; axrpuck_place_result(&s, &back);}
         axrpuck_place_step(&s, &kGlasses, s.lastNs + 1000000, 0, q, p, v); CHECK(fabs(p[0] - was) < 0.03); was = p[0];

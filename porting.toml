@@ -178,6 +178,7 @@ evidence = [
   { kind = "source", reference = "package/tests/video_host.c", result = "Not input: the host test of area video, kept with the other tests." },
   { kind = "source", reference = "package/tests/smmu_host.cpp", result = "Not input: the host test of the translation bank of area video." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Not input: the host test of area wireless, kept with the other tests." },
+  { kind = "source", reference = "package/AxrpuckHeadTrack.h", result = "While the camera tracker holds the upright, the accelerometer no longer tilts the head; the tracker's own lean is corrected by at most 1.5 degrees a second. Checked on the host by headtrack_host.c and headplace_host.c and by a replay of recorded turns; not yet judged by a wearer." },
 ]
 
 [[area]]
@@ -308,6 +309,7 @@ evidence = [
   { kind = "source", reference = "userspace/glassesd/tests/handworld_test.c", result = "Taps on an arc stay taps, a 60 mm drag arrives as 58 mm, pinches with room between the fingers count." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "Copies files both ways: on 2026-12-28 200 MB went to Downloads and back unchanged at 35 MB/s, names with spaces and accents too; an existing file is refused, and an app's Documents folder is reached with the entitlement for app containers." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "A pushed file is moved from its end and cut off the received copy as it goes, so that it needs its room only once: 200 MB came back unchanged on 2026-12-28, at 58 MB/s." },
+  { kind = "source", reference = "userspace/glassesd/slamalign.h", result = "The lean between the tracker's upright and the kernel's, for the kernel to follow; tests/align_test.c. The tracker rests after 30 s off the head: on 2026-12-28 the load without a wearer fell from 39 to 14 percent, together with the lower clocks." },
 ]
 
 [[area]]

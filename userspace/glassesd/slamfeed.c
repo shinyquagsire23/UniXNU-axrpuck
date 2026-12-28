@@ -58,6 +58,8 @@ static void *track(void *unused) {
     memset(&align, 0, sizeof align);
     struct SlamStill still = {0};
     struct SlamRest rest = {0};
+    struct SlamUp up = {0};
+    double leaned = 0;      // the most since the last line in the log
     int wasWorn = -1;
     void *slam = NULL;
     uint64_t lastSample = 0, lastPicture = 0, lastResult = 0, told = 0;
@@ -70,7 +72,27 @@ static void *track(void *unused) {
     }
     struct AxrpuckCalibration glasses;      // glassesd asks them for it as soon as they are there
     say(calibrationGet(&glasses, 20) ? "tracking: with the glasses' own calibration" : "tracking: with the built-in calibration");
+    char args[1024] = "";
+    size_t length = sizeof args - 1;
+    const int test = !sysctlbyname("kern.bootargs", args, &length, NULL, 0) && strstr(args, "head-sway=") != NULL;     // a test without a wearer
     for (;;) {
+        // Off for half a minute: no pictures, no tracker and no hands, which took two of the five cores all night. The kernel keeps the head where it was.
+        if (!test && rest.off && !atomic_load(&worn) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - rest.off > SLAM_SLEEP_NS) {
+            const uint64_t when = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (slam) {
+                slam_close(slam);
+                slam = NULL;
+                slam_align_restart(&align);
+                const struct AxrpuckPlaceResult gone = {.ns = when};
+                place(&gone);
+            }
+            if (when - told > 10000000000ull) {
+                told = when;
+                say("tracking: resting, not worn: held");
+            }
+            usleep(50000);
+            continue;
+        }
         size_t size = bytes;
         if (sysctlbyname("kern.axrpuck_camera", data, &size, NULL, 0) || size != bytes || h->magic != AXRPUCK_CAMERA_MAGIC) {
             // No glasses, or no picture in half a second. After three seconds the tracker cannot go on from where it was.
@@ -119,6 +141,7 @@ static void *track(void *unused) {
             slam_align_restart(&align);
             memset(moment, 0, sizeof moment);
             memset(&still, 0, sizeof still);
+            memset(&up, 0, sizeof up);
             lastResult = lastSample = lastPicture = 0;
             if (!slam) {
                 snprintf(line, sizeof line, "tracking: the tracker does not start: %s", reason);
@@ -141,6 +164,7 @@ static void *track(void *unused) {
             correct(&glasses, &h->sample[i], gyro, accel);
             slam_imu(slam, (int64_t)lastSample, gyro, accel);
             slam_still_sample(&still, gyro, accel);
+            slam_up_sample(&up, accel);
         }
         if (lastPicture == UINT64_MAX) continue;    // starts over with the next picture
         lastPicture = h->ns;
@@ -174,13 +198,14 @@ static void *track(void *unused) {
                 say(line);
                 continue;
             }
+            const double off = slam_up_off(&up, pose.orientation, lastResult);
             for (int i = 0; i < kMoments; ++i) {
                 const float *const q = moment[i].q;
                 if (moment[i].ns != lastResult || (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0)) continue;
                 const double ours[4] = {q[0], q[1], q[2], q[3]};
                 struct SlamPlace at;
-                const int fit = slam_align(&align, &glasses, pose.position, pose.orientation, pose.velocity, ours, &at);
-                struct AxrpuckPlaceResult r = {.ns = lastResult, .valid = fit == 1};
+                const int fit = slam_align(&align, &glasses, pose.position, pose.orientation, pose.velocity, ours, off, &at);
+                struct AxrpuckPlaceResult r = {.ns = lastResult, .valid = fit != 1 ? 0 : at.upright ? 2 : 1};
                 struct SlamRecResult kept = {.type = 'R', .ns = lastResult, .now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), .fit = (int8_t)fit};
                 memcpy(kept.p, pose.position, sizeof kept.p);
                 memcpy(kept.q, pose.orientation, sizeof kept.q);
@@ -197,6 +222,8 @@ static void *track(void *unused) {
                     memcpy(r.v, at.v, sizeof r.v);
                     memcpy(r.accel, pose.accel_bias, sizeof r.accel);
                     r.yaw = at.yaw;
+                    memcpy(r.lean, at.lean, sizeof r.lean);
+                    leaned = fmax(leaned, hypot(at.lean[0], at.lean[1]));
                     ++results;
                     place(&r);
                 } else {
@@ -215,11 +242,12 @@ static void *track(void *unused) {
         if (now - told > 10000000000ull) {
             told = now;
             snprintf(line, sizeof line, "tracking: %u pictures, %u results (%u refused, %u dropped), %u restarts, %.1f ms a picture, result %.0f ms old, "
-                     "head at %.3f %.3f %.3f, light %.0f contrast %.1f noise %.1f%s%s", pictures, results, refused, slam ? pose.dropped : 0, restarts, slam ? (double)pose.ms_per_frame : 0,
+                     "head at %.3f %.3f %.3f, light %.0f contrast %.1f noise %.1f, upright off by at most %.1f degrees%s%s", pictures, results, refused, slam ? pose.dropped : 0, restarts, slam ? (double)pose.ms_per_frame : 0,
                      lastResult ? (now - lastResult) * 1e-6 : 0, align.head[0], align.head[1], align.head[2], slam ? (double)pose.mean : 0,
-                     slam ? (double)pose.contrast : 0, slam ? (double)pose.noise : 0, slam && pose.smoothed ? " (smoothed)" : "",
+                     slam ? (double)pose.contrast : 0, slam ? (double)pose.noise : 0, leaned * 57.3, slam && pose.smoothed ? " (smoothed)" : "",
                      !rest.off ? "" : rest.holds ? ", not worn: held" : ", not worn");
             say(line);
+            leaned = 0;
         }
     }
 }

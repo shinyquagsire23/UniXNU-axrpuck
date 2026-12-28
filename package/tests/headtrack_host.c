@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "AxrpuckHeadTrack.h"
 static const struct AxrpuckCalibration kGlasses = AXRPUCK_CALIBRATION_DEFAULT;
 static const double kMount[4] = {-0.0742642, 0.0417183, -0.0093446, 0.9963218};
@@ -23,8 +24,11 @@ static void run(struct AxrpuckHeadTrack *t, const double w[3], double seconds, d
         axrpuck_quat_rotate(inverse, world, up);
         axrpuck_quat_rotate(back, w, g);
         axrpuck_quat_rotate(back, up, a);
-        const float gf[3] = {(float)(g[0] + bias + noise(jitter)), (float)(g[1] - bias + noise(jitter)), (float)(g[2] + noise(jitter))};
-        const float af[3] = {(float)a[0], (float)a[1], (float)a[2]};
+        float gf[3], af[3];                 // as these glasses would say it, with what the factory measured to be wrong
+        for (int k = 0; k < 3; ++k) {
+            gf[k] = (float)((g[k] + (k == 0 ? bias : k == 1 ? -bias : 0) + noise(jitter)) / kGlasses.gyroScale[k] + kGlasses.gyroBias[k]);
+            af[k] = (float)(a[k] / kGlasses.accelScale[k] + kGlasses.accelBias[k]);
+        }
         ns += 500000;
         axrpuck_head_sample(t, &kGlasses, gf, af, ns);
     }
@@ -69,5 +73,17 @@ int main(void) {
     t.q[0] = sin(0.1); t.q[3] = cos(0.1);
     run(&t, none, 6, 0, 0.001);
     expect("11 degrees of wrong pitch after 6 s", apart(t.q, q), 0.05);
+    // Later the same is taken out without a visible swing, and not at all while the tracker says what is upright.
+    run(&t, none, 10, 0, 0.001);
+    const double half = 0.05, wrong[4] = {sin(half) * cos(0) , 0, 0, cos(half)};
+    memcpy(t.q, wrong, sizeof wrong);
+    memcpy(before, wrong, sizeof wrong);
+    run(&t, none, 1, 0, 0.001);
+    expect("one second of taking out 6 degrees later on", apart(t.q, before), 1.8);
+    if (apart(t.q, before) < 1) {puts("FAIL it takes nothing out"); ++failures;}
+    t.held = 1;
+    memcpy(before, t.q, sizeof before);
+    run(&t, none, 5, 0, 0.0001);
+    expect("held by the tracker", apart(t.q, before), 0.02);
     return failures != 0;
 }

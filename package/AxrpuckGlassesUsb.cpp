@@ -123,6 +123,7 @@ void track(const uint8_t *sample) {
             gCalibrationTaken = calibrations;
         }
     }
+    gHead.held = axrpuck_place_upright(&gPlace);
     axrpuck_head_sample(&gHead, &gCalibration, gyro, accel, le64(sample + 8));
     if (!gHead.seeded) return;
     const uint32_t results = __atomic_load_n(&gResultCount, __ATOMIC_ACQUIRE);
@@ -950,14 +951,14 @@ SYSCTL_PROC(_kern, OID_AUTO, axrpuck_room, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG
 // kern.axrpuck_place, written by the same program: an AxrpuckPlaceResult.
 static int glassesPlace SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
-    static_assert(sizeof(AxrpuckPlaceResult) == 96);
+    static_assert(sizeof(AxrpuckPlaceResult) == 112);
     if (proc_suser(req->p)) return EPERM;
     if (!req->newptr || req->newlen != sizeof(AxrpuckPlaceResult)) return EINVAL;
     AxrpuckPlaceResult result;
     const int error = SYSCTL_IN(req, &result, sizeof result);
     if (error) return error;
     // Numbers only, and within reason: a head does not move at 20 m/s, nor 1 km away. NaN fails every comparison.
-    bool good = result.yaw > -4 && result.yaw < 4;
+    bool good = result.yaw > -4 && result.yaw < 4 && result.lean[0] > -1 && result.lean[0] < 1 && result.lean[1] > -1 && result.lean[1] < 1;
     for (unsigned i = 0; i < 3; ++i) good = good && result.p[i] > -1000 && result.p[i] < 1000 && result.v[i] > -20 && result.v[i] < 20 &&
         result.accel[i] > -5 && result.accel[i] < 5;
     if (!good) return EINVAL;

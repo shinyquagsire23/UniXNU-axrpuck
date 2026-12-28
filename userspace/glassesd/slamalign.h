@@ -12,9 +12,16 @@ struct SlamAlign {
     int joined;
     double turn[4], shift[3];   // tracker's world (already Y up) to ours
     double head[3];             // the last place of the head's middle, for joining again
+    unsigned count;             // good results since it was joined
     unsigned odd;               // results in a row that cannot be
 };
-struct SlamPlace {double p[3], v[3], yaw;};
+struct SlamPlace {double p[3], v[3], yaw, lean[2]; int upright;};      // lean: AxrpuckPlaceResult's; upright: it can be trusted
+
+// Which way is up for the tracker, by the accelerometer over the last seconds, where the head's own movements cancel out. The kernel follows the
+// tracker's upright, so comparing the two would not show a tracker that tips over.
+struct SlamUp {double sum[3], up[3], seconds; unsigned samples; uint64_t ns;};
+static inline void slam_up_sample(struct SlamUp *u, const double accel[3]) {for (int i = 0; i < 3; ++i) u->sum[i] += accel[i]; ++u->samples;}
+
 
 static inline void slam_quat_mul(const double a[4], const double b[4], double o[4]) {
     const double r[4] = {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -35,10 +42,24 @@ static inline double slam_heading(const double q[4], double *tilt) {
     if (tilt) *tilt = 2 * asin(fmin(1, sqrt(q[0] * q[0] + q[2] * q[2])));
     return yaw;
 }
+// With each result: radians between the tracker's up (+Z) and gravity; 0 for the first two seconds.
+static inline double slam_up_off(struct SlamUp *u, const double q[4], uint64_t ns) {
+    double felt[3];
+    if (!u->samples) return 0;
+    for (int i = 0; i < 3; ++i) {felt[i] = u->sum[i] / u->samples; u->sum[i] = 0;}
+    u->samples = 0;
+    slam_quat_turn(q, felt, felt);
+    const double dt = u->ns && ns > u->ns ? fmin(0.2, (double)(ns - u->ns) * 1e-9) : 0;
+    u->ns = ns;
+    u->seconds += dt;
+    const double share = dt / fmin(3, fmax(dt, u->seconds) + 1e-9);
+    for (int i = 0; i < 3; ++i) u->up[i] += (felt[i] - u->up[i]) * fmin(1, share);
+    return u->seconds < 2 ? 0 : atan2(hypot(u->up[0], u->up[1]), u->up[2]);
+}
 // position, orientation (x y z w) and velocity from the tracker; ours: the kernel's orientation of the head at the same moment. 1: out is
 // good. 0: not joined yet, or this result cannot be. -1: it has been wrong for half a second; start the tracker over (slam_align_restart).
 static inline int slam_align(struct SlamAlign *a, const struct AxrpuckCalibration *glasses, const double position[3], const double orientation[4], const double velocity[3], const double ours[4],
-                             struct SlamPlace *out) {
+                             double off, struct SlamPlace *out) {
     static const double upright[4] = {-M_SQRT1_2, 0, 0, M_SQRT1_2};                             // Z up to Y up
     const double *const m = glasses->mount, unmount[4] = {-m[0], -m[1], -m[2], m[3]};           // head axes to IMU axes
     const double *const arm = glasses->arm;                                                     // IMU to the head's middle, IMU axes
@@ -59,8 +80,9 @@ static inline int slam_align(struct SlamAlign *a, const struct AxrpuckCalibratio
     slam_quat_mul(head, back, apart);
     slam_heading(apart, &tilt);
     for (int i = 0; i < 3; ++i) speed += v[i] * v[i];
-    // Both feel the same gravity: more than 8 degrees between their verticals, or a head at 6 m/s, is a tracker that lost its way.
-    if (tilt > 0.14 || speed > 36) return ++a->odd >= 15 ? -1 : 0;
+    // Both feel the same gravity: more than 8 degrees between their verticals, or from what the accelerometer says (off: slam_up_off), or a head at 6 m/s,
+    // is a tracker that lost its way.
+    if (tilt > 0.14 || !(off < 0.14) || speed > 36) return ++a->odd >= 15 ? -1 : 0;
     a->odd = 0;
     if (!a->joined) {
         slam_quat_mul(ours, forth, apart);
@@ -74,11 +96,20 @@ static inline int slam_align(struct SlamAlign *a, const struct AxrpuckCalibratio
         slam_quat_turn(q, arm, reach);
         for (int i = 0; i < 3; ++i) {a->shift[i] = a->head[i] - p[i] - reach[i]; p[i] += a->shift[i];}
         a->joined = 1;
+        a->count = 0;
     }
     slam_quat_turn(q, arm, reach);
     for (int i = 0; i < 3; ++i) {out->p[i] = p[i]; out->v[i] = v[i]; a->head[i] = p[i] + reach[i];}
     slam_quat_mul(head, back, apart);
     out->yaw = slam_heading(apart, NULL);
+    // What is left without the heading, as a small turn about the world's axes. Its first two seconds the tracker is still finding out.
+    const double c = cos(out->yaw / 2), s = sin(out->yaw / 2), level[4] = {0, -s, 0, c};
+    double lean[4];
+    slam_quat_mul(apart, level, lean);
+    const double sign = lean[3] < 0 ? -2 : 2;
+    out->lean[0] = sign * lean[0];
+    out->lean[1] = sign * lean[2];
+    out->upright = ++a->count > 60;
     return 1;
 }
 static inline void slam_align_restart(struct SlamAlign *a) {a->joined = 0; a->odd = 0;}
@@ -92,6 +123,7 @@ struct SlamRest {
     int holds;
 };
 #define SLAM_REST_NS 10000000000ull  // off for a moment only: nothing changes
+#define SLAM_SLEEP_NS 30000000000ull // off for so long: the tracker stops (slamfeed.c)
 static inline void slam_rest_place(struct SlamRest *r, const double head[3], uint64_t ns) {
     if (r->off || ns - r->looked < 1000000000) return;
     r->looked = ns;

@@ -12,7 +12,9 @@ struct AxrpuckHeadTrack {
     double bias[3], last[3];
     uint64_t lastNs;
     double still, level;    // seconds the head has been still, and quiet enough to trust gravity
+    double age;             // seconds since the start
     int seeded;
+    int held;               // set by the caller: the camera tracker says what is upright (AxrpuckHeadPlace.h)
 };
 
 static inline double axrpuck_sqrt(double v) {
@@ -61,8 +63,11 @@ static inline void axrpuck_head_reset(struct AxrpuckHeadTrack *t) {
 // One sample as the glasses send it: rad/s, m/s^2, their clock in ns.
 static inline void axrpuck_head_sample(struct AxrpuckHeadTrack *t, const struct AxrpuckCalibration *glasses, const float gyroRaw[3], const float accelRaw[3], uint64_t ns) {
     // The IMU sits in the temple, tilted against the displays by the frame's design.
-    const double g[3] = {gyroRaw[0], gyroRaw[1], gyroRaw[2]}, a[3] = {accelRaw[0], accelRaw[1], accelRaw[2]};
-    double gyro[3], accel[3];
+    double g[3], a[3], gyro[3], accel[3];
+    for (int i = 0; i < 3; ++i) {
+        g[i] = (gyroRaw[i] - glasses->gyroBias[i]) * glasses->gyroScale[i];
+        a[i] = (accelRaw[i] - glasses->accelBias[i]) * glasses->accelScale[i];
+    }
     axrpuck_quat_rotate(glasses->mount, g, gyro);
     axrpuck_quat_rotate(glasses->mount, a, accel);
     const double gravity = axrpuck_length(accel);
@@ -86,6 +91,7 @@ static inline void axrpuck_head_sample(struct AxrpuckHeadTrack *t, const struct 
         for (int i = 0; i < 3; ++i) t->last[i] = gyro[i];
         t->still = t->level = 0;
     }
+    t->age += dt;
     // The bias, after 0.6 s without motion: at most 0.7 degrees a second.
     const double step[3] = {gyro[0] - t->last[0], gyro[1] - t->last[1], gyro[2] - t->last[2]};
     t->still = axrpuck_length(gyro) < 0.025 && axrpuck_length(step) < 0.012 && axrpuck_fabs(gravity - 9.80665) < 0.25 ? t->still + dt : 0;
@@ -107,12 +113,13 @@ static inline void axrpuck_head_sample(struct AxrpuckHeadTrack *t, const struct 
     axrpuck_quat_normalize(t->q);
     // Gravity levels pitch and roll, never yaw, and only while the head is quiet: a turning head feels more than gravity.
     t->level = axrpuck_length(rate) < 0.08 && axrpuck_fabs(gravity - 9.80665) < 0.35 ? t->level + dt : 0;
-    if (t->level >= 0.25) {
+    if (t->level >= 0.25 && !t->held) {
         double up[3];
         axrpuck_quat_rotate(t->q, accel, up);
-        double k = 1.8 * dt / gravity;      // the error's sine, 1.8 of it a second, at most 0.35 rad/s
+        // The error's sine, 1.8 of it a second and at most 0.35 rad/s as it starts. Later nobody is to see the world swing: a third of that, 1.7 degrees a second.
+        const double gain = t->age < 10 ? 1.8 : 0.6, most = t->age < 10 ? 0.35 : 0.03;
         const double error = axrpuck_sqrt(up[0] * up[0] + up[2] * up[2]) / gravity;
-        if (error * 1.8 > 0.35) k *= 0.35 / (error * 1.8);
+        const double k = (error * gain > most ? most / error : gain) * dt / gravity;
         const double fix[3] = {-up[2] * k, 0, up[0] * k};
         axrpuck_quat_small(fix, delta);
         axrpuck_quat_multiply(delta, t->q, t->q);

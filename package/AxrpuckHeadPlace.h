@@ -9,8 +9,10 @@
 
 // One result, as the tracking program writes it to kern.axrpuck_place: the IMU's place and speed in our world at ns, by how much our
 // heading at that time was behind the tracker's (radians about +Y), and what the accelerometer reads too much (its own axes, after the
-// factory's correction). valid 0: it lost its way; the head stays where it was.
-struct AxrpuckPlaceResult {uint64_t ns; double p[3], v[3], yaw; uint64_t valid; double accel[3];};
+// factory's correction). valid 0: it lost its way; the head stays where it was. 2: lean counts as well, by how much our upright was off
+// the tracker's (radians about +X and +Z). It weighs the accelerometer against what the cameras see for as long as it runs; ours alone took
+// a second of a quiet head for that, and swung the world back within another one after a turn.
+struct AxrpuckPlaceResult {uint64_t ns; double p[3], v[3], yaw; uint64_t valid; double accel[3], lean[2];};
 // Speed and way from the accelerometer alone, added up since the start. Only differences over a fraction of a second mean anything.
 struct AxrpuckPlaceFelt {uint64_t ns; double v[3], x[3];};
 struct AxrpuckPlace {
@@ -34,6 +36,8 @@ static inline void axrpuck_place_accel(const struct AxrpuckCalibration *glasses,
     for (int i = 0; i < 3; ++i) out[i] = (raw[i] - glasses->accelBias[i]) * glasses->accelScale[i];
 }
 
+// Does the tracker keep the head upright? Then gravity by itself does not (AxrpuckHeadTrack.held).
+static inline int axrpuck_place_upright(const struct AxrpuckPlace *s) {return s->moving && s->at.valid == 2;}
 // Everything from the start, but with the memory for what was felt: v275 to v278 lost it here and went on by speed alone.
 static inline void axrpuck_place_reset(struct AxrpuckPlace *s) {
     struct AxrpuckPlaceFelt *const past = s->past;
@@ -67,6 +71,7 @@ static inline void axrpuck_place_result(struct AxrpuckPlace *s, const struct Axr
     if (!r->valid) {
         for (int i = 0; i < 3; ++i) {s->place[i] = shown[i]; s->error[i] = 0;}
         s->at.yaw = 0;
+        s->at.valid = 0;
         s->moving = 0;
         return;
     }
@@ -113,7 +118,10 @@ static inline void axrpuck_place_step(struct AxrpuckPlace *s, const struct Axrpu
         double rate = 0.5 * s->at.yaw;
         if (rate > 0.0105) rate = 0.0105;
         if (rate < -0.0105) rate = -0.0105;
-        const double turn[3] = {0, rate * dt, 0};
+        double turn[3] = {0, rate * dt, 0};
+        // The upright the same way, all of what is missing a second and at most 1.5 degrees.
+        const double lean = s->at.valid == 2 ? axrpuck_sqrt(s->at.lean[0] * s->at.lean[0] + s->at.lean[1] * s->at.lean[1]) : 0;
+        if (lean > 0) for (int i = 0; i < 2; ++i) turn[2 * i] = s->at.lean[i] * (lean > 0.026 ? 0.026 / lean : 1) * dt;
         double delta[4];
         axrpuck_quat_small(turn, delta);
         axrpuck_quat_multiply(delta, q, q);
