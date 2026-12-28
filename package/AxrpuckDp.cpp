@@ -1294,8 +1294,10 @@ uint32_t gCutUs, gLeast = ~0u;      // dp-cut: the flush comes so long after a r
 // needs 3 to 4: handed in after the flush above, a picture is a refresh late and the next one is not started at all. Measured at 90 Hz:
 // the menu has every refresh from 3.5 ms on, 45 a second below 1; Joshua Tree about 75 from 3 on. At 72 Hz (2026-12-25) the menu over a
 // window: 91 % of the refreshes with 5 ms, 98 % with 6, all of them from 7 on, and the time from pose to light stays the same. 0 stands
-// for 7.5 ms at refreshes of 13 ms and more, 5 ms at shorter ones. wb-early=<us>; wb-sweep=1 tries 3 to
-// 9 ms, 10 seconds each at 72 Hz, and tells what they give.
+// for 7.5 ms at refreshes of 13 ms and more, 5 ms at shorter ones. wb-early=<us>; wb-sweep=1 tries 5 to
+// 13 ms, 10 seconds each at 72 Hz, and tells what they give.
+// It does not help where backboardd's own passes are long: a film in full screen with Joshua Tree around it gets 57 of 72 with 8 to 12 ms alike
+// (2026-12-28), because the GPU cannot leave a job for the compositor's.
 uint32_t gEarlyUs = 0;
 void earlySweep() {
     static uint32_t on, refreshes, flips, step;
@@ -1303,7 +1305,7 @@ void earlySweep() {
     if (!read) {
         PE_parse_boot_argn("wb-early", &gEarlyUs, sizeof gEarlyUs);
         PE_parse_boot_argn("wb-sweep", &on, sizeof on);
-        if (on) gEarlyUs = 3000;
+        if (on) gEarlyUs = 5000;
         else if (!gEarlyUs) gEarlyUs = axrpuck_dp_period(gPicture) >= 13000000 ? 7500 : 5000;
         read = true;
     }
@@ -1316,8 +1318,8 @@ void earlySweep() {
     printf("axrpuck dp: deadline %u us early: %u pictures in 600 refreshes, %u us from pose to light; handed in at %llu us, least left %u us\n",
            gEarlyUs, gFlips - flips, axrpuck_glasses_lag_us(), gInto[0].us / (gInto[0].count ? gInto[0].count : 1), gLeast);
     refreshes = 0;
-    step = (step + 1) % 13;
-    __atomic_store_n(&gEarlyUs, 3000 + step * 500, __ATOMIC_RELEASE);
+    step = (step + 1) % 9;
+    __atomic_store_n(&gEarlyUs, 5000 + step * 1000, __ATOMIC_RELEASE);
 }
 void poseThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dp-pose");

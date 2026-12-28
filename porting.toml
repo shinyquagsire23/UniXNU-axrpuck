@@ -156,6 +156,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "Black for want of use, visionOS is told a sixth of the refreshes, 12 a second." },
   { kind = "source", reference = "xr/AxrpuckXr.c", result = "Says every ten seconds how many pictures of a layer had no known head pose, if there were any." },
   { kind = "source", reference = "xr/AxrpuckMove.h", result = "Screenshots and recordings have the drawn hands too, and what is black in them lets the room's picture through. Seen on 2026-12-28 with a made-up hand in a screenshot, in the same shape as on the display; xr/tests/HandsPicture.m checks it on the Mac." },
+  { kind = "source", reference = "package/AxrpuckDp.cpp", result = "wb-sweep=1 tries 5 to 13 ms. On 2026-12-28 a film in full screen with an environment around it reached 57 of 72 pictures a second at 8 to 12 ms alike, the same film in its window up to 72: the compositor waits for the long passes of backboardd, which drew about 21 pictures a second." },
 ]
 
 [[area]]
