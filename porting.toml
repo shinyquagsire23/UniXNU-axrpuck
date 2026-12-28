@@ -28,6 +28,7 @@ evidence = [
   { kind = "source", reference = "board.toml", result = "Component, archive, prelink and identity selection." },
   { kind = "source", reference = "scripts/patch-sandbox-collections.py", result = "Replaces the sandbox profile collections with 24N124's." },
   { kind = "source", reference = "configs/axrpuck_defconfig", result = "A kernel build from an empty output tree passed under visionos-27.2.1-24N124 on 2026-12-22, without warnings in the kernel passes' output." },
+  { kind = "source", reference = "patches/xnu-12377/niobe-arkitd.patch", result = "com.apple.fairplayd.H2 is switched off beside arkitd: it cannot start here, and callers waited for it without end. On 2026-12-28 Freeform and the App Store opened with it off (v577)." },
 ]
 
 [[area]]

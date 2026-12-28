@@ -1,5 +1,7 @@
 niobe-arkitd.patch: launchd starts com.apple.arkitd only where the image's add-on brings a program for it (tools/arkitd). Apple's own waits
-for cameras this board lacks and keeps backboardd waiting; so, without one, the job is off (niobe-launchd-disable.patch).
+for cameras this board lacks and keeps backboardd waiting; so, without one, the job is off (niobe-launchd-disable.patch). com.apple.fairplayd.H2
+is off, too: without its kernel extension it exits before it reads its port, launchd keeps the requests, and Freeform, the App Store, appstored and
+storekitd waited for an answer for ever (2026-12-28). With the job off they get an error at once.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
@@ -48,7 +50,7 @@ for cameras this board lacks and keeps backboardd waiting; so, without one, the 
 +	static const char arkit[] = "com.apple.arkitd";
 +	const int own_arkit = niobe_addon_brings("tools/arkitd");
 +	printf("niobe bridge: %s\n", own_arkit ? "own arkitd, on" : "no arkitd");
-+	if (strlcat(arg, ",com.apple.arkitd", sizeof(arg)) >= sizeof(arg)) {
++	if (strlcat(arg, ",com.apple.arkitd,com.apple.fairplayd.H2", sizeof(arg)) >= sizeof(arg)) {
 +		printf("niobe bridge: launchd disable: too many labels\n");
  		return;
  	}
