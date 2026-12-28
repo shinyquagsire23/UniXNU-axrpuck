@@ -10,10 +10,11 @@ Hard rules (the puck has no EDL recovery; fastboot is the only way back):
    `boot`, `vendor_boot`, `init_boot`, `dtbo`, `vbmeta` or any firmware partition, and never
    change the GPT.
 2. The internal storage (UFS) is off by default (`ufs=0`). Only the `rawdump` and `testparti` extents
-   may be used for tests. Reading was allowed on 2026-12-27, and writing to 64 MiB in the middle of
-   `testparti` (`kWritten`, `ufs=3`); a larger or another area needs a new decision. No other extent, no GPT, no RPMB, no flags,
-   attributes or descriptors of the storage chip are ever written. (The one request
-   that is not a question wakes the chip from power-down.) The driver
+   and `kArea` may be used. Reading was allowed on 2026-12-27, and writing to 64 MiB in the middle of
+   `testparti` (`kWritten`, `ufs=3`), and the last 64 GiB of `userdata`, behind the end of Android's shrunken
+   filesystem (`kArea`, `ufs=5` and `6`: visionOS's Data); another area needs a new decision. No other extent, no GPT, no RPMB, no flags,
+   attributes or descriptors of the storage chip are ever written. (Besides reads and writes,
+   one request wakes the chip from power-down and one empties its write cache.) The driver
    (`package/AxrpuckUfs.cpp`) holds no code for a command it may not send.
 3. No writes to PMIC, SPMI or QFPROM without a reviewed reason. SCM calls are allowed when their effect is known:
    name the Linux/KGSL caller and say what the call changes and whether it lasts past a reset (user, 2026-12-16). That

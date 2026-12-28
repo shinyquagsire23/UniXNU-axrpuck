@@ -40,6 +40,7 @@ constexpr bool asleep(uint32_t command, uint32_t arg2) {return (command & 0xff) 
 constexpr bool wokeWell(uint32_t hcs) {return (hcs >> 8 & 7) == 1 && (hcs & 0xf) == 0xf;}   // power mode change: done, local
 constexpr uint32_t kHcsReady = 0xf;             // device present, both lists ready, link commands ready
 constexpr uint32_t kIsFatal = 0x00071804;       // errors of the link, device, protocol, controller, bus and encryption (UE DFES UTPES HCFES SBFES CEFES)
+constexpr uint32_t kIsLinkError = 1u << 2;       // UE alone, with a good answer: the link has repeated a damaged frame
 constexpr bool adoptable(uint32_t hce, uint32_t hcs, uint32_t is, uint32_t doorbell, uint32_t tmDoorbell) {
     return (hce & 1) && (hcs & kHcsReady) == kHcsReady && !(is & kIsFatal) && !doorbell && !tmDoorbell;
 }
@@ -49,14 +50,21 @@ constexpr uint32_t kBlock = 4096, kUnitBlocks = 121774080, kMostBlocks = 256;
 struct Extent {const char *name; uint32_t first, blocks;};
 constexpr Extent kTable = {"partition table", 0, 6};
 constexpr Extent kExtents[] = {{"rawdump", 4219432, 4325376}, {"testparti", 8544808, 1048576}};
+constexpr Extent kUserdata = {"userdata", 9593384, 112180691};                               // Android's; only its place is compared
+// The last 64 GiB of userdata, behind the end of Android's filesystem (made smaller on 2026-12-27: 95403475 blocks). Nothing but this driver uses them.
+constexpr Extent kArea = {"ours in userdata", 9593384 + 95403475, 16777216};
 constexpr bool inside(const Extent &e, uint32_t lba, uint32_t blocks) {return blocks && lba >= e.first && blocks <= e.blocks && lba - e.first <= e.blocks - blocks;}
 constexpr bool mayRead(uint32_t lba, uint32_t blocks) {
-    return blocks <= kMostBlocks && (inside(kTable, lba, blocks) || inside(kExtents[0], lba, blocks) || inside(kExtents[1], lba, blocks));
+    return blocks <= kMostBlocks && (inside(kTable, lba, blocks) || inside(kExtents[0], lba, blocks) || inside(kExtents[1], lba, blocks) || inside(kArea, lba, blocks));
 }
+static_assert(inside(kUserdata, kArea.first, kArea.blocks) && kArea.first + kArea.blocks == kUserdata.first + kUserdata.blocks, "the end of userdata");
 
-// The only blocks that are ever written (ufs=3; the user's yes of 2026-12-27): 64 MiB in the middle of testparti, with the pattern below.
+// The only blocks that are ever written (the user's yes of 2026-12-27 for each): 64 MiB in the middle of testparti with the pattern below (ufs=3), and
+// kArea (ufs=5 and 6). One of them at a time: `out` says which.
 constexpr Extent kWritten = {"write test", 8544808 + 524288, 16384};
-constexpr bool mayWrite(uint32_t lba, uint32_t blocks) {return blocks <= kMostBlocks && inside(kWritten, lba, blocks) && inside(kExtents[1], lba, blocks);}
+constexpr bool mayWrite(const Extent &out, uint32_t lba, uint32_t blocks) {
+    return blocks <= kMostBlocks && inside(out, lba, blocks) && ((inside(kWritten, lba, blocks) && inside(kExtents[1], lba, blocks)) || inside(kArea, lba, blocks));
+}
 // The pattern: 512 words a block, each from its own place on the disk, so that a block in a wrong place or an old one is seen (splitmix64).
 constexpr uint64_t patternWord(uint32_t lba, uint32_t word) {
     uint64_t z = ((uint64_t(lba) << 9 | word) + 1) * 0x9e3779b97f4a7c15ull;
@@ -72,7 +80,8 @@ constexpr uint32_t kPiece = 128u << 10, kResponseBytes = 512;
 // the device unit, as Linux sends it (ufshcd_set_dev_pwr_mode): the present power state only, no stored data and no setting; gone with a reset.
 constexpr uint8_t kDeviceUnit = 0xd0;
 constexpr uint32_t kActive = 0x11, kPowerDown = 0x33;
-enum class Ask : uint8_t {Ping, PowerMode, Ready, Capacity, Read, Wake, Write};
+// Write is with FUA: done means on the medium. WriteBack may stay in the chip's cache until Flush (SYNCHRONIZE CACHE, the whole unit).
+enum class Ask : uint8_t {Ping, PowerMode, Ready, Capacity, Read, Wake, Write, WriteBack, Flush};
 
 inline void be32(uint8_t *at, uint32_t v) {at[0] = uint8_t(v >> 24); at[1] = uint8_t(v >> 16); at[2] = uint8_t(v >> 8); at[3] = uint8_t(v);}
 inline uint32_t be32(const uint8_t *at) {return uint32_t(at[0]) << 24 | uint32_t(at[1]) << 16 | uint32_t(at[2]) << 8 | at[3];}
@@ -93,15 +102,17 @@ inline uint32_t build(uint8_t *list, uint8_t *command, Ask ask, uint32_t lba, ui
             command[0] = 0x01; command[16] = 0x28; be32(command + 18, lba); command[23] = uint8_t(blocks >> 8); command[24] = uint8_t(blocks);
             bytes = blocks * kBlock;
             break;
-        case Ask::Write:                                                                     // with FUA: done means on the medium, no flush is needed
-            if (!mayWrite(lba, blocks)) return ~0u;
-            command[0] = 0x01; command[16] = 0x2a; command[17] = 0x08; be32(command + 18, lba); command[23] = uint8_t(blocks >> 8); command[24] = uint8_t(blocks);
+        case Ask::Write:
+        case Ask::WriteBack:
+            if (!mayWrite(kWritten, lba, blocks) && !mayWrite(kArea, lba, blocks)) return ~0u;
+            command[0] = 0x01; command[16] = 0x2a; command[17] = ask == Ask::Write ? 0x08 : 0; be32(command + 18, lba); command[23] = uint8_t(blocks >> 8); command[24] = uint8_t(blocks);
             bytes = blocks * kBlock;
             break;
+        case Ask::Flush: command[0] = 0x01; command[16] = 0x35; break;
         case Ask::Wake: command[0] = 0x01; command[2] = kDeviceUnit; command[16] = 0x1b; command[20] = 0x10; break;
         default: return ~0u;
     }
-    const bool out = ask == Ask::Write;
+    const bool out = ask == Ask::Write || ask == Ask::WriteBack;
     if (bytes) {command[1] = out ? 0x20 : 0x40; be32(command + 12, bytes);}
     uint32_t pointers = 0;
     for (uint32_t at = 0; at < bytes; at += kPiece, ++pointers) {
@@ -117,12 +128,12 @@ inline uint32_t build(uint8_t *list, uint8_t *command, Ask ask, uint32_t lba, ui
     return bytes;
 }
 
-// Reads the finished bytes again, not knowing what was meant: true only for one of the requests above. Data goes out only with `writes`, for a write
-// into kWritten; without it a write is refused like any unknown request.
-inline bool harmless(const uint8_t *list, const uint8_t *command, bool writes = false) {
+// Reads the finished bytes again, not knowing what was meant: true only for one of the requests above. Data goes out only with `area`, for a write
+// into it; without it a write and a flush are refused like any unknown request.
+inline bool harmless(const uint8_t *list, const uint8_t *command, const Extent *area = nullptr) {
     const uint32_t word = le32(list), pointers = le32(list + 28) & 0xffff;
     const bool in = word == (1u << 28 | 2u << 25);
-    const bool out = writes && word == (1u << 28 | 1u << 25);
+    const bool out = area && word == (1u << 28 | 1u << 25);
     if (!in && !out && word != 1u << 28) return false;                                       // nothing else, no encryption
     if (out != (command[0] == 0x01 && command[16] == 0x2a)) return false;
     if (le32(list + 4) || le32(list + 12) || le32(list + 16) != kBus + kCommandAt || le32(list + 20) || le32(list + 24) != (kResponseBytes / 4 | (kResponseAt / 4) << 16) ||
@@ -142,7 +153,8 @@ inline bool harmless(const uint8_t *list, const uint8_t *command, bool writes = 
         else if (command[16] == 0x1b) {if (in || bytes || command[17] || command[18] || command[19] || command[20] != 0x10) return false; zeroFrom = 21;}
         else if (command[16] == 0x25) {if (!in || bytes != 8) return false; zeroFrom = 17;}
         else if (command[16] == 0x28) {if (!in || command[17] || command[22] || !mayRead(lba, blocks) || bytes != blocks * kBlock) return false; zeroFrom = 25;}
-        else if (command[16] == 0x2a) {if (!out || command[17] != 0x08 || command[22] || !mayWrite(lba, blocks) || bytes != blocks * kBlock) return false; zeroFrom = 25;}
+        else if (command[16] == 0x35) {if (!area || in || out || bytes) return false; zeroFrom = 17;}
+        else if (command[16] == 0x2a) {if (!out || (command[17] && command[17] != 0x08) || command[22] || !mayWrite(*area, lba, blocks) || bytes != blocks * kBlock) return false; zeroFrom = 25;}
         else return false;
     } else return false;
     for (uint32_t i = 6; i < 12; ++i) if (command[i]) return false;
@@ -203,8 +215,46 @@ inline uint32_t place(const Packed &p, const uint32_t *map, uint32_t block, uint
     return at < p.stored ? kExtents[0].first + p.dataBlock + at * kPieceBlocks + block % kPieceBlocks : 0;
 }
 
+// ---- visionOS's Data partition in kArea, block for block from kDataFirst on. A marker in the first and in the last block of kArea says that it is there and
+// complete. Android formats or discards the area only with a factory reset, and then the markers are gone. Its own superblock says nothing here: Android encrypts it.
+constexpr uint64_t kDataSector = 34850816;       // on the host's disk
+constexpr uint32_t kDataFirst = 104996864, kDataBlocks = 4194304, kMarkers[] = {kArea.first, kArea.first + kArea.blocks - 1};
+static_assert(kDataFirst % kPieceBlocks == 0 && kDataFirst > kMarkers[0] && kDataFirst + kDataBlocks <= kMarkers[1], "Data between the markers");
+constexpr uint64_t kDataSectors = uint64_t(kDataBlocks) * 8;
+constexpr bool inData(uint64_t sector, uint64_t count) {
+    return count && sector >= kDataSector && count <= kDataSectors && sector - kDataSector <= kDataSectors - count;
+}
+constexpr bool touchesData(uint64_t sector, uint64_t count) {return sector < kDataSector + kDataSectors && sector + count > kDataSector;}
+// `guid`: the partition's own on the host's disk.
+inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false);
+inline void makeMarker(uint8_t *b, const uint8_t *guid) {
+    static const char magic[] = "AXRPDATA";
+    for (uint32_t i = 0; i < kBlock; ++i) b[i] = 0;
+    for (unsigned i = 0; i < 8; ++i) b[i] = uint8_t(magic[i]);
+    le32(b + 8, 1); le32(b + 12, kArea.first); le32(b + 16, kArea.blocks); le32(b + 20, kDataFirst); le32(b + 24, kDataBlocks);
+    for (unsigned i = 0; i < 16; ++i) b[32 + i] = guid[i];
+    le32(b + 64, crc32(b, 64));
+}
+inline bool isMarker(const uint8_t *b, const uint8_t *guid) {
+    static uint8_t want[kBlock];                                                             // one caller, before the disk exists
+    makeMarker(want, guid);
+    for (uint32_t i = 0; i < kBlock; ++i) if (b[i] != want[i]) return false;
+    return true;
+}
+// The second entry of the host disk's table (sectors 0 to 33): Data, where it is expected. *guid points into it.
+inline bool hostData(const uint8_t *sectors, const uint8_t **guid) {
+    const uint8_t *h = sectors + 512, *e = sectors + 1024 + 128;
+    *guid = e + 16;
+    return le32(h) == 0x20494645 && le32(h + 4) == 0x54524150 && le64(h + 72) == 2 && le32(h + 84) == 128 && le64(e + 32) == kDataSector && le64(e + 40) == kDataSector + kDataSectors - 1;
+}
+// A sum over 8-byte words that depends on their order; for comparing what was written with what comes back.
+inline uint64_t mix(uint64_t h, const uint64_t *w, uint32_t words) {
+    for (uint32_t i = 0; i < words; ++i) {h = (h ^ w[i]) * 0x9e3779b97f4a7c15ull; h ^= h >> 29;}
+    return h;
+}
+
 // ---- The partition table, blocks 0 to 5 as read.
-inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false) {   // a header's own checksum counts as zero
+inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header) {   // a header's own checksum counts as zero
     uint32_t crc = ~0u;
     for (uint32_t i = 0; i < bytes; ++i) {
         crc ^= header && i >= 16 && i < 20 ? 0u : data[i];
@@ -212,7 +262,7 @@ inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false) 
     }
     return ~crc;
 }
-// 0 when both checksums are right and rawdump and testparti lie exactly where kExtents has them; else what is wrong.
+// 0 when both checksums are right and rawdump, testparti and userdata lie exactly where they are expected; else what is wrong.
 inline unsigned checkTable(const uint8_t *table) {
     const uint8_t *h = table + kBlock;
     const uint32_t size = le32(h + 12), count = le32(h + 80);
@@ -220,7 +270,8 @@ inline unsigned checkTable(const uint8_t *table) {
     if (crc32(h, size, true) != le32(h + 16)) return 2;
     if (le64(h + 24) != 1 || le64(h + 32) != kUnitBlocks - 1 || le64(h + 72) != 2 || le32(h + 84) != 128 || !count || count > 128) return 3;
     if (crc32(table + 2 * kBlock, count * 128) != le32(h + 88)) return 4;
-    for (const Extent &e : kExtents) {
+    const Extent known[] = {kExtents[0], kExtents[1], kUserdata};
+    for (const Extent &e : known) {
         unsigned found = 0;
         for (uint32_t i = 0; i < count; ++i) {
             const uint8_t *entry = table + 2 * kBlock + 128 * i;

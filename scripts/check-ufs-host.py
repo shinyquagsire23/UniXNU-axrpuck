@@ -3,12 +3,12 @@
 
 1. The register addresses against the puck's live device tree and the vendor's gcc-niobe.c (skipped with a notice when a file is absent).
 2. When the controller may be read.
-3. The requests: the seven that exist pass, the write only in its own mode and area the last check before the doorbell, everything else does not: each other opcode, data going out, encryption,
-   another unit, every single changed bit, blocks outside the partition table, rawdump and testparti.
-   Without that mode all of this is refused for every write, too.
+3. The requests: those that exist pass, writes and the flush only with an area open and into that one, by the last check before the doorbell, everything else does not: each other opcode, data going out, encryption,
+   another unit, every single changed bit, blocks outside the partition table, rawdump, testparti and
+   the last 64 GiB of userdata. Data's place there, its markers and its place on the Mac's disk.
    The packed system partition: its header, its map and which reads of the disk it may answer.
 4. The partition table check, on a made-up table and on the puck's own (--table, skipped when absent).
-5. The driver writes to the controller in one place only, and nothing in it could offer the storage to visionOS.
+5. The driver writes to the controller in one place only, and it opens an area for writes only after looking at it.
 """
 import argparse
 import re
@@ -35,8 +35,8 @@ static_assert(!writable(kLinkCommand) && !writable(kHce), "not through put()");
 static_assert(mayRead(0, 6) && !mayRead(0, 7) && !mayRead(6, 1) && !mayRead(5, 2) && !mayRead(0, 0), "table");
 static_assert(!mayRead(4219431, 1) && !mayRead(4219431, 2) && mayRead(4219432, 256) && !mayRead(4219432, 257) && mayRead(8544552, 256) && !mayRead(8544553, 256),
               "rawdump; a read across its end into testparti is refused");
-static_assert(mayWrite(9069096, 256) && mayWrite(9085479, 1) && !mayWrite(9069095, 1) && !mayWrite(9069095, 2) && !mayWrite(9085479, 2) && !mayWrite(9085480, 1) &&
-              !mayWrite(9069096, 257) && !mayWrite(9069096, 0) && !mayWrite(0, 1) && !mayWrite(4219432, 1) && !mayWrite(9593384, 1), "64 MiB, nothing else");
+static_assert(mayWrite(kWritten, 9069096, 256) && mayWrite(kWritten, 9085479, 1) && !mayWrite(kWritten, 9069095, 1) && !mayWrite(kWritten, 9069095, 2) && !mayWrite(kWritten, 9085479, 2) && !mayWrite(kWritten, 9085480, 1) &&
+              !mayWrite(kWritten, 9069096, 257) && !mayWrite(kWritten, 9069096, 0) && !mayWrite(kWritten, 0, 1) && !mayWrite(kWritten, 4219432, 1) && !mayWrite(kWritten, 9593384, 1), "64 MiB, nothing else");
 static_assert(mayRead(9593128, 256) && !mayRead(9593129, 256) && !mayRead(9593384, 1) && !mayRead(kUnitBlocks - 1, 1) && !mayRead(~0u, 1) && !mayRead(~0u, 256), "testparti");
 static unsigned failed;
 #define CHECK(x) do {if (!(x)) {printf("failed line %d: %s\n", __LINE__, #x); ++failed;}} while (0)
@@ -68,18 +68,18 @@ static void requests() {
         make(Ask::PowerMode); command[5] = uint8_t(op); CHECK(harmless(list, command) == (op == 1));
         make(Ask::Ping); command[0] = uint8_t(op); CHECK(harmless(list, command) == (op == 0 || op == 1));   // 1: TEST UNIT READY
     }
-    for (uint32_t lba : {0u, 1u, 2u, 4219432u, 8544808u, 9069095u, 9085480u, 9593384u, kUnitBlocks - 1, ~0u}) CHECK(make(Ask::Write, lba, 1) == ~0u);
-    CHECK(make(Ask::Write, 9069096, 256) == 1u << 20 && harmless(list, command, true) && !harmless(list, command));
+    for (uint32_t lba : {0u, 1u, 2u, 4219432u, 8544808u, 9069095u, 9085480u, 9593384u, kUnitBlocks - 1, ~0u}) CHECK(make(Ask::Write, lba, 1) == ~0u && make(Ask::WriteBack, lba, 1) == ~0u);
+    CHECK(make(Ask::Write, 9069096, 256) == 1u << 20 && harmless(list, command, &kWritten) && !harmless(list, command));
     CHECK(command[1] == 0x20 && command[17] == 8 && le32(list) == 0x12000000);
-    for (unsigned op = 0; op < 256; ++op) {make(Ask::Write, 9069096, 1); command[16] = uint8_t(op); CHECK(harmless(list, command, true) == (op == 0x2a) && !harmless(list, command));}
-    for (Ask a : {Ask::Ping, Ask::PowerMode, Ask::Ready, Ask::Capacity, Ask::Wake}) {make(a); CHECK(harmless(list, command, true)); le32(list, 0x12000000); CHECK(!harmless(list, command, true));}
-    make(Ask::Read, 9069096, 1); command[16] = 0x2a; CHECK(!harmless(list, command, true)); le32(list, 0x12000000); CHECK(!harmless(list, command, true));
+    for (unsigned op = 0; op < 256; ++op) {make(Ask::Write, 9069096, 1); command[16] = uint8_t(op); CHECK(harmless(list, command, &kWritten) == (op == 0x2a) && !harmless(list, command));}
+    for (Ask a : {Ask::Ping, Ask::PowerMode, Ask::Ready, Ask::Capacity, Ask::Wake}) {make(a); CHECK(harmless(list, command, &kWritten)); le32(list, 0x12000000); CHECK(!harmless(list, command, &kWritten));}
+    make(Ask::Read, 9069096, 1); command[16] = 0x2a; CHECK(!harmless(list, command, &kWritten)); le32(list, 0x12000000); CHECK(!harmless(list, command, &kWritten));
     for (unsigned bit = 0; bit < 8 * (32 + kPointersAt + 16); ++bit) {                         // a write with one bit changed: refused, or still inside the area
         if (bit / 8 >= 8 && bit / 8 < 12) continue;
         make(Ask::Write, 9069104, 8);
         if (bit < 256) list[bit / 8] ^= uint8_t(1u << bit % 8); else command[(bit - 256) / 8] ^= uint8_t(1u << bit % 8);
         CHECK(!harmless(list, command));
-        if (harmless(list, command, true)) CHECK(command[16] == 0x2a && mayWrite(be32(command + 18), uint32_t(command[23]) << 8 | command[24]) && be32(command + 12) == 8 * kBlock);
+        if (harmless(list, command, &kWritten)) CHECK(command[16] == 0x2a && mayWrite(kWritten, be32(command + 18), uint32_t(command[23]) << 8 | command[24]) && be32(command + 12) == 8 * kBlock);
     }
     // Every single changed bit of every request: refused, or still one of the five with blocks that may be read.
     struct {Ask a; uint32_t lba, blocks; unsigned passes;} all[] = {{Ask::Ping, 0, 0, 0}, {Ask::PowerMode, 0, 0, 0}, {Ask::Ready, 0, 0, 0}, {Ask::Capacity, 0, 0, 0}, {Ask::Wake, 0, 0, 0}, {Ask::Read, 8544808, 8, 0}};
@@ -95,6 +95,42 @@ static void requests() {
         else CHECK(command[0] == 0 || (command[0] == 1 && !command[16] && le32(list) == 1u << 28));
     }
     CHECK(!all[1].passes && !all[3].passes && !all[4].passes);
+}
+// Data's own area: the last 64 GiB of userdata, nothing before or behind, and each area only when it is the one that is open.
+static void area() {
+    CHECK(kArea.first == 104996859 && kArea.first + kArea.blocks == 121774075);
+    for (Ask a : {Ask::Write, Ask::WriteBack}) {
+        CHECK(make(a, 104996859, 256) == 1u << 20 && harmless(list, command, &kArea) && !harmless(list, command, &kWritten) && !harmless(list, command));
+        CHECK(command[17] == (a == Ask::Write ? 8 : 0));
+        CHECK(make(a, 121774074, 1) == kBlock && harmless(list, command, &kArea));
+        CHECK(make(a, 9069096, 1) == kBlock && harmless(list, command, &kWritten) && !harmless(list, command, &kArea));
+        for (uint32_t lba : {104996858u, 121774075u, 9593384u, 100000000u, 0u, 6u}) CHECK(make(a, lba, 1) == ~0u);
+        CHECK(make(a, 104996858, 2) == ~0u && make(a, 121774074, 2) == ~0u && make(a, 104996859, 257) == ~0u && make(a, 104996859, 0) == ~0u);
+        for (unsigned bit = 0; bit < 8 * (32 + kPointersAt + 16); ++bit) {
+            if (bit / 8 >= 8 && bit / 8 < 12) continue;
+            make(a, 104996864, 8);
+            if (bit < 256) list[bit / 8] ^= uint8_t(1u << bit % 8); else command[(bit - 256) / 8] ^= uint8_t(1u << bit % 8);
+            CHECK(!harmless(list, command) && !harmless(list, command, &kWritten));
+            if (harmless(list, command, &kArea)) CHECK(command[16] == 0x2a && be32(command + 18) >= 104996859 && be32(command + 18) + 8 <= 121774075 && be32(command + 12) == 8 * kBlock && command[24] == 8);
+        }
+    }
+    const Extent all = {"all", 0, kUnitBlocks};                                              // a wrong area does not open more
+    make(Ask::Write, 104996859, 1);
+    for (uint32_t lba : {0u, 5u, 4219432u, 9593384u, 104996858u, 121774075u}) {be32(command + 18, lba); CHECK(!harmless(list, command, &all));}
+    CHECK(mayRead(104996859, 256) && mayRead(121774074, 1) && !mayRead(104996858, 1) && !mayRead(104996858, 2) && !mayRead(121774074, 2) && !mayRead(121774075, 1));
+    CHECK(make(Ask::Flush) == 0 && !harmless(list, command) && harmless(list, command, &kArea));
+    for (unsigned at = 17; at < 32; ++at) {make(Ask::Flush); command[at] = 1; CHECK(!harmless(list, command, &kArea));}
+    // Data's place on the Mac's disk, the markers and the Mac's table.
+    CHECK(inData(34850816, 1) && !inData(34850815, 1) && !inData(34850815, 2) && inData(34850816 + 33554431, 1) && !inData(34850816 + 33554431, 2) && !inData(34850816, 0) && !inData(~0ull, 1));
+    CHECK(touchesData(34850815, 2) && !touchesData(34850815, 1) && touchesData(34850816 + 33554431, 8) && !touchesData(34850816 + 33554432, 8) && !touchesData(2048, 34848768));
+    static uint8_t m[kBlock], t[34 * 512];
+    uint8_t guid[16] = {1, 2, 3}, other[16] = {1, 2, 4};
+    const uint8_t *g;
+    makeMarker(m, guid); CHECK(isMarker(m, guid) && !isMarker(m, other));
+    for (unsigned bit = 0; bit < 8 * 80; ++bit) {m[bit / 8] ^= uint8_t(1u << bit % 8); CHECK(!isMarker(m, guid)); m[bit / 8] ^= uint8_t(1u << bit % 8);}
+    memcpy(t + 512, "EFI PART", 8); t[512 + 72] = 2; t[512 + 84] = 128; le32(t + 1152 + 32, 34850816); le32(t + 1152 + 40, 34850816 + 33554431);
+    CHECK(hostData(t, &g) && g == t + 1152 + 16); t[1152 + 32] ^= 8; CHECK(!hostData(t, &g));
+    const uint64_t w[] = {1, 2, 3}, v[] = {1, 3, 2}; CHECK(mix(1, w, 3) != mix(1, v, 3) && mix(mix(1, w, 1), w + 1, 2) == mix(1, w, 3));
 }
 static void answers() {
     make(Ask::Read, 0, 6);
@@ -125,6 +161,8 @@ static void made() {
     entry(2, "testpart", 8544808, 9593383); seal(); CHECK(checkTable(table) == 6);
     entry(2, "testparti2", 9593384, 9593384); seal(); CHECK(checkTable(table) == 7);
     entry(2, "testparti", 8544808, 9593383); entry(3, "userdata", 9593383, 121774074); seal(); CHECK(checkTable(table) == 6);
+    entry(3, "userdata", 9593384, 121774073); seal(); CHECK(checkTable(table) == 5);
+    entry(3, "userdata", 9593384, 121774074); entry(4, "new", 121774000, 121774074); seal(); CHECK(checkTable(table) == 6);
 }
 static void packed() {
     static uint8_t h[kBlock];
@@ -174,7 +212,7 @@ int main(int argc, char **argv) {
         for (uint32_t b = 0; f && b < kWritten.blocks; ++b) for (uint32_t w = 0; w < 512; ++w) {const uint64_t v = patternWord(kWritten.first + b, w); fwrite(&v, 8, 1, f);}
         return !f || fclose(f);
     }
-    requests(); answers(); made(); packed();
+    requests(); area(); answers(); made(); packed();
     if (argc > 1) {
         FILE *f = fopen(argv[1], "rb");
         CHECK(f && fread(table, 1, sizeof table, f) == sizeof table && checkTable(table) == 0);
@@ -263,11 +301,12 @@ def main():
             re.findall(r'\.wr\(([^;]*)\);', wake) != ['kLinkArg2 - 4, 0', 'kLinkArg2, 0', 'kLinkArg2 + 4, 0', 'kLinkCommand, kLinkWake'] or \
             wake.index('!asleep(') > wake.index('.wr('):
         fail('registers are written in put() and, behind asleep(), in wakeLink() only')
-    if code.count('put(kDoorbell') != 1 or code.index('!harmless(list, command, gWrites)') > code.index('put(kDoorbell'):
+    if code.count('put(kDoorbell') != 1 or code.index('!harmless(list, command, gOut)') > code.index('put(kDoorbell'):
         fail('one doorbell, behind harmless()')
-    test = code[code.index('void writeTest()'):]
-    if code.count('gWrites = true') != 1 or code.count('Ask::Write,') != 1 or 'gWrites = true' not in test or test.index('if (wrong)') > test.index('gWrites = true'):
-        fail('writes are let through in writeTest() only, after a look at the area')
+    test, data = code[code.index('void writeTest()'):], code[code.index('bool prepareData('):]
+    if re.findall(r'gOut = ([^;]*);', code) != ['&kWritten', 'nullptr', '&kArea', 'there ? &kArea : nullptr', 'nullptr'] or test.index('if (wrong)') > test.index('gOut = &kWritten') or \
+            not data.index('markersThere(guid)') < data.index('!copy') < data.index('gOut = &kArea'):
+        fail('writes are let through in writeTest() and prepareData() only, after a look at the area')
     print('check-ufs-host: ok')
 
 

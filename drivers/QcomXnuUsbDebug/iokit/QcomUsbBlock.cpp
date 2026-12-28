@@ -88,7 +88,7 @@ struct Pending {
   IOStorageCompletion completion;  // action null: a synchronous waiter
   volatile bool done;
   IOReturn status;
-  qcom_usb_block_local local;  // a read while the board has it
+  qcom_usb_block_local local;  // while the board has it
 };
 
 uint64_t nowNs()
@@ -654,7 +654,8 @@ void sendFramePiece()
   if (!--frames.left) endFrames("sent");
 }
 
-bool localOn;  // the board answers some reads (QcomUsbBlockLocal.h); set before the device exists
+bool localOn;  // the board answers for part of the disk (QcomUsbBlockLocal.h); set before the device exists
+volatile bool hostWritten;  // the host got a write, so a flush concerns it
 
 bool readHost(uint64_t block, uint32_t count, void *out)
 {
@@ -756,15 +757,20 @@ IOReturn submitPending(Pending *p)
   return kIOReturnSuccess;
 }
 
-IOReturn waitPending(Pending *p)  // frees p
+IOReturn waitDone(Pending *p)  // frees p
 {
-  (void)submitPending(p);
   IOLockLock(bridge.lock);
   while (!p->done) IOLockSleep(bridge.lock, p, THREAD_UNINT);
   const IOReturn status = p->status;
   IOLockUnlock(bridge.lock);
   IOFree(p, sizeof(*p));
   return status;
+}
+
+IOReturn waitPending(Pending *p)  // frees p
+{
+  (void)submitPending(p);
+  return waitDone(p);
 }
 }  // namespace
 
@@ -815,7 +821,8 @@ IOReturn QcomUsbBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
   if (direction != kIODirectionIn && direction != kIODirectionOut) return kIOReturnBadArgument;
   if (direction == kIODirectionOut && readOnly) return kIOReturnNotWritable;
   const BridgeState now = state();
-  if (now == kPoisoned || now == kRefused) return kIOReturnIOError;
+  const bool dead = now == kPoisoned || now == kRefused;
+  if (dead && !localOn) return kIOReturnIOError;
   Pending *p = static_cast<Pending *>(IOMallocZero(sizeof(Pending)));
   if (!p) return kIOReturnNoMemory;
   buffer->retain();
@@ -826,20 +833,29 @@ IOReturn QcomUsbBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
   p->flags = (attributes && (attributes->options & kIOStorageOptionForceUnitAccess) &&
               direction == kIODirectionOut) ? UXBK_FLAG_FUA : 0;
   p->completion = *completion;
-  if (localOn && p->op == UXBK_OP_WRITE) qcom_usb_block_local_written(block, count);
-  if (localOn && p->op == UXBK_OP_READ) {
+  if (localOn) {
     p->local.buffer = buffer;
     p->local.block = block;
     p->local.count = count;
+    p->local.what = p->op == UXBK_OP_READ ? kQcomUsbBlockLocalRead : kQcomUsbBlockLocalWrite;
+    p->local.through = p->flags != 0;
     if (qcom_usb_block_local_take(&p->local)) return kIOReturnSuccess;
+    if (p->op == UXBK_OP_WRITE) qcom_usb_block_local_written(block, count);
+    if (dead) {
+      buffer->release();
+      IOFree(p, sizeof(*p));
+      return kIOReturnIOError;
+    }
   }
+  if (p->op == UXBK_OP_WRITE) hostWritten = true;
   return submitPending(p);
 }
 
-extern "C" void qcom_usb_block_local_done(qcom_usb_block_local *read, bool good)
+extern "C" void qcom_usb_block_local_done(qcom_usb_block_local *request, uint32_t how)
 {
-  Pending *p = reinterpret_cast<Pending *>(reinterpret_cast<uint8_t *>(read) - __builtin_offsetof(Pending, local));
-  if (good) finish(p, kIOReturnSuccess); else (void)submitPending(p);
+  Pending *p = reinterpret_cast<Pending *>(reinterpret_cast<uint8_t *>(request) - __builtin_offsetof(Pending, local));
+  if (how == kQcomUsbBlockLocalAskHost) (void)submitPending(p);
+  else finish(p, how == kQcomUsbBlockLocalGood ? kIOReturnSuccess : kIOReturnIOError);
 }
 extern "C" __attribute__((weak)) bool qcom_usb_block_local_start(bool (*)(uint64_t, uint32_t, void *)) { return false; }
 extern "C" __attribute__((weak)) bool qcom_usb_block_local_take(qcom_usb_block_local *) { return false; }
@@ -848,6 +864,18 @@ extern "C" __attribute__((weak)) void qcom_usb_block_local_written(uint64_t, uin
 IOReturn QcomUsbBlock::doSynchronize(UInt64, UInt64, IOOptionBits)
 {
   if (readOnly) return kIOReturnSuccess;
+  if (localOn) {
+    Pending *l = static_cast<Pending *>(IOMallocZero(sizeof(Pending)));
+    if (!l) return kIOReturnNoMemory;
+    l->op = UXBK_OP_FLUSH;
+    l->local.what = kQcomUsbBlockLocalFlush;
+    if (qcom_usb_block_local_take(&l->local)) {
+      const IOReturn status = waitDone(l);
+      if (status != kIOReturnSuccess || !hostWritten) return status;
+    } else {
+      IOFree(l, sizeof(*l));
+    }
+  }
   const BridgeState now = state();
   if (now == kPoisoned || now == kRefused) return kIOReturnIOError;
   Pending *p = static_cast<Pending *>(IOMallocZero(sizeof(Pending)));

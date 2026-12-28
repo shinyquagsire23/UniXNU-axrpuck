@@ -8,8 +8,11 @@
 //   ufs=3   then the write test: a pattern into 64 MiB in the middle of testparti (kWritten), which must be empty or hold that pattern already, and back
 //   ufs=4   no tests: reads of visionOS's system partition are answered from the packed copy in rawdump, instead of by the Mac over USB. Before the disk
 //           appears, the copy's checksums and samples of it are compared with the Mac's; if anything differs, or later fails, the Mac answers as before
+//   ufs=5   as 4, and visionOS's Data partition lives in kArea, the 64 GiB behind the end of Android's filesystem: reads, writes and flushes. Without the two
+//           markers there the Mac's Data is used. With them the Mac's copy is old, so an error there is an error and is never answered by the Mac
+//   ufs=6   as 5, but without markers the Mac's Data is first copied there and read back
 //
-// No command here changes a setting of the storage. One wakes the chip (Ask::Wake), one writes, into kWritten only and only with ufs=3. ring() is the only place that starts a request, and it asks harmless() first.
+// No command here changes a setting of the storage. One wakes the chip (Ask::Wake), two write, into what gOut names, one empties the chip's write cache. ring() is the only place that starts a request, and it asks harmless() first.
 // Any surprise stops the driver for good: no retry, no reset of the controller or the link.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -56,17 +59,18 @@ bool look() {
 // ---- ufs=2
 AxrpuckWindow gHost;
 AxrpuckDma gDma;
+unsigned gLinkErrors;   // the link repeats what was damaged; the request itself came through
 bool gStopped;   // after a surprise: nothing is started any more
-bool gWrites;    // set by writeTest() alone, once the table and the area are as expected
+const Extent *gOut;   // what may be written: nothing, until writeTest() or prepareData() has seen that the table and the area are as expected
 
 void put(uint32_t at, uint32_t value) {if (writable(at)) gHost.wr(at, value);}
 uint64_t now() {uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns;}
 bool until(uint32_t at, uint32_t mask, uint32_t value, unsigned ms) {
     for (const uint64_t end = now() + ms * 1000000ull;;) {
-        const bool late = now() > end;
+        const uint64_t t = now();
         if ((gHost.rd(at) & mask) == value) return true;
-        if (late) return false;
-        IODelay(5);
+        if (t > end) return false;
+        if (t + ms * 1000000ull < end + 1000000) IODelay(5); else IOSleep(1);                // after a millisecond it is a long one: leave the core to others
     }
 }
 bool surprise(const char *what) {
@@ -125,14 +129,16 @@ uint32_t ring(Ask ask, uint32_t lba = 0, uint32_t blocks = 0) {
     if (gStopped) return ~0u;
     bzero(list, 1024);
     bzero(command, kCommandBytes);
-    if (build(list, command, ask, lba, blocks) == ~0u || !harmless(list, command, gWrites)) {surprise("a request that may not be sent"); return ~0u;}
+    if (build(list, command, ask, lba, blocks) == ~0u || !harmless(list, command, gOut)) {surprise("a request that may not be sent"); return ~0u;}
     __asm__ volatile("dsb sy" ::: "memory");
     put(kDoorbell, 1);
-    if (!until(kDoorbell, 1, 0, ask == Ask::Wake ? 10000 : 2000)) {surprise("no answer"); return ~0u;}
+    if (!until(kDoorbell, 1, 0, ask >= Ask::Write ? 30000 : 10000)) {surprise("no answer"); return ~0u;}
     __asm__ volatile("dsb sy" ::: "memory");
-    if (gHost.rd(kIs) & kIsFatal) {surprise("controller error"); return ~0u;}
-    put(kIs, gHost.rd(kIs));
-    return judge(list, command);
+    const uint32_t is = gHost.rd(kIs), verdict = judge(list, command);
+    if ((is & kIsFatal) && ((is & kIsFatal) != kIsLinkError || verdict)) {surprise("controller error"); return ~0u;}
+    if ((is & kIsLinkError) && ++gLinkErrors <= 10) printf("axrpuck ufs: link error %u, corrected: %#x %#x %#x\n", gLinkErrors, gHost.rd(0x38), gHost.rd(0x3c), gHost.rd(0x40));
+    put(kIs, is);
+    return verdict;
 }
 bool good(const char *what, uint32_t verdict) {
     if (!verdict) return true;
@@ -249,11 +255,11 @@ void writeTest() {
            zero, kWords, wrong);
     if (wrong) {printf("axrpuck ufs: the area holds something else: not written\n"); return;}
     ns = 0;
-    gWrites = true;
+    gOut = &kWritten;
     bool well = true;
     for (uint32_t done = 0; well && done < kWritten.blocks - kSmall; done += kMostBlocks) well = write(kWritten.first + done, kMostBlocks, &ns);
     for (uint32_t done = kWritten.blocks - kSmall; well && done < kWritten.blocks; ++done) well = write(kWritten.first + done, 1, &small);
-    gWrites = false;
+    gOut = nullptr;
     if (!well) {surprise("a write failed"); return;}
     printf("axrpuck ufs: written: 63 MiB in %llu ms, a single block in %llu us\n", ns / 1000000, small / kSmall / 1000);
     for (const uint32_t step : kSteps) {
@@ -269,8 +275,10 @@ Packed gPacked;
 uint32_t *gMap;
 IOLock *gLock;
 qcom_usb_block_local *gHead, *gTail;
-bool gServing;                 // under gLock
-uint64_t gReads, gBytes, gBusyNs, gBack;
+bool gServing;                 // the system comes from here; under gLock
+bool gData;                    // Data lives here, from the first request to the last: an error is an error, the Mac's copy is old. Set before the disk exists
+struct Count {const char *name; uint64_t n, bytes, ns, longest;} gCounts[] = {{"system", 0, 0, 0, 0}, {"data read", 0, 0, 0, 0}, {"data written", 0, 0, 0, 0}, {"flushed", 0, 0, 0, 0}};
+uint64_t gBack, gFailed;
 
 // Blocks of the system partition into gDma's data memory: at most `most`, and no further than one piece. How many, or 0 when they must come from the Mac.
 uint32_t fetch(uint32_t block, uint32_t most) {
@@ -294,8 +302,32 @@ bool answer(qcom_usb_block_local *r) {
     return true;
 }
 
+// The chip may turn a request down (busy, a notice): the same again does no harm.
+bool again(Ask ask, uint32_t lba = 0, uint32_t blocks = 0) {
+    for (unsigned i = 0; i < 3 && !gStopped; ++i) {if (good("data", ring(ask, lba, blocks))) return true; IOSleep(10);}
+    return false;
+}
+
+// A read or write of Data, of any length and place. The disk has sectors of 512 bytes, the storage blocks of 4096: what does not fit is read first.
+bool answerData(qcom_usb_block_local *r) {
+    const bool write = r->what == kQcomUsbBlockLocalWrite;
+    if (!inData(r->block, r->count)) return false;
+    const uint64_t from = (r->block - kDataSector) * 512, bytes = r->count * 512;
+    uint8_t *data = gDma.va + kDataAt;
+    for (uint64_t done = 0; done < bytes;) {
+        const uint32_t skip = uint32_t((from + done) % kBlock), lba = kDataFirst + uint32_t((from + done) / kBlock), room = kMostBlocks * kBlock - skip;
+        const uint32_t n = bytes - done < room ? uint32_t(bytes - done) : room, blocks = (skip + n + kBlock - 1) / kBlock;
+        if ((!write || skip || n % kBlock) && !again(Ask::Read, lba, blocks)) return false;
+        if (write) {
+            if (r->buffer->readBytes(done, data + skip, n) != n || !again(r->through ? Ask::Write : Ask::WriteBack, lba, blocks)) return false;
+        } else if (r->buffer->writeBytes(done, data + skip, n) != n) return false;
+        done += n;
+    }
+    return true;
+}
+
 void serveThread(void *, wait_result_t) {
-    thread_set_thread_name(current_thread(), "ufs-system");
+    thread_set_thread_name(current_thread(), "ufs-disk");
     for (uint64_t told = now();;) {
         IOLockLock(gLock);
         while (!gHead) IOLockSleep(gLock, &gHead, THREAD_UNINT);
@@ -304,20 +336,28 @@ void serveThread(void *, wait_result_t) {
         if (!gHead) gTail = nullptr;
         const bool serving = gServing;
         IOLockUnlock(gLock);
+        const bool flush = r->what == kQcomUsbBlockLocalFlush, data = flush || (gData && touchesData(r->block, r->count));
         const uint64_t began = now(), bytes = r->count * 512;
-        const bool well = serving && answer(r);
+        const bool well = flush ? again(Ask::Flush) : data ? answerData(r) : serving && answer(r);
         const uint64_t ended = now();
-        if (well) {++gReads; gBytes += bytes; gBusyNs += ended - began;} else ++gBack;
+        if (well) {
+            Count &c = gCounts[flush ? 3 : !data ? 0 : r->what == kQcomUsbBlockLocalWrite ? 2 : 1];
+            ++c.n; c.bytes += bytes; c.ns += ended - began;
+            if (ended - began > c.longest) c.longest = ended - began;
+        } else if (data) {
+            if (!gFailed++) printf("axrpuck ufs: DATA FAILED: request %u at sector %llu, %llu; the Mac's copy is older and is not used\n", r->what, r->block, r->count);
+        } else ++gBack;
         if (!well && gStopped && serving) {
             IOLockLock(gLock);
             gServing = false;
             IOLockUnlock(gLock);
             printf("axrpuck ufs: the system comes from the Mac again\n");
         }
-        qcom_usb_block_local_done(r, well);                                                  // r is gone after this
+        qcom_usb_block_local_done(r, well ? kQcomUsbBlockLocalGood : data ? kQcomUsbBlockLocalFailed : kQcomUsbBlockLocalAskHost);   // r is gone after this
         if (ended - told > 30000000000ull) {
             told = ended;
-            printf("axrpuck ufs: system: %llu reads, %llu MiB, %llu us each; %llu given back to the Mac\n", gReads, gBytes >> 20, gReads ? gBusyNs / gReads / 1000 : 0, gBack);
+            for (const Count &c : gCounts) if (c.n) printf("axrpuck ufs: %s: %llu, %llu MiB, %llu us each, longest %llu us\n", c.name, c.n, c.bytes >> 20, c.ns / c.n / 1000, c.longest / 1000);
+            if (gBack || gFailed) printf("axrpuck ufs: %llu given back to the Mac, %llu of Data failed\n", gBack, gFailed);
         }
     }
 }
@@ -361,6 +401,75 @@ bool prepareSystem(bool (*host)(uint64_t, uint32_t, void *)) {
     return same == kSamples;
 }
 
+// ---- ufs=5 and 6: Data
+// 16 pieces of 1 MiB evenly over the whole area, its first and last included, all written before the first is read: a write that lands in another place shows.
+bool tryArea() {
+    constexpr uint32_t kPieces = 16;
+    uint64_t *data = reinterpret_cast<uint64_t *>(gDma.va + kDataAt), ns = 0, wrong = 0;
+    for (uint32_t i = 0; i < kPieces; ++i) if (!write(kArea.first + uint32_t(uint64_t(kArea.blocks - kMostBlocks) * i / (kPieces - 1)), kMostBlocks, &ns)) return false;
+    for (uint32_t i = 0; i < kPieces; ++i) {
+        const uint32_t first = kArea.first + uint32_t(uint64_t(kArea.blocks - kMostBlocks) * i / (kPieces - 1));
+        memset(data, 0xa5, kMostBlocks * kBlock);
+        if (!good("read", ring(Ask::Read, first, kMostBlocks))) return false;
+        for (uint32_t w = 0; w < kMostBlocks * 512; ++w) if (data[w] != patternWord(first + w / 512, w % 512)) ++wrong;
+    }
+    printf("axrpuck ufs: the area at %u, %u blocks: %u MiB written in %llu ms and read back, %llu words wrong\n", kArea.first, kArea.blocks, kPieces, ns / 1000000, wrong);
+    return !wrong;
+}
+
+// The Mac's Data into the area, everything read back, and only then the markers. The disk does not exist yet, so nothing changes meanwhile.
+bool copyData(bool (*host)(uint64_t, uint32_t, void *), const uint8_t *guid) {
+    constexpr uint32_t kStep = 32;                                                           // blocks the Mac sends at once
+    uint8_t *data = gDma.va + kDataAt;
+    const uint64_t *words = reinterpret_cast<const uint64_t *>(data);
+    uint64_t sent = 1, back = 1, began = now();
+    if (!tryArea()) return false;                                                            // this also ends any old marker
+    for (uint32_t done = 0; done < kDataBlocks; done += kMostBlocks) {
+        for (uint32_t at = 0; at < kMostBlocks; at += kStep)
+            if (!host(kDataSector + uint64_t(done + at) * 8, kStep * 8, data + at * kBlock)) {printf("axrpuck ufs: the Mac does not answer at block %u\n", done + at); return false;}
+        sent = mix(sent, words, kMostBlocks * 512);
+        if (!good("copy", ring(Ask::WriteBack, kDataFirst + done, kMostBlocks))) return false;
+        if (!((done + kMostBlocks) % 524288)) printf("axrpuck ufs: copied %u of %u MiB in %llu s\n", (done + kMostBlocks) / 256, kDataBlocks / 256, (now() - began) / 1000000000);
+    }
+    if (!good("flush", ring(Ask::Flush))) return false;
+    began = now();
+    for (uint32_t done = 0; done < kDataBlocks; done += kMostBlocks) {
+        memset(data, 0xa5, kMostBlocks * kBlock);
+        if (!good("read back", ring(Ask::Read, kDataFirst + done, kMostBlocks))) return false;
+        back = mix(back, words, kMostBlocks * 512);
+    }
+    printf("axrpuck ufs: read back in %llu s: %#llx, sent %#llx\n", (now() - began) / 1000000000, back, sent);
+    if (back != sent) return false;
+    for (const uint32_t at : kMarkers) {
+        makeMarker(data, guid);
+        if (!good("marker", ring(Ask::Write, at, 1))) return false;
+    }
+    return good("flush", ring(Ask::Flush));
+}
+
+bool markersThere(const uint8_t *guid) {
+    for (const uint32_t at : kMarkers) if (!good("marker", ring(Ask::Read, at, 1)) || !isMarker(gDma.va + kDataAt, guid)) return false;
+    return true;
+}
+
+bool prepareData(bool (*host)(uint64_t, uint32_t, void *), bool copy) {
+    uint8_t *table = static_cast<uint8_t *>(IOMallocData(34 * 512));
+    const uint8_t *guid = nullptr;
+    bool there = false;
+    if (!table) return false;
+    if (!host(0, 34, table) || !hostData(table, &guid)) printf("axrpuck ufs: the Mac's disk has no Data where it is expected\n");
+    else if (markersThere(guid)) {there = true; if (copy) printf("axrpuck ufs: Data is here already, not copied again\n");}
+    else if (!copy) printf("axrpuck ufs: no Data in the area; the Mac's is used\n");
+    else {
+        gOut = &kArea;
+        there = copyData(host, guid) && markersThere(guid);
+        printf("axrpuck ufs: copy of Data %s\n", there ? "GOOD" : "FAILED, the Mac's is used");
+    }
+    gOut = there ? &kArea : nullptr;
+    IOFreeData(table, 34 * 512);
+    return there;
+}
+
 unsigned gMode;
 
 void ufsThread(void *, wait_result_t) {
@@ -378,7 +487,7 @@ void ufsThread(void *, wait_result_t) {
 
 extern "C" void axrpuck_ufs_start(void) {
     PE_parse_boot_argn("ufs", &gMode, sizeof gMode);
-    if (gMode < 1 || gMode > 3) return;                                                     // 4 starts with the disk, below
+    if (gMode < 1 || gMode > 3) return;                                                     // the others start with the disk, below
     thread_t thread = nullptr;
     if (kernel_thread_start(ufsThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
@@ -386,27 +495,30 @@ extern "C" void axrpuck_ufs_start(void) {
 // ---- For the USB disk (QcomUsbBlockLocal.h)
 extern "C" bool qcom_usb_block_local_start(bool (*host)(uint64_t, uint32_t, void *)) {
     unsigned mode = 0;
-    if (!PE_parse_boot_argn("ufs", &mode, sizeof mode) || mode != 4) return false;
+    if (!PE_parse_boot_argn("ufs", &mode, sizeof mode) || mode < 4 || mode > 6) return false;
     gLock = IOLockAlloc();
     thread_t thread = nullptr;
     const uint64_t began = now();
     if (!gLock || !look() || !begin()) return false;
-    if (!prepareSystem(host)) {if (!gStopped) put(kRun, 0); return false;}
-    gServing = true;
-    if (kernel_thread_start(serveThread, nullptr, &thread) != KERN_SUCCESS) {gServing = false; put(kRun, 0); return false;}
+    gServing = prepareSystem(host);
+    gData = !gStopped && mode > 4 && prepareData(host, mode == 6);
+    if (gStopped) gServing = false;
+    if (!gServing && !gData) {if (!gStopped) put(kRun, 0); return false;}
+    if (kernel_thread_start(serveThread, nullptr, &thread) != KERN_SUCCESS) {gServing = gData = false; gOut = nullptr; put(kRun, 0); return false;}
     thread_deallocate(thread);
-    printf("axrpuck ufs: the system comes from rawdump (ready in %llu ms)\n", (now() - began) / 1000000);
+    printf("axrpuck ufs: the system comes from %s, Data from %s (ready in %llu ms)\n", gServing ? "rawdump" : "the Mac", gData ? "the puck" : "the Mac", (now() - began) / 1000000);
     return true;
 }
-extern "C" bool qcom_usb_block_local_take(qcom_usb_block_local *read) {
+extern "C" bool qcom_usb_block_local_take(qcom_usb_block_local *request) {
     uint32_t block;
-    if (!inSystem(read->block, read->count, &block)) return false;
+    const bool data = gData && (request->what == kQcomUsbBlockLocalFlush || touchesData(request->block, request->count));
+    if (!data && (request->what != kQcomUsbBlockLocalRead || !inSystem(request->block, request->count, &block))) return false;
     IOLockLock(gLock);
-    const bool taken = gServing;
+    const bool taken = data || gServing;
     if (taken) {
-        read->next = nullptr;
-        if (gTail) gTail->next = read; else gHead = read;
-        gTail = read;
+        request->next = nullptr;
+        if (gTail) gTail->next = request; else gHead = request;
+        gTail = request;
         IOLockWakeup(gLock, &gHead, true);
     }
     IOLockUnlock(gLock);
