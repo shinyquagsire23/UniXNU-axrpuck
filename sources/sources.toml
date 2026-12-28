@@ -1,0 +1,60 @@
+# What the puck needs beyond the public repositories; read by fetch.py. base: a public commit. tree: what git has to show after the patch.
+
+[Adreno830]
+what = "the GPU driver of the kernel"
+url = "https://github.com/Shad0w23333/Adreno830.git"
+base = "1a1321056ffc5428ae925f4680093718b46ca7c2"
+patch = "Adreno830.patch"
+branch = "niobe"
+into = "UniXNU-niobe-common/drivers/Adreno830"
+tree = "2a27c56e74d99db30713ad8c7e3ff41b396ea67f"
+licence = "MIT"
+
+[AdrenoMetal]
+what = "the older Metal driver, which still serves most apps"
+url = "https://github.com/UniXNU/AdrenoMetal.git"
+base = "bfb49d4e7230e03898a51dea0d51c2ba79e69645"
+patch = "AdrenoMetal.patch"
+branch = "niobe"
+into = "UniXNU/drivers/AdrenoMetal"
+tree = "a4b0bbefbeef112bbb485ab821b364edb3eba14b"
+licence = "MIT; bridge/ as its own licence files say"
+
+[QcomIris]
+what = "hardware video"
+url = "https://github.com/UniXNU/QcomIris.git"
+base = "3944d594347d39c4723e6fb41ac37018483e13e5"
+patch = "QcomIris.patch"
+branch = "puck"
+into = "QcomIris"
+tree = "9649a00bd2563a8dea606f81ede5f471cc685b43"
+licence = "GPL-2.0"
+
+[QcaBluetooth-visionos]
+what = "builds the adapted bluetoothd"
+url = "https://github.com/UniXNU/QcaBluetooth.git"
+base = "a47409377c4f150fa8a92e5c6199a1c9bb376e2b"
+patch = "QcaBluetooth-visionos.patch"
+branch = "visionos"
+into = "QcaBluetooth-visionos"
+tree = "848fc80abe27b5cc71c4a949e037c219a71a9606"
+licence = "GPL-2.0-only (btqca) and the licences in its files"
+
+[Ath12kWifi]
+what = "Wi-Fi; the patch only adds log lines"
+url = "https://github.com/UniXNU/Ath12kWifi.git"
+base = "61c3fac122ccfdc54c4adc70eae93c545918928c"
+patch = "Ath12kWifi.diff"
+branch = "puck"
+into = "Ath12kWifi"
+licence = "GPL-2.0-only"
+
+[uefi-axrpuck]
+what = "the boot firmware: axrpuckPkg and NiobePkg for Mu-Silicium"
+url = "https://github.com/Project-Silicium/Mu-Silicium.git"
+base = "08427148f2f344615b0106922aefdfaea6f1269c"
+patch = "uefi-axrpuck.diff"
+branch = "axrpuck"
+into = "uefi-axrpuck"
+submodules = true
+licence = "BSD-2-Clause-Patent"

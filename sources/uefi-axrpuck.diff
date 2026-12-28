@@ -1,0 +1,2089 @@
+diff --git a/Platforms/XREAL/axrpuckPkg/DeviceBuild.py b/Platforms/XREAL/axrpuckPkg/DeviceBuild.py
+new file mode 100644
+index 00000000..9a456a04
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/DeviceBuild.py
+@@ -0,0 +1,205 @@
++##
++# Copyright (c) Microsoft Corporation.
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++import datetime
++import logging
++import os
++import uuid
++
++from io import StringIO
++from pathlib import Path
++
++from edk2toolext.environment import shell_environment
++from edk2toolext.environment.uefi_build import UefiBuilder
++from edk2toolext.invocables.edk2_platform_build import BuildSettingsManager
++from edk2toolext.invocables.edk2_pr_eval import PrEvalSettingsManager
++from edk2toolext.invocables.edk2_setup import (RequiredSubmodule, SetupSettingsManager)
++from edk2toolext.invocables.edk2_update import UpdateSettingsManager
++from edk2toolext.invocables.edk2_parse import ParseSettingsManager
++from edk2toollib.utility_functions import RunCmd
++
++# ####################################################################################### #
++#                                Common Configuration                                     #
++# ####################################################################################### #
++class CommonPlatform ():
++    PackagesSupported = ("axrpuckPkg")
++    ArchSupported = ("AARCH64")
++    TargetsSupported = ("DEBUG", "RELEASE")
++    Scopes = ('axrpuck', 'gcc_aarch64_linux', 'edk2-build')
++    WorkspaceRoot = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
++    PackagesPath = (
++        "Platforms/XREAL",
++        "Common/Mu",
++        "Common/Mu_OEM_Sample",
++        "Mu_Basecore",
++        "Silicon/Qualcomm",
++        "Silicon/Silicium",
++        "Silicium-ACPI",
++        "Silicium-ACPI/Platforms/XREAL",
++        "Silicium-ACPI/Silicon/Qualcomm"
++    )
++
++# ####################################################################################### #
++#                         Configuration for Update & Setup                                #
++# ####################################################################################### #
++class SettingsManager (UpdateSettingsManager, SetupSettingsManager, PrEvalSettingsManager, ParseSettingsManager):
++
++    def GetPackagesSupported (self):
++        return CommonPlatform.PackagesSupported
++
++    def GetArchitecturesSupported (self):
++        return CommonPlatform.ArchSupported
++
++    def GetTargetsSupported (self):
++        return CommonPlatform.TargetsSupported
++
++    def GetRequiredSubmodules (self):
++        return [
++            RequiredSubmodule ("Binaries", True),
++            RequiredSubmodule ("Common/Mu", True),
++            RequiredSubmodule ("Common/Mu_OEM_Sample", True),
++            RequiredSubmodule ("Mu_Basecore", True),
++            RequiredSubmodule ("Silicium-ACPI", True),
++            RequiredSubmodule ("Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl", True)
++        ]
++
++    def SetArchitectures (self, list_of_requested_architectures):
++        unsupported = set(list_of_requested_architectures) - set(self.GetArchitecturesSupported())
++
++        if (len(unsupported) > 0):
++            errorString = ("Unsupported Architecture Requested: " + " ".join(unsupported))
++            logging.critical (errorString)
++            raise Exception (errorString)
++
++        self.ActualArchitectures = list_of_requested_architectures
++
++    def GetWorkspaceRoot (self):
++        return CommonPlatform.WorkspaceRoot
++
++    def GetActiveScopes (self):
++        return CommonPlatform.Scopes
++
++    def FilterPackagesToTest (self, changedFilesList: list, potentialPackagesList: list) -> list:
++        build_these_packages = []
++        possible_packages = potentialPackagesList.copy ()
++
++        for f in changedFilesList:
++            if "BaseTools" in f:
++                if os.path.splitext(f) not in [".txt", ".md"]:
++                    build_these_packages = possible_packages
++                    break
++
++            if "platform-build-run-steps.yml" in f:
++                build_these_packages = possible_packages
++                break
++
++        return build_these_packages
++
++    def GetPlatformDscAndConfig (self) -> tuple:
++        return ("axrpuckPkg/axrpuck.dsc", {})
++
++    def GetName (self):
++        return "axrpuck"
++
++    def GetPackagesPath (self):
++        return CommonPlatform.PackagesPath
++
++# ####################################################################################### #
++#                         Actual Configuration for Platform Build                         #
++# ####################################################################################### #
++class PlatformBuilder (UefiBuilder, BuildSettingsManager):
++    def __init__ (self):
++        UefiBuilder.__init__ (self)
++
++    def AddCommandLineOptions (self, parserObj):
++        parserObj.add_argument('-a', "--arch", dest="build_arch", type=str, default="AARCH64", help="Optional - CSV of architecture to build. AARCH64 is used for PEI and DXE and is the only valid option for this platform.")
++
++    def RetrieveCommandLineOptions (self, args):
++        if args.build_arch.upper() != "AARCH64":
++            raise Exception("Invalid Arch Specified.  Please see comments in DeviceBuild.py::PlatformBuilder::AddCommandLineOptions")
++
++    def GetWorkspaceRoot (self):
++        return CommonPlatform.WorkspaceRoot
++
++    def GetPackagesPath (self):
++        result = [ shell_environment.GetBuildVars().GetValue("FEATURE_CONFIG_PATH", "") ]
++
++        for a in CommonPlatform.PackagesPath:
++            result.append(a)
++
++        return result
++
++    def GetActiveScopes (self):
++        return CommonPlatform.Scopes
++
++    def GetName (self):
++        return "axrpuckPkg"
++
++    def GetLoggingLevel (self, loggerType):
++        return logging.INFO
++        return super().GetLoggingLevel(loggerType)
++
++    def SetPlatformEnv (self):
++        logging.debug ("PlatformBuilder SetPlatformEnv")
++
++        self.env.SetValue ("PRODUCT_NAME", "axrpuck", "Platform Hardcoded")
++        self.env.SetValue ("ACTIVE_PLATFORM", "axrpuckPkg/axrpuck.dsc", "Platform Hardcoded")
++        self.env.SetValue ("TARGET_ARCH", "AARCH64", "Platform Hardcoded")
++        self.env.SetValue ("TOOL_CHAIN_TAG", "CLANGPDB", "set default to clangpdb")
++        self.env.SetValue ("EMPTY_DRIVE", "FALSE", "Default to false")
++        self.env.SetValue ("RUN_TESTS", "FALSE", "Default to false")
++        self.env.SetValue ("SHUTDOWN_AFTER_RUN", "FALSE", "Default to false")
++        self.env.SetValue ("BLD_*_BUILDID_STRING", "Unknown", "Default")
++        self.env.SetValue ("BUILDREPORTING", "TRUE", "Enabling build report")
++        self.env.SetValue ("BUILDREPORT_TYPES", "PCD DEPEX FLASH BUILD_FLAGS LIBRARY FIXED_ADDRESS HASH", "Setting build report types")
++        self.env.SetValue ("BLD_*_MEMORY_PROTECTION", "TRUE", "Default")
++        self.env.SetValue ("BLD_*_SHIP_MODE", "FALSE", "Default")
++        self.env.SetValue ("BLD_*_DEVICE_MODEL", self.env.GetValue("DEVICE_MODEL"), "Default")
++        self.env.SetValue ("BLD_*_ENABLE_SECUREBOOT", self.env.GetValue("ENABLE_SECUREBOOT"), "Default")
++        self.env.SetValue ("BLD_*_FD_BASE", self.env.GetValue("FD_BASE"), "Default")
++        self.env.SetValue ("BLD_*_FD_SIZE", self.env.GetValue("FD_SIZE"), "Default")
++        self.env.SetValue ("BLD_*_FD_BLOCKS", self.env.GetValue("FD_BLOCKS"), "Default")
++
++        return 0
++
++    def PlatformPreBuild (self):
++        return 0
++
++    def PlatformPostBuild (self):
++        return 0
++
++    def FlashRomImage (self):
++        return 0
++
++if __name__ == "__main__":
++    import argparse
++    import sys
++
++    from edk2toolext.invocables.edk2_platform_build import Edk2PlatformBuild
++    from edk2toolext.invocables.edk2_setup import Edk2PlatformSetup
++    from edk2toolext.invocables.edk2_update import Edk2Update
++
++    SCRIPT_PATH = os.path.relpath (__file__)
++
++    parser = argparse.ArgumentParser (add_help=False)
++
++    parse_group = parser.add_mutually_exclusive_group()
++
++    parse_group.add_argument ("--update", "--UPDATE", action='store_true', help="Invokes stuart_update")
++    parse_group.add_argument ("--setup",  "--SETUP",  action='store_true', help="Invokes stuart_setup")
++
++    args, remaining = parser.parse_known_args()
++
++    new_args = ["stuart", "-c", SCRIPT_PATH]
++    new_args = new_args + remaining
++
++    sys.argv = new_args
++
++    if args.setup:
++        Edk2PlatformSetup().Invoke()
++    elif args.update:
++        Edk2Update().Invoke()
++    else:
++        Edk2PlatformBuild().Invoke()
+diff --git a/Platforms/XREAL/axrpuckPkg/Include/APRIORI.inc b/Platforms/XREAL/axrpuckPkg/Include/APRIORI.inc
+new file mode 100644
+index 00000000..b879a307
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Include/APRIORI.inc
+@@ -0,0 +1,17 @@
++APRIORI DXE {
++  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
++  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
++  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
++  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
++  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
++  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
++  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
++  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
++  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
++  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
++}
+diff --git a/Platforms/XREAL/axrpuckPkg/Include/DXE.inc b/Platforms/XREAL/axrpuckPkg/Include/DXE.inc
+new file mode 100644
+index 00000000..61f04bc0
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Include/DXE.inc
+@@ -0,0 +1,60 @@
++  #
++  # Milestone 1: generic Mu modules only.
++  #
++  # Never add (brick-safety rules 4 and 5, UNIXNU_PUCK_BRINGUP.md section 3):
++  #   - the stock QcomPkg VariableDxe (NV variables in uefivarstore / RPMB) and anything uefisecapp-backed
++  #   - UFSDxe or any other flash BlockIo producer, or SiliciumPkg's MassStorage / UFP applications, until a
++  #     partition-confined, read-only-by-default storage policy exists
++  #   - capsule/FMP update drivers
++  # DiskIo/FAT are allowed only because the sole BlockIo in this firmware is the read-only RAM disk below.
++  #
++  INF MdeModulePkg/Core/Dxe/DxeMain.inf
++  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++
++  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
++  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
++  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
++  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
++  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++
++  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
++  # Required architectural protocol; nothing calls UpdateCapsule and there is no persistent capsule storage.
++  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
++  # RAM-backed (SiliciumPkg sets PcdEmuVariableNvModeEnable = TRUE): nothing is written to storage.
++  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
++  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
++  # PSCI (ArmPsciResetSystemLib).
++  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
++  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
++  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
++  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++
++  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
++
++  # UniXNU payload: read-only RAM disk (FAT in the boot image) -> DiskIo -> FAT. No PartitionDxe: the payload is a
++  # superfloppy FAT.
++  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++  INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
++  INF FatPkg/EnhancedFatDxe/Fat.inf
++
++  # UniXNU: menu application, its firmware boot option, and the XNU loader. With a payload, BDS runs UniXNU; when it
++  # returns ("Return to firmware"), PuckBootManagerLib's UnableToBoot hook chainloads Android.
++  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
++  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
++  INF DarwinBootPkg/Driver/DarwinBoot.inf
++
++  # Console on the mailbox SerialPortLib.
++  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
++  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
++  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
++
++  # RAM GOP in Display_Reserved (no panel; nothing scans it out). DarwinBoot hands it to XNU as the boot console, where
++  # GopFramebuffer presents into it and the USB screenshot verb reads it. No GraphicsConsoleDxe: UEFI text stays on the mailbox.
++  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
++
++  # BDS: PuckBootManagerLib chainloads Linux from PlatformBootManagerAfterConsole.
++  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+diff --git a/Platforms/XREAL/axrpuckPkg/Include/PuckMailbox.h b/Platforms/XREAL/axrpuckPkg/Include/PuckMailbox.h
+new file mode 100644
+index 00000000..73eb332c
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Include/PuckMailbox.h
+@@ -0,0 +1,88 @@
++/**
++  Android XR Puck RAM mailbox (UEFI_Mailbox, 0xC1500000, 1 MiB, uncached in the UEFI map).
++
++  The puck has no screen and no early serial, so this firmware logs into RAM and then chainloads the stock Linux
++  kernel; Android reads the mailbox back (tools/puck_probe/physdump). The same layout is written by the boot shim
++  (tools/puck_uefi/shim.S) and read by tools/puck_uefi/read_mailbox.py: keep all three in sync.
++
++  0x000  UINT64  Magic           "PUCKMBX1"
++  0x008  UINT64  AblX0           x0 from ABL at shim entry (the FDT)
++  0x010  UINT64  ImageBase       physical address the shim ran from (ABL's kernel load address)
++  0x018  UINT64  LinuxOffset     offset of the appended Linux Image from ImageBase (0 = none)
++  0x020  UINT64  LinuxSize       size of the appended Linux Image file
++  0x028  UINT64  ShimCntvct      CNTVCT_EL0 at shim entry
++  0x030  UINT64  Stage           progress marker, see PUCK_STAGE_*
++  0x038  UINT64  LogLength       bytes of text in Log[]
++  0x040  UINT64  ChainCntvct     CNTVCT_EL0 just before the jump to Linux
++  0x048  UINT64  ChainStatus     EFI_STATUS of the chainload attempt (0 = jumped)
++  0x050  UINT64  CntFrq          CNTFRQ_EL0 at shim entry
++  0x100  CHAR8   Log[]           DEBUG text, not wrapped: writing stops when full
++**/
++
++#ifndef _PUCK_MAILBOX_H_
++#define _PUCK_MAILBOX_H_
++
++#define PUCK_MAILBOX_BASE       0xC1500000ULL
++#define PUCK_MAILBOX_SIZE       0x100000ULL
++#define PUCK_MAILBOX_MAGIC      0x3158424D4B435550ULL  // "PUCKMBX1"
++#define PUCK_MAILBOX_LOG_OFFSET 0x100ULL
++#define PUCK_MAILBOX_LOG_SIZE   (PUCK_MAILBOX_SIZE - PUCK_MAILBOX_LOG_OFFSET)
++
++#define PUCK_STAGE_SHIM         1
++#define PUCK_STAGE_SEC          2
++#define PUCK_STAGE_BDS          3
++#define PUCK_STAGE_EXIT_BS      4
++#define PUCK_STAGE_JUMP         5
++#define PUCK_STAGE_FALLBACK     6   // deadman or exception fallback to Android, see Fallback
++#define PUCK_STAGE_XNU          7   // XNU attached its console (UniXNU-niobe-common niobe-ramlog-escape.patch)
++#define PUCK_STAGE_XNU_ESCAPE   8   // XNU escaping to Linux via PSCI CPU_ON (EscapeTarget/Status/Mpidr at 0xD8)
++
++// Fallback reasons (header field Fallback).
++#define PUCK_FALLBACK_DEADMAN   1   // nothing left boot services within PUCK_DEADMAN_SECONDS
++#define PUCK_FALLBACK_SYNC      2   // synchronous exception in UEFI
++#define PUCK_FALLBACK_SERROR    3   // SError in UEFI
++
++#define PUCK_TEST_USB_GCC        0x1   // log GCC USB GDSC/CBCR state before ExitBootServices
++#define PUCK_TEST_USB_DWC3       0x2   // also read DWC3 core registers (gated on GDSC/clocks)
++#define PUCK_TEST_PAC            0x4   // PAC probe at EL1 in BDS (PuckPacProbe.S), results at 0xA0
++
++#ifndef __ASSEMBLER__
++#include <Base.h>
++
++typedef struct {
++  UINT64  Magic;
++  UINT64  AblX0;
++  UINT64  ImageBase;
++  UINT64  LinuxOffset;
++  UINT64  LinuxSize;
++  UINT64  ShimCntvct;
++  UINT64  Stage;
++  UINT64  LogLength;
++  UINT64  ChainCntvct;
++  UINT64  ChainStatus;
++  UINT64  CntFrq;
++  UINT64  SpinMs;       // 0x58: requested pre-jump spin (pack.py --spin-ms), copied from the shim record
++  UINT64  SpinDoneMs;   // 0x60: spin progress, updated every 10 ms (shows when a reset hit, if DRAM survives it)
++  UINT64  TestFlags;    // 0x68: PUCK_TEST_* (pack.py --test-flags), copied from the shim record
++  UINT64  PayloadOffset;// 0x70: UniXNU FAT payload, offset from ImageBase (pack.py --payload; 0 = none)
++  UINT64  PayloadSize;  // 0x78: its size in bytes
++  UINT64  Fallback;     // 0x80: PUCK_FALLBACK_* when BDS fell back to Android without ExitBootServices
++  UINT64  FallbackEsr;  // 0x88: ESR_EL1 of the exception (exception fallbacks only)
++  UINT64  FallbackElr;  // 0x90: ELR_EL1
++  UINT64  FallbackFar;  // 0x98: FAR_EL1
++  UINT64  PacStep;      // 0xA0: PAC probe: last step started (11 = finished), see PuckPacProbe.S
++  UINT64  PacIsar1;     // 0xA8: ID_AA64ISAR1_EL1
++  UINT64  PacSctlr;     // 0xB0: SCTLR_EL1 before the probe
++  UINT64  PacSigned;    // 0xB8: PACIA result
++  UINT64  PacAuthed;    // 0xC0: AUTIA result (must equal the pointer)
++  UINT64  PacPoisoned;  // 0xC8: AUTIA with a wrong modifier (must differ)
++  UINT64  PacGa;        // 0xD0: PACGA result
++  UINT64  EscapeTarget; // 0xD8: XNU escape: MPIDR passed to PSCI CPU_ON
++  UINT64  EscapeStatus; // 0xE0: its PSCI return value (0 = started)
++  UINT64  EscapeMpidr;  // 0xE8: MPIDR of the core XNU escaped from
++} PUCK_MAILBOX_HEADER;
++
++#define PUCK_MAILBOX  ((volatile PUCK_MAILBOX_HEADER *)(UINTN)PUCK_MAILBOX_BASE)
++#endif
++
++#endif
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.c b/Platforms/XREAL/axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.c
+new file mode 100644
+index 00000000..59ea6351
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.c
+@@ -0,0 +1,32 @@
++/**
++  Android XR Puck configuration map.
++
++  Milestone 1 runs no stock Qualcomm DXEs, so this only carries the generic values. Deliberately absent: the DLOAD
++  cookie (download/ramdump mode stays the stock setting) and the SD/eMMC entries (the puck has UFS only).
++**/
++
++#include <Library/ConfigurationMapLib.h>
++
++STATIC
++EFI_CONFIGURATION_ENTRY_DESCRIPTOR
++gConfigurationDescriptor[] = {
++  // Configuration Map
++  {"NumCpus",                        6},
++  {"NumActiveCores",                 6},
++  {"MaxLogFileSize",                 0x400000},
++  {"SharedIMEMBaseAddr",             0x14680000},
++  {"EnableShell",                    0x0},
++  {"EnableMultiThreading",           0},
++  {"EnableVariablePolicyEngine",     0},
++  {"AllowNonPersistentVarsInRetail", 0x1}
++};
++
++VOID
++GetConfigurationMap (
++  OUT EFI_CONFIGURATION_ENTRY_DESCRIPTOR **ConfigurationDescriptor,
++  OUT UINT8                               *ConfigurationDescriptorCount)
++{
++  // Pass Data
++  *ConfigurationDescriptor      = gConfigurationDescriptor;
++  *ConfigurationDescriptorCount = ARRAY_SIZE (gConfigurationDescriptor);
++}
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf b/Platforms/XREAL/axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+new file mode 100644
+index 00000000..c81d9f80
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+@@ -0,0 +1,14 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = ConfigurationMapLib
++  FILE_GUID                      = 5B1E7D93-2C4A-4F68-8E0B-9D3A6C1F2E47
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = ConfigurationMapLib
++
++[Sources]
++  ConfigurationMapLib.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  QcomPkg/QcomPkg.dec
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.c b/Platforms/XREAL/axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.c
+new file mode 100644
+index 00000000..2ec81128
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.c
+@@ -0,0 +1,180 @@
++/**
++  SerialPortLib for the Android XR Puck: DEBUG output is appended to the RAM mailbox log.
++
++  Works with the MMU off (SEC, physical accesses are non-cacheable) and on (UEFI_Mailbox is mapped uncached), so the
++  text is in DRAM as soon as it is written and survives a chainload into Linux. The log is not wrapped: once full,
++  further output is dropped, which keeps the earliest (most useful) lines.
++
++  Each line starts with "[ssss.mmm] ", the time since the boot shim ran (CNTVCT, which keeps counting across the
++  shim, UEFI and the chainload).
++**/
++
++#include <Uefi/UefiBaseType.h>
++#include <Library/SerialPortLib.h>
++#include <PuckMailbox.h>
++
++STATIC
++VOID
++MailboxEnsureHeader (VOID)
++{
++  volatile PUCK_MAILBOX_HEADER *Mbx = PUCK_MAILBOX;
++
++  // The boot shim normally sets the header up; do it here if UEFI was entered some other way.
++  if (Mbx->Magic != PUCK_MAILBOX_MAGIC) {
++    Mbx->AblX0       = 0;
++    Mbx->ImageBase   = 0;
++    Mbx->LinuxOffset = 0;
++    Mbx->LinuxSize   = 0;
++    Mbx->ShimCntvct  = 0;
++    Mbx->Stage       = 0;
++    Mbx->LogLength   = 0;
++    Mbx->ChainCntvct = 0;
++    Mbx->ChainStatus = 0;
++    Mbx->CntFrq      = 0;
++    Mbx->SpinMs      = 0;
++    Mbx->SpinDoneMs  = 0;
++    Mbx->TestFlags   = 0;
++    Mbx->PayloadOffset = 0;
++    Mbx->PayloadSize = 0;
++    Mbx->Magic       = PUCK_MAILBOX_MAGIC;
++  }
++
++  if (Mbx->LogLength > PUCK_MAILBOX_LOG_SIZE) {
++    Mbx->LogLength = 0;
++  }
++}
++
++STATIC
++UINT64
++MailboxAppendStamp (
++  IN volatile PUCK_MAILBOX_HEADER *Mbx,
++  IN volatile UINT8               *Log,
++  IN UINT64                        Length)
++{
++  UINT64 Now;
++  UINT64 Frequency;
++  UINT64 Ms;
++  CHAR8  Stamp[16];
++  UINTN  Pos;
++
++  __asm__ volatile ("isb\n\tmrs %0, cntvct_el0" : "=r" (Now));
++  Frequency = Mbx->CntFrq != 0 ? Mbx->CntFrq : 19200000;
++  Ms        = Now > Mbx->ShimCntvct ? (Now - Mbx->ShimCntvct) / (Frequency / 1000) : 0;
++
++  // "[ssss.mmm] ", built right to left.
++  Pos          = sizeof (Stamp);
++  Stamp[--Pos] = ' ';
++  Stamp[--Pos] = ']';
++  for (UINTN Digit = 0; Digit < 7 || Ms != 0; Digit++) {
++    if (Digit == 3) {
++      Stamp[--Pos] = '.';
++    }
++
++    Stamp[--Pos] = (CHAR8)('0' + Ms % 10);
++    Ms          /= 10;
++    if (Pos == 1) {
++      break;
++    }
++  }
++
++  Stamp[--Pos] = '[';
++
++  for (; Pos < sizeof (Stamp) && Length < PUCK_MAILBOX_LOG_SIZE; Pos++) {
++    Log[Length++] = Stamp[Pos];
++  }
++
++  return Length;
++}
++
++RETURN_STATUS
++EFIAPI
++SerialPortInitialize (VOID)
++{
++  // Called from every module's DebugLib constructor: never reset an existing log here.
++  MailboxEnsureHeader ();
++
++  if (PUCK_MAILBOX->Stage < PUCK_STAGE_SEC) {
++    PUCK_MAILBOX->Stage = PUCK_STAGE_SEC;
++  }
++
++  return RETURN_SUCCESS;
++}
++
++UINTN
++EFIAPI
++SerialPortWrite (
++  IN UINT8  *Buffer,
++  IN UINTN   NumberOfBytes)
++{
++  volatile PUCK_MAILBOX_HEADER *Mbx = PUCK_MAILBOX;
++  volatile UINT8               *Log = (volatile UINT8 *)(UINTN)(PUCK_MAILBOX_BASE + PUCK_MAILBOX_LOG_OFFSET);
++  UINT64                        Length;
++  UINTN                         Index;
++
++  if (Buffer == NULL) {
++    return 0;
++  }
++
++  MailboxEnsureHeader ();
++  Length = Mbx->LogLength;
++
++  for (Index = 0; Index < NumberOfBytes && Length < PUCK_MAILBOX_LOG_SIZE; Index++) {
++    if (Length == 0 || Log[Length - 1] == '\n') {
++      Length = MailboxAppendStamp (Mbx, Log, Length);
++      if (Length >= PUCK_MAILBOX_LOG_SIZE) {
++        break;
++      }
++    }
++
++    Log[Length++] = Buffer[Index];
++  }
++
++  Mbx->LogLength = Length;
++
++  // Report everything as written, so DebugLib never retries into a full log.
++  return NumberOfBytes;
++}
++
++UINTN
++EFIAPI
++SerialPortRead (
++  OUT UINT8  *Buffer,
++  IN  UINTN   NumberOfBytes)
++{
++  return 0;
++}
++
++BOOLEAN
++EFIAPI
++SerialPortPoll (VOID)
++{
++  return FALSE;
++}
++
++RETURN_STATUS
++EFIAPI
++SerialPortSetControl (IN UINT32 Control)
++{
++  return RETURN_UNSUPPORTED;
++}
++
++RETURN_STATUS
++EFIAPI
++SerialPortGetControl (OUT UINT32 *Control)
++{
++  *Control = 0;
++  return RETURN_SUCCESS;
++}
++
++RETURN_STATUS
++EFIAPI
++SerialPortSetAttributes (
++  IN OUT UINT64              *BaudRate,
++  IN OUT UINT32              *ReceiveFifoDepth,
++  IN OUT UINT32              *Timeout,
++  IN OUT EFI_PARITY_TYPE     *Parity,
++  IN OUT UINT8               *DataBits,
++  IN OUT EFI_STOP_BITS_TYPE  *StopBits)
++{
++  return RETURN_SUCCESS;
++}
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.inf b/Platforms/XREAL/axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.inf
+new file mode 100644
+index 00000000..60b1835f
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.inf
+@@ -0,0 +1,21 @@
++## @file
++#  SerialPortLib that appends to the puck's RAM mailbox log (axrpuckPkg/Include/PuckMailbox.h).
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = MailboxSerialPortLib
++  FILE_GUID                      = 6C7E3A62-0D5B-4E8F-9B1A-3F2C7D4E5A61
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = SerialPortLib
++
++[Sources]
++  MailboxSerialPortLib.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  axrpuckPkg/axrpuck.dec
++
++[LibraryClasses]
++  BaseLib
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/XREAL/axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.c
+new file mode 100644
+index 00000000..0d4fb634
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -0,0 +1,93 @@
++/**
++  Android XR Puck (niobe) memory map.
++
++  GENERATED by tools/puck_uefi/gen_memorymap.py from the stock xbl_config `qcom,uefimem` table
++  (puck_fs/bootchain/xbl_config_dtbs/dtb_006c9c.dts). Do not edit by hand; edit the generator.
++
++  Deviations from the stock table:
++    - UEFI_FD is split: FD_Reserved (stock, left intact) + UEFI_FD (this firmware, FD_BASE 0xA7100000).
++    - Display_Reserved keeps only its first 16 MiB (SimpleFbDxe's RAM GOP framebuffer, zeroed by DEBUG SEC); the rest
++      is Splash_Reserved (zeroing all 149 MiB took 3.5 s) and its last MiB is UEFI_Mailbox (0xC1500000, uncached).
++    - GCC_CLK_CTL_REG (0x00100000) is added: the stock table does not map GCC.
++    - Kernel (0xA8000000, 256 MiB) stays Reserved: it holds this image, the appended Linux Image, ABL's FDT and initrd.
++    - HLOS_RAM_n: DRAM ABL gives Linux that the stock table leaves out, from ABL's FDT (captures/platform/abl_handoff.dtb):
++      /memory minus fixed /reserved-memory minus the stock table. PuckPlatformPeiLib re-checks them at boot.
++**/
++
++#include <Library/MemoryMapLib.h>
++
++STATIC
++EFI_MEMORY_REGION_DESCRIPTOR
++gMemoryDescriptor[] = {
++  // Name, Address, Length, HobOption, ResourceType, ResourceAttribute, MemoryType, ArmAttribute
++  // DDR Regions
++  {"RSRV0",                0x816E0000, 0x00320000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"XBL_DT",               0x81A00000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"XBL_Ramdump",          0x81A40000, 0x001C0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"AOP",                  0x81C00000, 0x000A0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"UEFI_Log",             0x81CE4000, 0x00010000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"SMEM",                 0x81D00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"HLOS_RAM_0",           0x81F20000, 0x00680000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"Global_SYNC",          0x82600000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"HLOS_RAM_1",           0x82800000, 0x18880000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"PIL_Reserved",         0x9B080000, 0x07200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"HLOS_RAM_2",           0xA2280000, 0x01380000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"Display_Demura",       0xA3600000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++  {"DBI_Dump",             0xA6100000, 0x00F00000, NoHob,  MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN},
++  {"FD_Reserved",          0xA7000000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD",              0xA7100000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"UEFI_FD_Reserved",     0xA7400000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"CPU_Vectors",          0xA7600000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"Info_Blk",             0xA7601000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
++  {"MMU_PageTables",       0xA7602000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Log_Buffer",           0xA7605000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
++  {"UEFI_Stack",           0xA760D000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"SEC_Heap",             0xA764D000, 0x0008C000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Sched_Heap",           0xA76D9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"FV_Region",            0xA7AD9000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"UEFI_RESV",            0xA7ED9000, 0x00127000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++  {"Kernel",               0xA8000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++  {"Display_Reserved",     0xB8000000, 0x01000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++  {"Splash_Reserved",      0xB9000000, 0x08500000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++  {"UEFI_Mailbox",         0xC1500000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"DXE_Heap",             0xC1600000, 0x16A00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"TZApps_Reserved",      0xD8000000, 0x04B00000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"HLOS_RAM_3",           0xDFC70000, 0x049D0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"DXE_Heap1",            0xE4640000, 0x0CDC0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"HLOS_RAM_4",           0xF1400000, 0x02400000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"HLOS_RAM_5",           0xF7C00000, 0x08400000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"HLOS_RAM_6",           0x880000000, 0x2F6FD000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"HLOS_RAM_7",           0x8B0000000, 0x08F00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"HLOS_RAM_8",           0x8C0000000, 0x140000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++  {"HLOS_RAM_9",           0xA00000000, 0x200000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++
++  // Other Memory Regions
++  {"IMEM_Cookie_Base",     0x14680000, 0x00001000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
++
++  // Register Regions
++  {"GCC_CLK_CTL_REG",      0x00100000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"IPC_ROUTER_TOP",       0x00400000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"SECURITY_CONTROL",     0x00780000, 0x00007000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"QUPV3_2",              0x00800000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"QUPV3_1",              0x00A00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"QUPV3_3",              0x00C00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"PRNG_CFG_PRNG",        0x010C0000, 0x0000C000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"CRYPTO0_CRYPTO",       0x01DC0000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"TCSR_TCSR_REGS",       0x01F00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"PERIPH_SS",            0x08800000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"USB",                  0x0A400000, 0x00400000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"AOSS",                 0x0B000000, 0x04000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"TLMM",                 0x0F000000, 0x01000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"SMMU",                 0x15000000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++  {"APSS_HM",              0x17000000, 0x00E00000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
++};
++
++VOID
++GetMemoryMap (
++  OUT EFI_MEMORY_REGION_DESCRIPTOR **MemoryDescriptor,
++  OUT UINT8                         *MemoryDescriptorCount)
++{
++  // Pass Data
++  *MemoryDescriptor      = gMemoryDescriptor;
++  *MemoryDescriptorCount = ARRAY_SIZE (gMemoryDescriptor);
++}
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.inf b/Platforms/XREAL/axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.inf
+new file mode 100644
+index 00000000..15d98313
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.inf
+@@ -0,0 +1,15 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = MemoryMapLib
++  FILE_GUID                      = 9A2E4C71-6D3B-4F80-A1C5-7E9B2D0F4C38
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = MemoryMapLib
++
++[Sources]
++  MemoryMapLib.c
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  MdePkg/MdePkg.dec
++  SiliciumPkg/SiliciumPkg.dec
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/AArch64/PuckJump.S b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/AArch64/PuckJump.S
+new file mode 100644
+index 00000000..29224a49
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/AArch64/PuckJump.S
+@@ -0,0 +1,35 @@
++//
++// PuckJumpToLinux (Entry, Fdt): leave UEFI for the Linux arm64 boot protocol and never return.
++//
++// Called after ExitBootServices with the Linux Image, the FDT and this code cleaned to PoC. Turns the EL1 MMU and
++// caches off (the state ABL hands over in, measured by tools/puck_probe), then branches to the Image with x0 = FDT.
++// Uses no stack and no memory after the MMU is off.
++//
++#include <AsmMacroLib.h>
++
++ASM_FUNC(PuckJumpToLinux)
++  msr   daifset, #0xf
++  mov   x19, x0
++  mov   x20, x1
++
++  mrs   x2, sctlr_el1
++  bic   x2, x2, #(1 << 0)       // M: MMU off
++  bic   x2, x2, #(1 << 2)       // C: data cache off
++  bic   x2, x2, #(1 << 12)      // I: instruction cache off
++  dsb   sy
++  msr   sctlr_el1, x2
++  isb
++
++  ic    iallu
++  tlbi  vmalle1
++  dsb   sy
++  isb
++
++  mov   x0, x20
++  mov   x1, xzr
++  mov   x2, xzr
++  mov   x3, xzr
++  br    x19
++1:
++  wfi
++  b     1b
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/AArch64/PuckPacProbe.S b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/AArch64/PuckPacProbe.S
+new file mode 100644
+index 00000000..71d75c81
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/AArch64/PuckPacProbe.S
+@@ -0,0 +1,81 @@
++//
++// PAC probe at EL1 under Gunyah (lab log 23). x0 = PUCK_PAC_PROBE in the mailbox (uncached).
++// Writes the step number before each access that could trap, so an exception fallback shows which one did.
++// Interrupts are masked and nothing is called while the test key and EnIA are live; both are restored.
++// PAuth instructions are .inst encodings so the file builds with -march=armv8.2-a.
++//
++#include <AsmMacroLib.h>
++
++#define APIAKEYLO_EL1  S3_0_C2_C1_0
++#define APIAKEYHI_EL1  S3_0_C2_C1_1
++#define SCTLR_ENIA     (1 << 31)
++
++.macro STEP n
++  mov   x1, #\n
++  str   x1, [x9]
++  dsb   sy
++.endm
++
++ASM_FUNC(PuckPacProbe)
++  mov   x9, x0
++  mrs   x15, daif
++  msr   daifset, #0xf
++
++  STEP  1                           // ID register
++  mrs   x2, id_aa64isar1_el1
++  str   x2, [x9, #0x08]
++
++  STEP  2                           // SCTLR_EL1
++  mrs   x3, sctlr_el1
++  str   x3, [x9, #0x10]
++
++  STEP  3                           // read APIA key (HCR_EL2.APK=0 traps this)
++  mrs   x4, APIAKEYLO_EL1
++  mrs   x5, APIAKEYHI_EL1
++
++  STEP  4                           // write a test APIA key
++  movz  x6, #0x1357
++  movk  x6, #0x2468, lsl #16
++  movk  x6, #0x9abc, lsl #32
++  movk  x6, #0xdef0, lsl #48
++  msr   APIAKEYLO_EL1, x6
++  eor   x7, x6, x6, ror #13
++  msr   APIAKEYHI_EL1, x7
++  isb
++
++  STEP  5                           // SCTLR_EL1.EnIA
++  orr   x7, x3, #SCTLR_ENIA
++  msr   sctlr_el1, x7
++  isb
++
++  STEP  6                           // PACIA x11, x12 (HCR_EL2.API=0 traps this)
++  mov   x11, x9                     // pointer: the probe block itself
++  mov   x12, #0x1234                // modifier
++  .inst 0xdac1018b                  // pacia x11, x12
++  str   x11, [x9, #0x18]
++
++  STEP  7                           // AUTIA x11, x12: must give back the pointer
++  .inst 0xdac1118b                  // autia x11, x12
++  str   x11, [x9, #0x20]
++
++  STEP  8                           // AUTIA with the wrong modifier: must not give back the pointer
++  mov   x13, x9
++  .inst 0xdac1018d                  // pacia x13, x12
++  add   x14, x12, #1
++  .inst 0xdac111cd                  // autia x13, x14
++  str   x13, [x9, #0x28]
++
++  STEP  9                           // PACGA x10, x9, x12 (generic key)
++  .inst 0x9acc312a                  // pacga x10, x9, x12
++  str   x10, [x9, #0x30]
++
++  STEP  10                          // restore SCTLR and the key
++  msr   sctlr_el1, x3
++  isb
++  msr   APIAKEYLO_EL1, x4
++  msr   APIAKEYHI_EL1, x5
++  isb
++
++  STEP  11                          // done
++  msr   daif, x15
++  ret
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/PuckBootManager.c b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/PuckBootManager.c
+new file mode 100644
+index 00000000..60808bfc
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/PuckBootManager.c
+@@ -0,0 +1,590 @@
++/**
++  DeviceBootManagerLib for the Android XR Puck.
++
++  Milestone 1 of the UEFI bring-up: prove SEC, DXE and BDS on niobe with the log in the RAM mailbox, then hand the
++  CPU back to the stock Linux kernel appended to this image, exactly as ABL would have (same FDT, same initrd), so
++  Android comes up and the log can be read from it. See UNIXNU_PUCK_BRINGUP.md.
++**/
++
++#include <Uefi.h>
++#include <Library/ArmLib.h>
++#include <Library/IoLib.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/CacheMaintenanceLib.h>
++#include <Library/DebugLib.h>
++#include <Library/DeviceBootManagerLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Guid/FileInfo.h>
++#include <Protocol/BlockIo.h>
++#include <Protocol/Cpu.h>
++#include <Protocol/SimpleFileSystem.h>
++#include <PuckMailbox.h>
++
++#define LINUX_ARM64_MAGIC  0x644D5241U   // "ARM\x64" at offset 0x38 of an arm64 Image
++#define FDT_MAGIC          0xD00DFEEDU   // big endian at offset 0 of an FDT
++#define JUMP_CODE_BYTES    256
++
++// BDS falls back to Android if nothing has left boot services by then (UniXNU's menu, a hung driver, ...).
++#define PUCK_DEADMAN_SECONDS  45
++
++VOID
++EFIAPI
++PuckJumpToLinux (
++  IN UINT64  Entry,
++  IN UINT64  Fdt);
++
++STATIC
++UINT64
++ReadCntvct (VOID)
++{
++  UINT64 Value;
++
++  __asm__ volatile ("isb\n\tmrs %0, cntvct_el0" : "=r" (Value));
++  return Value;
++}
++
++//
++// USB hand-off snapshot (read-only). GCC is always powered, so its GDSC and branch registers are safe to read. A DWC3
++// core is read only if its GDSC is on and its master and config-NoC clocks run; an unclocked read can hang the bus.
++// Offsets: gcc-niobe.c and the live DT (qcom,gdsc@1a5004 etc.). 0xA400000 is port1, the planned debug channel.
++//
++#define GCC_BASE          0x00100000UL
++#define GDSC_PWR_ON       BIT31
++#define CBCR_CLK_OFF      BIT31
++
++typedef struct {
++  CONST CHAR8 *Name;
++  UINT64       Dwc3;
++  UINT32       Gdsc, PhyGdsc;
++  UINT32       Master, CfgNoc, Aggre, Utmi, Sleep, PhyAux, PhyComAux, PhyPipe;
++} PUCK_USB_PORT;
++
++STATIC CONST PUCK_USB_PORT mUsbPorts[] = {
++  { "port1 usb30_sec",  0x0A400000, 0x0A5004, 0x0A600C,
++    0x0A5018, 0x0A5090, 0x0A508C, 0x0A5028, 0x0A5024, 0x0A5060, 0x0A5064, 0x0A5068 },
++  { "usb30_prim",       0x0A600000, 0x039004, 0x05000C,
++    0x039018, 0x03908C, 0x039090, 0x039028, 0x039024, 0x039060, 0x039064, 0x039068 },
++};
++
++STATIC CONST struct {
++  CONST CHAR8 *Name;
++  UINT32       Offset;
++} mDwc3Regs[] = {
++  { "GSNPSID",      0xC120 },
++  { "GCTL",         0xC110 },
++  { "GSTS",         0xC118 },
++  { "GUSB2PHYCFG",  0xC200 },
++  { "GUSB3PIPECTL", 0xC2C0 },
++  { "DCFG",         0xC700 },
++  { "DCTL",         0xC704 },
++  { "DEVTEN",       0xC708 },
++  { "DSTS",         0xC70C },
++  { "GEVNTSIZ0",    0xC408 },
++};
++
++STATIC
++UINT32
++GccRead (IN UINT32 Offset)
++{
++  return MmioRead32 (GCC_BASE + Offset);
++}
++
++STATIC
++VOID
++PuckUsbSnapshot (IN UINT64 Flags)
++{
++  for (UINTN Port = 0; Port < ARRAY_SIZE (mUsbPorts); Port++) {
++    CONST PUCK_USB_PORT *U = &mUsbPorts[Port];
++    UINT32               Gdsc, Master, CfgNoc;
++
++    Gdsc   = GccRead (U->Gdsc);
++    Master = GccRead (U->Master);
++    CfgNoc = GccRead (U->CfgNoc);
++
++    DEBUG ((DEBUG_WARN, "Puck: USB %a (%lx): gdsc %08x phy_gdsc %08x\n", U->Name, U->Dwc3, Gdsc, GccRead (U->PhyGdsc)));
++    DEBUG ((DEBUG_WARN, "Puck:   cbcr master %08x cfg_noc %08x aggre %08x utmi %08x sleep %08x\n",
++            Master, CfgNoc, GccRead (U->Aggre), GccRead (U->Utmi), GccRead (U->Sleep)));
++    DEBUG ((DEBUG_WARN, "Puck:   cbcr phy_aux %08x phy_com_aux %08x phy_pipe %08x\n",
++            GccRead (U->PhyAux), GccRead (U->PhyComAux), GccRead (U->PhyPipe)));
++
++    if ((Flags & PUCK_TEST_USB_DWC3) == 0) {
++      continue;
++    }
++
++    if ((Gdsc & GDSC_PWR_ON) == 0 || (Master & CBCR_CLK_OFF) != 0 || (CfgNoc & CBCR_CLK_OFF) != 0) {
++      DEBUG ((DEBUG_WARN, "Puck:   core unpowered or unclocked: DWC3 not read\n"));
++      continue;
++    }
++
++    for (UINTN Reg = 0; Reg < ARRAY_SIZE (mDwc3Regs); Reg++) {
++      DEBUG ((DEBUG_WARN, "Puck:   %-12a %08x\n", mDwc3Regs[Reg].Name, MmioRead32 (U->Dwc3 + mDwc3Regs[Reg].Offset)));
++    }
++  }
++}
++
++//
++// Payload check (milestone 3a): connect the RAM disk and log what the FAT payload holds, before chainloading Linux.
++//
++STATIC
++VOID
++PuckListDirectory (
++  IN EFI_FILE_PROTOCOL *Root,
++  IN CHAR16            *Path)
++{
++  EFI_FILE_PROTOCOL *Dir;
++  EFI_FILE_INFO     *Info;
++  UINTN              Size;
++  EFI_STATUS         Status;
++
++  Status = Root->Open (Root, &Dir, Path, EFI_FILE_MODE_READ, 0);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_WARN, "Puck:   %s: %r\n", Path, Status));
++    return;
++  }
++
++  Info = AllocatePool (SIZE_1KB);
++  if (Info == NULL) {
++    Dir->Close (Dir);
++    return;
++  }
++
++  DEBUG ((DEBUG_WARN, "Puck:   %s\n", Path));
++  for (;;) {
++    Size   = SIZE_1KB;
++    Status = Dir->Read (Dir, &Size, Info);
++    if (EFI_ERROR (Status) || Size == 0) {
++      break;
++    }
++
++    DEBUG ((DEBUG_WARN, "Puck:     %-24s %10lu%a\n", Info->FileName, Info->FileSize,
++            (Info->Attribute & EFI_FILE_DIRECTORY) != 0 ? " <dir>" : ""));
++  }
++
++  FreePool (Info);
++  Dir->Close (Dir);
++}
++
++STATIC
++VOID
++PuckListPayload (VOID)
++{
++  EFI_HANDLE                      *Handles;
++  UINTN                            Count;
++  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
++  EFI_FILE_PROTOCOL               *Root;
++  EFI_STATUS                       Status;
++
++  if (PUCK_MAILBOX->PayloadSize == 0) {
++    return;
++  }
++
++  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_ERROR, "Puck: payload set but no BlockIo: %r\n", Status));
++    return;
++  }
++
++  for (UINTN Index = 0; Index < Count; Index++) {
++    gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
++  }
++
++  FreePool (Handles);
++
++  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_ERROR, "Puck: payload set but no file system: %r\n", Status));
++    return;
++  }
++
++  DEBUG ((DEBUG_WARN, "Puck: %lu file system(s)\n", (UINT64)Count));
++  for (UINTN Index = 0; Index < Count; Index++) {
++    Status = gBS->HandleProtocol (Handles[Index], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
++    if (EFI_ERROR (Status) || EFI_ERROR (Fs->OpenVolume (Fs, &Root))) {
++      continue;
++    }
++
++    PuckListDirectory (Root, L"\\");
++    PuckListDirectory (Root, L"\\EFI\\UniXNU");
++    Root->Close (Root);
++  }
++
++  FreePool (Handles);
++}
++
++STATIC
++UINT32
++ReadBe32 (IN UINT64 Address)
++{
++  return SwapBytes32 (*(volatile UINT32 *)(UINTN)Address);
++}
++
++STATIC
++EFI_STATUS
++PuckExitBootServices (VOID)
++{
++  EFI_STATUS             Status;
++  EFI_MEMORY_DESCRIPTOR *Map     = NULL;
++  UINTN                  MapSize = 0;
++  UINTN                  MapKey;
++  UINTN                  DescSize;
++  UINT32                 DescVersion;
++  UINTN                  Capacity;
++
++  Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescSize, &DescVersion);
++  if (Status != EFI_BUFFER_TOO_SMALL) {
++    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
++  }
++
++  // Room for the descriptors this allocation itself adds.
++  Capacity = MapSize + 8 * DescSize;
++  Map      = AllocatePool (Capacity);
++  if (Map == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  for (UINTN Attempt = 0; Attempt < 2; Attempt++) {
++    MapSize = Capacity;
++    Status  = gBS->GetMemoryMap (&MapSize, Map, &MapKey, &DescSize, &DescVersion);
++    if (EFI_ERROR (Status)) {
++      return Status;
++    }
++
++    // On failure the map changed (a notify allocated); only GetMemoryMap and ExitBootServices are allowed again.
++    Status = gBS->ExitBootServices (gImageHandle, MapKey);
++    if (!EFI_ERROR (Status)) {
++      return EFI_SUCCESS;
++    }
++  }
++
++  return Status;
++}
++
++STATIC
++EFI_STATUS
++PuckChainloadLinux (
++  IN BOOLEAN  Raw
++  )
++{
++  volatile PUCK_MAILBOX_HEADER *Mbx = PUCK_MAILBOX;
++  EFI_STATUS                    Status;
++  UINT64                        Image;
++  UINT64                        ImageSize;
++  UINT64                        Fdt;
++  UINT64                        FdtSize;
++
++  if (Mbx->Magic != PUCK_MAILBOX_MAGIC || Mbx->ImageBase == 0 || Mbx->LinuxOffset == 0) {
++    DEBUG ((DEBUG_ERROR, "Puck: no boot shim record (magic %lx base %lx linux +%lx)\n",
++            Mbx->Magic, Mbx->ImageBase, Mbx->LinuxOffset));
++    return EFI_NOT_FOUND;
++  }
++
++  Image = Mbx->ImageBase + Mbx->LinuxOffset;
++  if ((Image & (SIZE_2MB - 1)) != 0 || *(volatile UINT32 *)(UINTN)(Image + 0x38) != LINUX_ARM64_MAGIC) {
++    DEBUG ((DEBUG_ERROR, "Puck: no arm64 Image at %lx\n", Image));
++    return EFI_NOT_FOUND;
++  }
++
++  // Header image_size covers .bss; text_offset must be 0 (checked again by the packer).
++  ImageSize = *(volatile UINT64 *)(UINTN)(Image + 0x10);
++  if (ImageSize < Mbx->LinuxSize) {
++    ImageSize = Mbx->LinuxSize;
++  }
++
++  if (*(volatile UINT64 *)(UINTN)(Image + 0x08) != 0) {
++    DEBUG ((DEBUG_ERROR, "Puck: Image text_offset is not 0\n"));
++    return EFI_UNSUPPORTED;
++  }
++
++  Fdt = Mbx->AblX0;
++  if (Fdt == 0 || ReadBe32 (Fdt) != FDT_MAGIC) {
++    DEBUG ((DEBUG_ERROR, "Puck: no FDT at x0 = %lx\n", Fdt));
++    return EFI_NOT_FOUND;
++  }
++
++  FdtSize = ReadBe32 (Fdt + 4);
++
++  DEBUG ((DEBUG_WARN, "Puck: chainloading Linux at %lx (%lx bytes) with ABL's FDT at %lx (%lx bytes)\n",
++          Image, ImageSize, Fdt, FdtSize));
++  DEBUG ((DEBUG_WARN, "Puck: %lu ms since the shim\n",
++          Mbx->CntFrq ? (ReadCntvct () - Mbx->ShimCntvct) * 1000 / Mbx->CntFrq : 0));
++
++  // Opt-in only: reading port1's DWC3 at hand-off was followed by a USB wedge on the Mac side (lab log 18).
++  if ((Mbx->TestFlags & (PUCK_TEST_USB_GCC | PUCK_TEST_USB_DWC3)) != 0) {
++    PuckUsbSnapshot (Mbx->TestFlags);
++  }
++
++  if (Raw) {
++    // Fallback from a timer callback or an exception handler: boot services stay up, so mask interrupts and stop
++    // both generic timers instead; Linux reprograms the GIC and timers from scratch.
++    ArmDisableInterrupts ();
++    ArmWriteCntvCtl (0);
++    ArmWriteCntpCtl (0);
++    Mbx->Stage = PUCK_STAGE_FALLBACK;
++  } else {
++    Status = PuckExitBootServices ();
++    if (EFI_ERROR (Status)) {
++      DEBUG ((DEBUG_ERROR, "Puck: ExitBootServices failed: %r\n", Status));
++      return Status;
++    }
++
++    // Boot services are gone: only the mailbox (plain memory writes) from here on.
++    Mbx->Stage = PUCK_STAGE_EXIT_BS;
++    ArmDisableInterrupts ();
++  }
++
++  // Linux boot protocol: the Image (and its FDT) must be clean to PoC; this code runs on after the MMU goes off.
++  WriteBackDataCacheRange ((VOID *)(UINTN)Image, ImageSize);
++  WriteBackDataCacheRange ((VOID *)(UINTN)Fdt, FdtSize);
++  WriteBackDataCacheRange ((VOID *)(UINTN)PuckJumpToLinux, JUMP_CODE_BYTES);
++
++  // Watchdog test: spin with interrupts masked and nothing petting anything, as early XNU will.
++  if (Mbx->SpinMs != 0) {
++    UINT64 Frequency = Mbx->CntFrq != 0 ? Mbx->CntFrq : 19200000;
++    UINT64 Start     = ReadCntvct ();
++    UINT64 Done      = 0;
++
++    DEBUG ((DEBUG_WARN, "Puck: spinning %lu ms\n", Mbx->SpinMs));
++    while (Done < Mbx->SpinMs) {
++      Done = (ReadCntvct () - Start) / (Frequency / 1000);
++      if (Done >= Mbx->SpinDoneMs + 10) {
++        Mbx->SpinDoneMs = Done;
++        if (Done % 10000 < 10) {
++          DEBUG ((DEBUG_WARN, "Puck: spin %lu ms\n", Done));
++        }
++      }
++    }
++
++    Mbx->SpinDoneMs = Done;
++  }
++
++  DEBUG ((DEBUG_WARN, "Puck: jumping\n"));
++  Mbx->ChainStatus = 0;
++  Mbx->ChainCntvct = ReadCntvct ();
++  if (!Raw) {
++    Mbx->Stage = PUCK_STAGE_JUMP;
++  }
++
++  PuckJumpToLinux (Image, Fdt);
++
++  // Not reached.
++  return EFI_ABORTED;
++}
++
++EFI_HANDLE
++EFIAPI
++DeviceBootManagerBeforeConsole (
++  OUT EFI_DEVICE_PATH_PROTOCOL  **DevicePath,
++  OUT BDS_CONSOLE_CONNECT_ENTRY **PlatformConsoles)
++{
++  return NULL;
++}
++
++STATIC EFI_EVENT mDeadmanEvent;
++STATIC EFI_EVENT mExitBootServicesEvent;
++
++// Fallback to Android without ExitBootServices: keeps every hang and crash in UEFI observable, since the mailbox
++// survives the chainload but not a forced reset (lab log 22).
++STATIC
++VOID
++PuckFallback (
++  IN UINT64  Reason,
++  IN UINT64  Esr,
++  IN UINT64  Elr,
++  IN UINT64  Far
++  )
++{
++  volatile PUCK_MAILBOX_HEADER *Mbx = PUCK_MAILBOX;
++
++  ArmDisableInterrupts ();
++  if (Mbx->Fallback != 0) {
++    // A fault inside the fallback itself: stop here rather than recurse.
++    CpuDeadLoop ();
++  }
++
++  Mbx->Fallback    = Reason;
++  Mbx->FallbackEsr = Esr;
++  Mbx->FallbackElr = Elr;
++  Mbx->FallbackFar = Far;
++  DEBUG ((DEBUG_ERROR, "Puck: FALLBACK %lu (ESR %lx ELR %lx FAR %lx), chainloading Android\n", Reason, Esr, Elr, Far));
++  Mbx->ChainStatus = (UINT64)PuckChainloadLinux (TRUE);
++  CpuDeadLoop ();
++}
++
++STATIC
++VOID
++EFIAPI
++PuckDeadman (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  DEBUG ((DEBUG_ERROR, "Puck: deadman: nothing booted within %u s\n", PUCK_DEADMAN_SECONDS));
++  PuckFallback (PUCK_FALLBACK_DEADMAN, 0, 0, 0);
++}
++
++STATIC
++VOID
++EFIAPI
++PuckException (
++  IN     EFI_EXCEPTION_TYPE  ExceptionType,
++  IN OUT EFI_SYSTEM_CONTEXT  SystemContext
++  )
++{
++  EFI_SYSTEM_CONTEXT_AARCH64 *Ctx = SystemContext.SystemContextAArch64;
++
++  DEBUG ((DEBUG_ERROR, "Puck: exception %d: ESR %lx ELR %lx FAR %lx SP %lx LR %lx\n",
++          (INT32)ExceptionType, Ctx->ESR, Ctx->ELR, Ctx->FAR, Ctx->SP, Ctx->LR));
++  PuckFallback (ExceptionType == EXCEPT_AARCH64_SERROR ? PUCK_FALLBACK_SERROR : PUCK_FALLBACK_SYNC,
++                Ctx->ESR, Ctx->ELR, Ctx->FAR);
++}
++
++// Whoever exits boot services (DarwinBoot, our own chainload) owns the machine from then on.
++STATIC
++VOID
++EFIAPI
++PuckDisarm (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  EFI_CPU_ARCH_PROTOCOL *Cpu;
++
++  gBS->SetTimer (mDeadmanEvent, TimerCancel, 0);
++  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu))) {
++    Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, NULL);
++    Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SERROR, NULL);
++  }
++}
++
++STATIC
++VOID
++PuckArmFallback (VOID)
++{
++  EFI_CPU_ARCH_PROTOCOL *Cpu;
++  EFI_STATUS             Status;
++
++  Status = gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu);
++  if (!EFI_ERROR (Status)) {
++    Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, PuckException);
++    if (!EFI_ERROR (Status)) {
++      Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SERROR, PuckException);
++    }
++  }
++  DEBUG ((DEBUG_WARN, "Puck: exception fallback %r\n", Status));
++
++  // One below TPL_HIGH_LEVEL so it still fires while something spins at TPL_NOTIFY.
++  Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_HIGH_LEVEL - 1, PuckDeadman, NULL, &mDeadmanEvent);
++  if (!EFI_ERROR (Status)) {
++    Status = gBS->SetTimer (mDeadmanEvent, TimerRelative, (UINT64)PUCK_DEADMAN_SECONDS * 10000000);
++  }
++  DEBUG ((DEBUG_WARN, "Puck: deadman %u s %r\n", PUCK_DEADMAN_SECONDS, Status));
++
++  gBS->CreateEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, PuckDisarm, NULL, &mExitBootServicesEvent);
++}
++
++VOID
++EFIAPI
++PuckPacProbe (
++  IN volatile UINT64  *Block
++  );
++
++// arm64e needs PAC at EL1. The ID registers say it exists (APA=3, GPA=1); this checks Gunyah lets it run.
++STATIC
++VOID
++PuckRunPacProbe (VOID)
++{
++  volatile PUCK_MAILBOX_HEADER *Mbx = PUCK_MAILBOX;
++  UINT64                        Pointer = (UINT64)(UINTN)&Mbx->PacStep;
++  UINT64                        Isar1;
++  BOOLEAN                       Works;
++
++  DEBUG ((DEBUG_WARN, "Puck: PAC probe starting (an exception here falls back to Android with ESR/ELR)\n"));
++  PuckPacProbe (&Mbx->PacStep);
++
++  Isar1 = Mbx->PacIsar1;
++  Works = Mbx->PacSigned != Pointer && Mbx->PacAuthed == Pointer && Mbx->PacPoisoned != Pointer;
++  DEBUG ((DEBUG_WARN, "Puck: PAC ISAR1 %lx (APA %lu API %lu GPA %lu GPI %lu) SCTLR %lx\n", Isar1,
++          (Isar1 >> 4) & 0xF, (Isar1 >> 8) & 0xF, (Isar1 >> 24) & 0xF, (Isar1 >> 28) & 0xF, Mbx->PacSctlr));
++  DEBUG ((DEBUG_WARN, "Puck: PAC ptr %lx signed %lx authed %lx wrong-modifier %lx pacga %lx\n",
++          Pointer, Mbx->PacSigned, Mbx->PacAuthed, Mbx->PacPoisoned, Mbx->PacGa));
++  DEBUG ((DEBUG_WARN, "Puck: PAC at EL1 %a (step %lu)\n", Works ? "WORKS" : "DOES NOT WORK", Mbx->PacStep));
++}
++
++STATIC
++VOID
++PuckChainloadOrReport (VOID)
++{
++  EFI_STATUS Status;
++
++  Status = PuckChainloadLinux (FALSE);
++
++  // Only on failure: leave the reason for the reader and let BDS carry on.
++  PUCK_MAILBOX->ChainStatus = (UINT64)Status;
++  DEBUG ((DEBUG_ERROR, "Puck: chainload failed: %r\n", Status));
++}
++
++EFI_DEVICE_PATH_PROTOCOL **
++EFIAPI
++DeviceBootManagerAfterConsole (VOID)
++{
++  PUCK_MAILBOX->Stage = PUCK_STAGE_BDS;
++  DEBUG ((DEBUG_WARN, "Puck: BDS reached\n"));
++
++  // With a UniXNU payload, BDS goes on to the boot options (UniXNUDxe registers UniXNU). Android is chainloaded from
++  // DeviceBootManagerUnableToBoot once UniXNU returns. Without one, chainload now (milestone 1).
++  if ((PUCK_MAILBOX->TestFlags & PUCK_TEST_PAC) != 0) {
++    PuckArmFallback ();
++    PuckRunPacProbe ();
++  }
++
++  if (PUCK_MAILBOX->PayloadSize != 0) {
++    PuckListPayload ();
++    if ((PUCK_MAILBOX->TestFlags & PUCK_TEST_PAC) == 0) {
++      PuckArmFallback ();
++    }
++    DEBUG ((DEBUG_WARN, "Puck: payload present, handing over to the boot options\n"));
++    return NULL;
++  }
++
++  PuckChainloadOrReport ();
++  return NULL;
++}
++
++EFI_DEVICE_PATH_PROTOCOL **
++EFIAPI
++DeviceBootManagerOnDemandConInConnect (VOID)
++{
++  return NULL;
++}
++
++VOID
++EFIAPI
++DeviceBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *BootOption)
++{
++  return;
++}
++
++EFI_STATUS
++EFIAPI
++DeviceBootManagerPriorityBoot (IN OUT EFI_BOOT_MANAGER_LOAD_OPTION *BootOption)
++{
++  return EFI_SUCCESS;
++}
++
++VOID
++EFIAPI
++DeviceBootManagerUnableToBoot (VOID)
++{
++  // Every boot option returned (UniXNU's "Return to firmware" included): fall back to Android.
++  DEBUG ((DEBUG_WARN, "Puck: no boot option took over, falling back to Android\n"));
++  PuckChainloadOrReport ();
++}
++
++VOID
++EFIAPI
++DeviceBootManagerBdsEntry (VOID)
++{
++  return;
++}
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/PuckBootManagerLib.inf b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/PuckBootManagerLib.inf
+new file mode 100644
+index 00000000..15f9b3df
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/PuckBootManagerLib/PuckBootManagerLib.inf
+@@ -0,0 +1,46 @@
++## @file
++#  DeviceBootManagerLib for the Android XR Puck.
++#
++#  Milestone 1: once consoles are up, exit boot services and chainload the stock Linux kernel appended to this
++#  image (with ABL's own FDT and initrd), so Android boots and the mailbox log can be read back from it.
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = PuckBootManagerLib
++  FILE_GUID                      = 2F4B8C1D-7A3E-4D59-B6C2-8E1F0A9D3B74
++  MODULE_TYPE                    = DXE_DRIVER
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = DeviceBootManagerLib|DXE_DRIVER
++
++[Sources]
++  PuckBootManager.c
++
++[Sources.AArch64]
++  AArch64/PuckJump.S
++  AArch64/PuckPacProbe.S
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  MsCorePkg/MsCorePkg.dec
++  ArmPkg/ArmPkg.dec
++  axrpuckPkg/axrpuck.dec
++
++[LibraryClasses]
++  ArmLib
++  BaseLib
++  BaseMemoryLib
++  CacheMaintenanceLib
++  DebugLib
++  IoLib
++  MemoryAllocationLib
++  UefiBootServicesTableLib
++
++[Protocols]
++  gEfiCpuArchProtocolGuid
++  gEfiBlockIoProtocolGuid
++  gEfiSimpleFileSystemProtocolGuid
++
++[Guids]
++  gEfiFileInfoGuid
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPei.c b/Platforms/XREAL/axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPei.c
+new file mode 100644
+index 00000000..df0364f4
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPei.c
+@@ -0,0 +1,202 @@
++/**
++  PlatformPeiLib for the Android XR Puck (runs in SEC, after memory init).
++
++  ABL's initrd is vendor ramdisk || boot ramdisk || bootconfig, and a GKI ABL rejects a ramdisk in boot.img, so the
++  UniXNU FAT payload does not travel as a ramdisk. tools/puck_uefi/pack.py appends it to the kernel blob after Linux
++  instead, and the shim records where (PayloadOffset/PayloadSize in the mailbox). Here it is published the way
++  upstream UniXNURamDiskDxe expects: an entry-argument HOB holding the address of an FDT whose
++  /chosen/linux,initrd-start/end is the payload. That FDT is a copy; ABL's FDT is left untouched for the Linux
++  chainload.
++
++  It also re-checks the HLOS_RAM_n regions of MemoryMapLib (gen_memorymap.py: DRAM that ABL gives Linux and the stock
++  table leaves out) against the FDT this ABL handed over. A region that is not inside /memory, or touches a fixed
++  /reserved-memory region, is withdrawn: allocated as EfiReservedMemoryType, so neither UEFI nor DarwinBoot uses it.
++**/
++
++#include <PiPei.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/FdtLib.h>
++#include <Library/HobLib.h>
++#include <Library/MemoryMapLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/PcdLib.h>
++#include <PuckMailbox.h>
++
++// Mu-Silicium entry-argument HOB (UniXNU docs/porting/uefi-firmware.md, "Payload discovery").
++STATIC CONST EFI_GUID mEntryArgHobGuid = {
++  0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }
++};
++
++#define FDT_COPY_SLACK  SIZE_4KB
++
++// FDT reg pairs are <2 2> cells on this platform (root and /reserved-memory).
++STATIC
++BOOLEAN
++PuckRegPair (CONST UINT8 *Reg, INT32 Index, UINT64 *Base, UINT64 *Size)
++{
++  UINT64  Cells[2];
++
++  CopyMem (Cells, Reg + (UINTN)Index * 16, sizeof (Cells));
++  *Base = Fdt64ToCpu (Cells[0]);
++  *Size = Fdt64ToCpu (Cells[1]);
++  return *Size != 0;
++}
++
++STATIC
++BOOLEAN
++PuckRangeInMemory (CONST VOID *Fdt, UINT64 Base, UINT64 Size)
++{
++  CONST UINT8  *Reg;
++  INT32        Node;
++  INT32        Len;
++  INT32        Index;
++  UINT64       RegBase;
++  UINT64       RegSize;
++
++  for (Node = FdtFirstSubnode (Fdt, 0); Node >= 0; Node = FdtNextSubnode (Fdt, Node)) {
++    Reg = FdtGetProp (Fdt, Node, "device_type", &Len);
++    if (Reg == NULL || Len != 7 || CompareMem (Reg, "memory", 7) != 0) {
++      continue;
++    }
++    Reg = FdtGetProp (Fdt, Node, "reg", &Len);
++    for (Index = 0; Reg != NULL && Index < Len / 16; Index++) {
++      if (PuckRegPair (Reg, Index, &RegBase, &RegSize) && Base >= RegBase && Base + Size <= RegBase + RegSize) {
++        return TRUE;
++      }
++    }
++  }
++  return FALSE;
++}
++
++STATIC
++BOOLEAN
++PuckRangeReserved (CONST VOID *Fdt, UINT64 Base, UINT64 Size)
++{
++  CONST UINT8  *Reg;
++  INT32        Parent;
++  INT32        Node;
++  INT32        Len;
++  INT32        Index;
++  UINT64       RegBase;
++  UINT64       RegSize;
++
++  Parent = FdtPathOffset (Fdt, "/reserved-memory");
++  if (Parent < 0) {
++    return TRUE;    // Cannot tell: treat as reserved.
++  }
++  for (Node = FdtFirstSubnode (Fdt, Parent); Node >= 0; Node = FdtNextSubnode (Fdt, Node)) {
++    Reg = FdtGetProp (Fdt, Node, "reg", &Len);
++    for (Index = 0; Reg != NULL && Index < Len / 16; Index++) {
++      if (PuckRegPair (Reg, Index, &RegBase, &RegSize) && Base < RegBase + RegSize && RegBase < Base + Size) {
++        return TRUE;
++      }
++    }
++  }
++  return FALSE;
++}
++
++STATIC
++VOID
++PuckCheckHlosRam (VOID)
++{
++  volatile PUCK_MAILBOX_HEADER  *Mbx = PUCK_MAILBOX;
++  EFI_MEMORY_REGION_DESCRIPTOR  *Map;
++  CONST VOID                    *Fdt;
++  UINT8                         Count;
++  UINT8                         Index;
++  UINT64                        Total;
++  UINT64                        Withdrawn;
++
++  GetMemoryMap (&Map, &Count);
++  Fdt = (Mbx->Magic == PUCK_MAILBOX_MAGIC) ? (CONST VOID *)(UINTN)Mbx->AblX0 : NULL;
++  if (Fdt != NULL && FdtCheckHeader (Fdt) != 0) {
++    Fdt = NULL;
++  }
++  Total = 0;
++  Withdrawn = 0;
++  for (Index = 0; Index < Count; Index++) {
++    if (AsciiStrnCmp (Map[Index].Name, "HLOS_RAM_", 9) != 0) {
++      continue;
++    }
++    Total += Map[Index].Length;
++    if (Fdt != NULL && PuckRangeInMemory (Fdt, Map[Index].Address, Map[Index].Length) &&
++        !PuckRangeReserved (Fdt, Map[Index].Address, Map[Index].Length)) {
++      continue;
++    }
++    DEBUG ((DEBUG_ERROR, "Puck: %a %lx+%lx is not free DRAM in ABL's FDT, withdrawn\n",
++            Map[Index].Name, Map[Index].Address, Map[Index].Length));
++    BuildMemoryAllocationHob (Map[Index].Address, Map[Index].Length, EfiReservedMemoryType);
++    Withdrawn += Map[Index].Length;
++  }
++  DEBUG ((DEBUG_WARN, "Puck: HLOS RAM %lu MiB, %lu MiB withdrawn\n", Total >> 20, Withdrawn >> 20));
++}
++
++STATIC
++VOID
++PuckPublishPayload (VOID)
++{
++  volatile PUCK_MAILBOX_HEADER *Mbx = PUCK_MAILBOX;
++  CONST VOID                   *Fdt;
++  VOID                         *Copy;
++  UINTN                         CopySize;
++  INT32                         Chosen;
++  UINT64                        Payload;
++  UINT64                        Value;
++  EFI_PHYSICAL_ADDRESS          CopyAddress;
++
++  if (Mbx->Magic != PUCK_MAILBOX_MAGIC || Mbx->PayloadSize == 0) {
++    DEBUG ((DEBUG_WARN, "Puck: no UniXNU payload in this image\n"));
++    return;
++  }
++
++  Payload = Mbx->ImageBase + Mbx->PayloadOffset;
++  Fdt     = (CONST VOID *)(UINTN)Mbx->AblX0;
++  if (Fdt == NULL || FdtCheckHeader (Fdt) != 0) {
++    DEBUG ((DEBUG_ERROR, "Puck: payload present but no valid FDT at %lx\n", Mbx->AblX0));
++    return;
++  }
++
++  CopySize = FdtTotalSize (Fdt) + FDT_COPY_SLACK;
++  Copy     = AllocatePages (EFI_SIZE_TO_PAGES (CopySize));
++  if (Copy == NULL || FdtOpenInto (Fdt, Copy, (INT32)CopySize) != 0) {
++    DEBUG ((DEBUG_ERROR, "Puck: cannot copy the FDT (%lu bytes)\n", (UINT64)CopySize));
++    return;
++  }
++
++  Chosen = FdtPathOffset (Copy, "/chosen");
++  if (Chosen < 0) {
++    Chosen = FdtAddSubnode (Copy, 0, "chosen");
++  }
++
++  Value = CpuToFdt64 (Payload);
++  if (Chosen < 0 || FdtSetProp (Copy, Chosen, "linux,initrd-start", &Value, sizeof (Value)) != 0) {
++    DEBUG ((DEBUG_ERROR, "Puck: cannot set initrd-start in the FDT copy\n"));
++    return;
++  }
++
++  Value = CpuToFdt64 (Payload + Mbx->PayloadSize);
++  if (FdtSetProp (Copy, Chosen, "linux,initrd-end", &Value, sizeof (Value)) != 0) {
++    DEBUG ((DEBUG_ERROR, "Puck: cannot set initrd-end in the FDT copy\n"));
++    return;
++  }
++
++  CopyAddress = (EFI_PHYSICAL_ADDRESS)(UINTN)Copy;
++  BuildGuidDataHob (&mEntryArgHobGuid, &CopyAddress, sizeof (CopyAddress));
++
++  DEBUG ((DEBUG_WARN, "Puck: UniXNU payload %lx-%lx (%lu bytes, %a), FDT copy at %lx\n",
++          Payload, Payload + Mbx->PayloadSize, Mbx->PayloadSize,
++          CompareMem ((VOID *)(UINTN)Payload, "UNXNFAT1", 8) == 0 ? "packed" : "raw",
++          CopyAddress));
++}
++
++EFI_STATUS
++EFIAPI
++PlatformPeim (VOID)
++{
++  BuildFvHob (PcdGet64 (PcdFvBaseAddress), PcdGet32 (PcdFvSize));
++  PuckCheckHlosRam ();
++  PuckPublishPayload ();
++  return EFI_SUCCESS;
++}
+diff --git a/Platforms/XREAL/axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPeiLib.inf b/Platforms/XREAL/axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPeiLib.inf
+new file mode 100644
+index 00000000..11830e5f
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPeiLib.inf
+@@ -0,0 +1,38 @@
++## @file
++#  PlatformPeiLib for the Android XR Puck (runs in SEC).
++#
++#  Builds the FV HOB, and, when the boot image carries a UniXNU FAT payload, publishes it the way upstream
++#  UniXNURamDiskDxe expects: an entry-argument HOB pointing at an FDT whose /chosen initrd range is the payload.
++#  The FDT is a copy, so ABL's own FDT stays as it was for the Linux chainload.
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = PuckPlatformPeiLib
++  FILE_GUID                      = 7C2D9E41-8B3A-4F15-A6E0-5D1B9C3F2A84
++  MODULE_TYPE                    = SEC
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = PlatformPeiLib
++
++[Sources]
++  PuckPlatformPei.c
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  MdePkg/MdePkg.dec
++  axrpuckPkg/axrpuck.dec
++  SiliciumPkg/SiliciumPkg.dec
++
++[LibraryClasses]
++  BaseMemoryLib
++  DebugLib
++  FdtLib
++  HobLib
++  MemoryAllocationLib
++  MemoryMapLib
++  BaseLib
++  PcdLib
++
++[FixedPcd]
++  gArmTokenSpaceGuid.PcdFvBaseAddress
++  gArmTokenSpaceGuid.PcdFvSize
+diff --git a/Platforms/XREAL/axrpuckPkg/axrpuck.dec b/Platforms/XREAL/axrpuckPkg/axrpuck.dec
+new file mode 100644
+index 00000000..df20ec48
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/axrpuck.dec
+@@ -0,0 +1,12 @@
++## @file
++#  Android XR Puck (niobe / SXR2330P) device package.
++##
++
++[Defines]
++  DEC_SPECIFICATION              = 0x00010005
++  PACKAGE_NAME                   = axrpuckPkg
++  PACKAGE_GUID                   = 8D3C6F2A-41B7-4E0C-9A5D-2B7E1C4F6A93
++  PACKAGE_VERSION                = 0.1
++
++[Includes]
++  Include
+diff --git a/Platforms/XREAL/axrpuckPkg/axrpuck.dsc b/Platforms/XREAL/axrpuckPkg/axrpuck.dsc
+new file mode 100644
+index 00000000..dfaf4286
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/axrpuck.dsc
+@@ -0,0 +1,68 @@
++##
++#  Android XR Puck (niobe / SXR2330P), Project Silicium UEFI.
++#
++#  Milestone 1 ("chainload"): generic Mu DXEs only, no stock Qualcomm binaries, no storage driver. DEBUG output goes
++#  to the RAM mailbox (UEFI_Mailbox, 0xC1500000); BDS then chainloads the stock Linux kernel appended to the boot
++#  image so Android comes up and the log can be read from it. See UNIXNU_PUCK_BRINGUP.md (brick-safety rules).
++##
++
++[Defines]
++  PLATFORM_NAME                  = axrpuck
++  PLATFORM_GUID                  = 3E7B9D24-58C1-4A6F-8B0D-1C2E4F6A8B90
++  PLATFORM_VERSION               = 0.1
++  DSC_SPECIFICATION              = 0x00010005
++  OUTPUT_DIRECTORY               = Build/axrpuckPkg
++  SUPPORTED_ARCHITECTURES        = AARCH64
++  BUILD_TARGETS                  = RELEASE|DEBUG
++  SKUID_IDENTIFIER               = DEFAULT
++  FLASH_DEFINITION               = axrpuckPkg/axrpuck.fdf
++  USE_CUSTOM_DISPLAY_DRIVER      = 0
++  SOC_TYPE                       = 0
++
++!include NiobePkg/NiobePkg.dsc.inc
++
++[PcdsFixedAtBuild]
++  # UniXNU's log lines at DEBUG_WARN so they reach the mailbox (the DEBUG print level excludes DEBUG_INFO).
++  gUniXNUPkgTokenSpaceGuid.PcdUniXNUDebugLevel|0x00000002
++
++  # No form browser in this firmware (no setup UI): disable BDS driver-health repair, which asserts without one (lab log 22).
++  gEfiMdeModulePkgTokenSpaceGuid.PcdDriverHealthConfigureForm|{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
++
++  gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
++  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0xA760D000
++  gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize|0x40000
++
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemManufacturer|"XREAL"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemModel|"Android XR Puck"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailModel|"axrpuck"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"axrpuck"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"niobe"
++
++  # No panel: SimpleFbDxe publishes a RAM GOP in Display_Reserved (16 MiB, see gen_memorymap.py) that nothing scans
++  # out. XNU gets it as its boot console (DarwinBoot), and the USB screenshot verb reads it. 1080p BGRA.
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|1920
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|1080
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
++
++  gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
++
++[LibraryClasses]
++  MemoryMapLib|axrpuckPkg/Library/MemoryMapLib/MemoryMapLib.inf
++  ConfigurationMapLib|axrpuckPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
++  # Overrides QcomPkg's: chainload Linux from BDS (milestone 1).
++  DeviceBootManagerLib|axrpuckPkg/Library/PuckBootManagerLib/PuckBootManagerLib.inf
++  # Overrides SiliciumPkg's FrameBufferSerialPortLib (no panel): DEBUG text goes to the RAM mailbox.
++  SerialPortLib|axrpuckPkg/Library/MailboxSerialPortLib/MailboxSerialPortLib.inf
++  # Overrides QcomPkg's: that one scans FD_Reserved for an XBL scheduler and calls into what it finds. On the puck
++  # FD_Reserved still holds the stock firmware's leftovers, so milestone 1 must not execute it; only the FV HOB.
++  PlatformPeiLib|axrpuckPkg/Library/PuckPlatformPeiLib/PuckPlatformPeiLib.inf
++  # UniXNU boot menu and configuration reader.
++  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
++
++[Components]
++  # Upstream UniXNU (ports/UniXNU/package): publishes the payload from the entry-argument HOB's FDT (PuckPlatformPeiLib).
++  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++  # UniXNU boot menu (firmware boot option) and the XNU loader.
++  UniXNUPkg/Application/UniXNU/UniXNU.inf
++  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
++  DarwinBootPkg/Driver/DarwinBoot.inf
+diff --git a/Platforms/XREAL/axrpuckPkg/axrpuck.fdf b/Platforms/XREAL/axrpuckPkg/axrpuck.fdf
+new file mode 100644
+index 00000000..3fcf5152
+--- /dev/null
++++ b/Platforms/XREAL/axrpuckPkg/axrpuck.fdf
+@@ -0,0 +1,66 @@
++##
++#  Android XR Puck firmware volume. FD_BASE 0xA7100000 (UEFI_FD), FD_SIZE 0x300000: the boot shim copies the FD there.
++##
++
++[FD.SILICIUM_UEFI]
++BaseAddress   = $(FD_BASE)|gArmTokenSpaceGuid.PcdFdBaseAddress
++Size          = $(FD_SIZE)|gArmTokenSpaceGuid.PcdFdSize
++ErasePolarity = 1
++BlockSize     = 0x1000
++NumBlocks     = $(FD_BLOCKS)
++
++0x00000000|$(FD_SIZE)
++gArmTokenSpaceGuid.PcdFvBaseAddress|gArmTokenSpaceGuid.PcdFvSize
++FV = FVMAIN_COMPACT
++
++[FV.FvMain]
++FvNameGuid         = 7A4C2E91-3D5B-4F60-8A1E-9C0B2D4F6E83
++BlockSize          = 0x1000
++NumBlocks          = 0
++FvAlignment        = 8
++ERASE_POLARITY     = 1
++MEMORY_MAPPED      = TRUE
++STICKY_WRITE       = TRUE
++LOCK_CAP           = TRUE
++LOCK_STATUS        = TRUE
++WRITE_DISABLED_CAP = TRUE
++WRITE_ENABLED_CAP  = TRUE
++WRITE_STATUS       = TRUE
++WRITE_LOCK_CAP     = TRUE
++WRITE_LOCK_STATUS  = TRUE
++READ_DISABLED_CAP  = TRUE
++READ_ENABLED_CAP   = TRUE
++READ_STATUS        = TRUE
++READ_LOCK_CAP      = TRUE
++READ_LOCK_STATUS   = TRUE
++
++  !include Include/APRIORI.inc
++  !include Include/DXE.inc
++
++[FV.FVMAIN_COMPACT]
++FvAlignment        = 8
++ERASE_POLARITY     = 1
++MEMORY_MAPPED      = TRUE
++STICKY_WRITE       = TRUE
++LOCK_CAP           = TRUE
++LOCK_STATUS        = TRUE
++WRITE_DISABLED_CAP = TRUE
++WRITE_ENABLED_CAP  = TRUE
++WRITE_STATUS       = TRUE
++WRITE_LOCK_CAP     = TRUE
++WRITE_LOCK_STATUS  = TRUE
++READ_DISABLED_CAP  = TRUE
++READ_ENABLED_CAP   = TRUE
++READ_STATUS        = TRUE
++READ_LOCK_CAP      = TRUE
++READ_LOCK_STATUS   = TRUE
++
++  INF SiliciumPkg/Sec/Sec.inf
++
++  FILE FV_IMAGE = 9E21FD93-9C72-4c15-8C4B-E77F1DB2D792 {
++    SECTION GUIDED EE4E5898-3914-4259-9D6E-DC7BD79403CF PROCESSING_REQUIRED = TRUE {
++      SECTION FV_IMAGE = FVMAIN
++    }
++  }
++
++  !include SiliciumPkg/Common.fdf.inc
+diff --git a/Resources/Configs/axrpuck.toml b/Resources/Configs/axrpuck.toml
+new file mode 100644
+index 00000000..117b5433
+--- /dev/null
++++ b/Resources/Configs/axrpuck.toml
+@@ -0,0 +1,13 @@
++#
++# Android XR Puck (niobe). Only [uefi_fd] is used: the boot image is packed by tools/puck_uefi/pack.py with the
++# puck boot shim (text_offset 0, x0 kept, appended Linux), not by build_uefi.py's BootShim/mkbootimg path.
++#
++[status]
++model_count = 1
++
++[boot_shim]
++requires_kernel_header = true
++
++[uefi_fd]
++base = 0xA7100000
++size = 0x300000
+diff --git a/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/AArch64/PlatformHelper.S b/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/AArch64/PlatformHelper.S
+new file mode 100644
+index 00000000..4fe52812
+--- /dev/null
++++ b/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/AArch64/PlatformHelper.S
+@@ -0,0 +1,4 @@
++#include <AsmMacroLib.h>
++
++ASM_FUNC(PlatformAssemblyInitialize)
++  ret
+diff --git a/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/PlatformSec.c b/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/PlatformSec.c
+new file mode 100644
+index 00000000..eb63668d
+--- /dev/null
++++ b/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/PlatformSec.c
+@@ -0,0 +1,14 @@
++/**
++  niobe PlatformSecLib.
++
++  LanaiPkg detaches the MDP SMMU streams here so a panel splash keeps working. The puck has no panel, and its apps
++  SMMU is owned by Gunyah, so nothing is touched: SEC only reads and writes DRAM it owns (rule 6 of the bring-up's
++  brick-safety rules).
++**/
++
++#include <Library/PlatformSecLib.h>
++
++VOID
++PlatformInitialize ()
++{
++}
+diff --git a/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/PlatformSecLib.inf b/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/PlatformSecLib.inf
+new file mode 100644
+index 00000000..361d40e7
+--- /dev/null
++++ b/Silicon/Qualcomm/NiobePkg/Library/PlatformSecLib/PlatformSecLib.inf
+@@ -0,0 +1,18 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = PlatformSecLib
++  FILE_GUID                      = 4E8A1C37-5B2D-4F96-8C0E-3A7D9B2F1E65
++  MODULE_TYPE                    = SEC
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = PlatformSecLib
++
++[Sources]
++  PlatformSec.c
++
++[Sources.AArch64]
++  AArch64/PlatformHelper.S
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  MdePkg/MdePkg.dec
++  SiliciumPkg/SiliciumPkg.dec
+diff --git a/Silicon/Qualcomm/NiobePkg/NiobePkg.dsc.inc b/Silicon/Qualcomm/NiobePkg/NiobePkg.dsc.inc
+new file mode 100644
+index 00000000..25aa3e76
+--- /dev/null
++++ b/Silicon/Qualcomm/NiobePkg/NiobePkg.dsc.inc
+@@ -0,0 +1,33 @@
++##
++#  Qualcomm niobe (SXR2330P, Android XR Puck): 6x Cortex-A78C r0p2 (MIDR 0x410FD4B2) in one cluster, GICv3, Gunyah.
++#  Forked from LanaiPkg (SM8650); values measured on the puck (UNIXNU_PUCK_BRINGUP.md, section 1).
++##
++
++[Defines]
++  USE_PHYSICAL_TIMER                         = 0
++  HAS_ACTLR_EL1_UNIMPLEMENTED_ERRATA         = 1
++  HAS_AMCNTENSET0_EL0_UNIMPLEMENTED_ERRATA   = 1
++  HAS_GIC_V3_WITHOUT_IRM_FLAG_SUPPORT_ERRATA = 1
++  HAS_PSCI_MEMPROTECT_FAILING_ERRATA         = 0
++
++!include QcomPkg/QcomPkg.dsc.inc
++
++[BuildOptions]
++  # Cortex-A78C is ARMv8.2 (+RCpc, +crypto, PAC per ID_AA64ISAR1 = 0x01200031): no v9 instructions.
++  *_*_AARCH64_CC_FLAGS = -march=armv8.2-a+crypto+rcpc
++
++[PcdsFixedAtBuild]
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemTableId|0x20202045424F494E  # "NIOBE   "
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemRevision|0x0629             # soc_id 629
++
++  gArmPlatformTokenSpaceGuid.PcdCoreCount|6
++  gArmPlatformTokenSpaceGuid.PcdClusterCount|1
++
++  gArmTokenSpaceGuid.PcdGicDistributorBase|0x17200000
++  gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x17260000
++
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorModel|"Snapdragon (TM) XR (niobe) @ 2.71 GHz"
++  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorPartNumber|"SXR2330P"
++
++[LibraryClasses]
++  PlatformSecLib|NiobePkg/Library/PlatformSecLib/PlatformSecLib.inf

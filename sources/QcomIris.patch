@@ -1,0 +1,1094 @@
+From 0c926c69de7553648ebf2695f0fa8e3030886541 Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 02:39:06 -0700
+Subject: [PATCH 1/7] VtHost: take the encoder properties set in one message
+
+emul carries a dictionary of them under ,pro. It was answered with success and dropped, and with it the bit rate and the key frame
+interval of clients that set all at once.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp     | 74 ++++++++++++++++++++++++++++++++-----------
+ tests/vthost_host.cpp | 15 ++++++++-
+ 2 files changed, 69 insertions(+), 20 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 62d6a564d47ee4e036cb1217a6f379e35bbf75dd..490ec792917f7470ec30c6769b980b298e69c508 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -1720,13 +1720,6 @@ bool plistNodeInt(const uint8_t *p, uint32_t n, uint64_t off, int64_t &out) {
+     return false;
+ }
+ 
+-bool plistInt(const uint8_t *p, uint32_t n, int64_t &out) {
+-    uint32_t offsetSize, refSize; uint64_t objects, top, table, off;
+-    if (!plistMeta(p, n, offsetSize, refSize, objects, top, table)) return false;
+-    if (!plistObjOffset(p, n, offsetSize, objects, table, top, off)) return false;
+-    return plistNodeInt(p, n, off, out);
+-}
+-
+ bool plistDictBool(const uint8_t *p, uint32_t n, const char *key, bool &out) {
+     uint32_t offsetSize, refSize; uint64_t objects, top, table, off;
+     if (!plistMeta(p, n, offsetSize, refSize, objects, top, table)) return false;
+@@ -1774,29 +1767,34 @@ void applyEncoderControls(Session *s) {
+     if (s->encGopSize) setEncoderCtrl(s, CidGopSize, s->encGopSize);
+ }
+ 
+-void setEncoderProperty(Session *s, const uint8_t *m, uint32_t n) {
+-    if (!s || !s->encoder) return;
+-    Param key, val;
+-    char name[96] = "";
+-    if (!param(m, n, cc(",key"), key) || !plistString(key.value, key.size, name, sizeof name)) return;
+-    if (!param(m, n, cc(",val"), val)) return;
++bool plistNodeString(const uint8_t *p, uint32_t n, uint64_t off, char *out, uint32_t outSize) {
++    if ((p[off] & 0xf0) != 0x50) return false;
++    uint64_t at = off + 1, length = 0;
++    if (!plistLength(p, n, at, p[off], length) || at > n - 32 || length > n - 32 - at || length >= outSize) return false;
++    memcpy(out, p + at, length);
++    out[length] = 0;
++    return true;
++}
++
++// One property: its value is the object at `off` of the property list p.
++void setEncoderProperty(Session *s, const char *name, const uint8_t *p, uint32_t n, uint64_t off) {
+     int64_t iv = 0;
+-    if (!strcmp(name, "AverageBitRate") && plistInt(val.value, val.size, iv) && iv > 0) {
++    if (!strcmp(name, "AverageBitRate") && plistNodeInt(p, n, off, iv) && iv > 0) {
+         s->encBitrate = iv > 245000000 ? 245000000u : uint32_t(iv);
+         if (s->open) setEncoderCtrl(s, CidBitrate, s->encBitrate);
+-    } else if (!strcmp(name, "MaxKeyFrameInterval") && plistInt(val.value, val.size, iv) && iv > 0) {
++    } else if (!strcmp(name, "MaxKeyFrameInterval") && plistNodeInt(p, n, off, iv) && iv > 0) {
+         s->encGopSize = iv > 0x7fffffff ? 0x7fffffffu : uint32_t(iv);
+         if (s->open) setEncoderCtrl(s, CidGopSize, s->encGopSize);
+-    } else if (!strcmp(name, "ExpectedFrameRate") && plistInt(val.value, val.size, iv) && iv > 0) {
++    } else if (!strcmp(name, "ExpectedFrameRate") && plistNodeInt(p, n, off, iv) && iv > 0) {
+         s->encFrameRate = iv > 240 ? 240u : uint32_t(iv);
+-    } else if (!strcmp(name, "AllowFrameReordering") && plistInt(val.value, val.size, iv)) {
++    } else if (!strcmp(name, "AllowFrameReordering") && plistNodeInt(p, n, off, iv)) {
+         // emitEncoded() always sends invalid DTS (no reordering); force B-frames off even when requested.
+         (void)iv;
+         s->encAllowBFrames = 0;
+         if (s->open && !s->outputStreaming && !s->captureStreaming) setEncoderCtrl(s, CidBFrames, 0);
+     } else if (!strcmp(name, "ProfileLevel")) {
+         char prof[64] = "";
+-        if (plistString(val.value, val.size, prof, sizeof prof)) {
++        if (plistNodeString(p, n, off, prof, sizeof prof)) {
+             if (!hevcSession(s)) {
+                 if (!strncmp(prof, "H264_Baseline", 13)) s->encProfile = 0;
+                 else if (!strncmp(prof, "H264_Main", 9)) s->encProfile = 2;
+@@ -1811,6 +1809,40 @@ void setEncoderProperty(Session *s, const uint8_t *m, uint32_t n) {
+         }
+     }
+ }
++
++// eset: ,key and ,val, a property list each.
++void setEncoderProperty(Session *s, const uint8_t *m, uint32_t n) {
++    if (!s || !s->encoder) return;
++    Param key, val;
++    char name[96] = "";
++    if (!param(m, n, cc(",key"), key) || !plistString(key.value, key.size, name, sizeof name)) return;
++    if (!param(m, n, cc(",val"), val)) return;
++    uint32_t offsetSize, refSize; uint64_t objects, top, table, off;
++    if (!plistMeta(val.value, val.size, offsetSize, refSize, objects, top, table) ||
++        !plistObjOffset(val.value, val.size, offsetSize, objects, table, top, off)) return;
++    setEncoderProperty(s, name, val.value, val.size, off);
++}
++
++// emul: several at once, ,pro a dictionary of them.
++void setEncoderProperties(Session *s, const uint8_t *m, uint32_t size) {
++    if (!s || !s->encoder) return;
++    Param all;
++    uint32_t offsetSize, refSize; uint64_t objects, top, table, off, count = 0;
++    if (!param(m, size, cc(",pro"), all)) return;
++    const uint8_t *p = all.value;
++    const uint32_t n = all.size;
++    if (!plistMeta(p, n, offsetSize, refSize, objects, top, table) || !plistObjOffset(p, n, offsetSize, objects, table, top, off) ||
++        (p[off] & 0xf0) != 0xd0) return;
++    uint64_t at = off + 1;
++    if (!plistLength(p, n, at, p[off], count) || at > n - 32 || count > (n - 32 - at) / (2 * refSize)) return;
++    for (uint64_t i = 0; i < count; ++i) {
++        uint64_t keyOff, valOff;
++        char name[96] = "";
++        if (plistObjOffset(p, n, offsetSize, objects, table, plistReadBE(p + at + i * refSize, refSize), keyOff) &&
++            plistObjOffset(p, n, offsetSize, objects, table, plistReadBE(p + at + (count + i) * refSize, refSize), valOff) &&
++            plistNodeString(p, n, keyOff, name, sizeof name)) setEncoderProperty(s, name, p, n, valOff);
++    }
++}
+ #endif
+ constexpr uint32_t MaxGuestMessage = 16384;
+ 
+@@ -3590,7 +3622,11 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+         setEncoderProperty(s, m, n);
+         replyStatus(c, h, 0);
+         break;
+-    case cc("emul"): case cc("epfr"):
++    case cc("emul"):
++        setEncoderProperties(s, m, n);
++        replyStatus(c, h, 0);
++        break;
++    case cc("epfr"):
+         replyStatus(c, h, 0);
+         break;
+ #else
+diff --git a/tests/vthost_host.cpp b/tests/vthost_host.cpp
+index 0ba87b96206af3ce498623f88543378d69de3dab..cc778a1b657ae2b6bb37568e5c74d1cfe8fc4b81 100644
+--- a/tests/vthost_host.cpp
++++ b/tests/vthost_host.cpp
+@@ -1306,8 +1306,21 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
+         int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
+     };
+     const bool isHevc = (codec == cc("hvc1"));
+-    sendEsetInt("AverageBitRate", isHevc ? 12000000 : 8000000);
+     sendEsetInt("MaxKeyFrameInterval", 60);
++    /* emul: the bit rate among properties the host does not know */
++    {
++        Plist all;
++        const int keys[] = {all.string("RealTime"), all.string("AverageBitRate"), all.string("ColorPrimaries")};
++        const int values[] = {all.boolean(true), all.integer(isHevc ? 12000000 : 8000000), all.string("ITU_R_709_2")};
++        uint8_t buf[512];
++        const uint64_t req = g.nextReq++;
++        Writer wr(buf, sizeof buf);
++        wr.header(cc("emul"), FlagRequest, uuid, req);
++        wr.plist(cc(",pro"), all, all.dict(keys, values, 3));
++        CHECK(vt_host_message(g.host, buf, wr.size(), nullptr, 0) == 0);
++        GuestMsg rep = g.waitReply(cc("emul"), req);
++        int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
++    }
+     sendEsetInt("ExpectedFrameRate", 60);
+     /* Request AllowFrameReordering=true (and integer 1): must still force B-frames=0 to preserve invalid-DTS contract. */
+     sendEsetBool("AllowFrameReordering", true);
+-- 
+2.55.0
+
+
+From 840476015dd132bd930b4c8eca2cda5667499944 Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 03:01:22 -0700
+Subject: [PATCH 2/7] VtHost: list the encoder settings it applies, and answer
+ with them
+
+AVAssetWriter throws an exception for a compression setting that the encoder does not list, so visionOS could not record the screen.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp     | 105 +++++++++++++++++++++++++++++-------------
+ tests/vthost_host.cpp |  17 +++++++
+ 2 files changed, 89 insertions(+), 33 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 490ec792917f7470ec30c6769b980b298e69c508..2e0714b72c8c2beb28aaf2514fcef01280db3c5b 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -9,7 +9,7 @@
+ //          HEVC). The guest registers each as "paravirtualized:<CMClassImplementationID>" (rating 400, above its software ones).
+ //   +dec   a decoder instance (,cod the codec type, ,cid the ID): answered with ,err ,ver ,hin.
+ //   dset dcop dsup   properties: taken; the supported list (dsup) names UsingHardwareAcceleratedVideoDecoder alone, which dcop
+-//          answers true (esup/ecop: the encoder's, UsingHardwareAcceleratedVideoEncoder).
++//          answers true (esup/ecop: the encoder's, and the settings eset applies: bit rate, key frame interval, frame rate, profile).
+ //   dsta   the session's format (,fds an ImageDescription with avcC or hvcC): a iris media session is opened, its OUTPUT queue set
+ //          up and streaming; the guest is told the pixel buffers it should allocate (Dpba, 420v of the coded size) before the
+ //          answer. What the device cannot decode (outside its frame sizes, not 4:2:0) is refused here, and VideoToolbox takes its
+@@ -2763,23 +2763,79 @@ void teardown(Session *s) {
+     OSSafeReleaseNULL(s->holder);
+ }
+ 
++struct EncoderProfile {const char *name; int32_t value;};
++constexpr EncoderProfile EncoderProfilesH264[3] = {{"H264_Baseline_AutoLevel", 0}, {"H264_Main_AutoLevel", 2}, {"H264_High_AutoLevel", 4}};
++
+ // dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
+ // hardware codecs'). VideoToolbox answers a property missing here itself (kVTPropertyNotSupportedErr) and sends no dcop/ecop
+-// or dset/eset for it: only that the codec runs on hardware, which dcop/ecop answer, is listed.
+-void supportedProperties(Client *c, const Header &h) {
++// or dset/eset for it: that the codec runs on hardware, which dcop/ecop answer, and what setEncoderProperty applies. AVAssetWriter
++// throws an exception for a compression setting that is not listed.
++void supportedProperties(Client *c, const Session *s, const Header &h) {
++    constexpr uint32_t Capacity = 2048;
++    Plist *p = new Plist();
++    uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(Capacity));
++    if (p && buffer) {
++        const int type = p->string("PropertyType"), access = p->string("ReadWriteStatus"), boolean = p->string("Boolean");
++        int names[6], values[6], count = 0;
++        const auto list = [&](const char *name, int kind, const char *status) {
++            const int keys[2] = {type, access}, about[2] = {kind, p->string(status)};
++            names[count] = p->string(name);
++            values[count++] = p->dict(keys, about, 2);
++        };
++        list(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder", boolean, "ReadOnly");
++        if (h.type == cc("esup") && s && s->encoder) {
++            const int number = p->string("Number");
++            list("AverageBitRate", number, "ReadWrite");
++            list("MaxKeyFrameInterval", number, "ReadWrite");
++            list("ExpectedFrameRate", number, "ReadWrite");
++            list("AllowFrameReordering", boolean, "ReadWrite");
++            int profiles[3];
++            const bool hevc = hevcSession(s);
++            for (int i = 0; i < (hevc ? 1 : 3); ++i) profiles[i] = p->string(hevc ? "HEVC_Main_AutoLevel" : EncoderProfilesH264[i].name);
++            const int keys[3] = {type, access, p->string("SupportedValueList")};
++            const int about[3] = {p->string("Enumeration"), p->string("ReadWrite"), p->array(profiles, hevc ? 1 : 3)};
++            names[count] = p->string("ProfileLevel");
++            values[count++] = p->dict(keys, about, 3);
++        }
++        const int supported = p->dict(names, values, uint32_t(count));
++        Writer w(buffer, Capacity);
++        w.header(h.type, FlagReply, h.uuid, h.request);
++        w.s32(cc(",err"), 0);
++        w.plist(cc(",sup"), *p, supported);
++        sendToGuest(c, w, buffer);
++    }
++    delete p;
++    if (buffer) IOFree(buffer, Capacity);
++}
++
++// dcop/ecop: that the codec runs on hardware, and what the encoder was set to. Anything else (an HEVC encoder session asks
++// MVHEVCVideoLayerIDs, the layers of a multiview stream), or a setting nobody made, is kVTPropertyNotSupportedErr, as a codec without
++// it answers.
++void copyProperty(Client *c, const Session *s, const Header &h, const char *name) {
+     Plist *p = new Plist();
+-    uint8_t buffer[384];
++    uint8_t buffer[192];
+     if (!p) return;
+-    const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+-    const int typeValues[2] = {p->string("Boolean"), p->string("ReadOnly")};
+-    const int names[1] = {p->string(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")};
+-    const int values[1] = {p->dict(typeKeys, typeValues, 2)};
+-    const int supported = p->dict(names, values, 1);
+-    Writer w(buffer, sizeof buffer);
+-    w.header(h.type, FlagReply, h.uuid, h.request);
+-    w.s32(cc(",err"), 0);
+-    w.plist(cc(",sup"), *p, supported);
+-    sendToGuest(c, w, buffer);
++    int value = -1;
++    if (!strcmp(name, h.type == cc("dcop") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder"))
++        value = p->boolean(true);
++    else if (h.type == cc("ecop") && s && s->encoder) {
++        if (!strcmp(name, "AverageBitRate") && s->encBitrate) value = p->integer(s->encBitrate);
++        else if (!strcmp(name, "MaxKeyFrameInterval") && s->encGopSize) value = p->integer(s->encGopSize);
++        else if (!strcmp(name, "ExpectedFrameRate") && s->encFrameRate) value = p->integer(s->encFrameRate);
++        else if (!strcmp(name, "AllowFrameReordering")) value = p->boolean(false);
++        else if (!strcmp(name, "ProfileLevel")) {
++            if (hevcSession(s)) value = p->string("HEVC_Main_AutoLevel");
++            else for (const EncoderProfile &e : EncoderProfilesH264) if (s->encProfile == e.value) value = p->string(e.name);
++        }
++    }
++    if (value < 0) replyStatus(c, h, -12900);
++    else {
++        Writer w(buffer, sizeof buffer);
++        w.header(h.type, FlagReply, h.uuid, h.request);
++        w.s32(cc(",err"), 0);
++        w.plist(cc(",val"), *p, value);
++        sendToGuest(c, w, buffer);
++    }
+     delete p;
+ }
+ 
+@@ -3700,30 +3756,13 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+         break;
+     }
+     case cc("dsup"): case cc("esup"):
+-        supportedProperties(c, h);
++        supportedProperties(c, s, h);
+         break;
+     case cc("dcop"): case cc("ecop"): {
+-        // Properties the session asks of the codec. The one it has is that it runs on hardware; anything else (an HEVC encoder
+-        // session asks MVHEVCVideoLayerIDs, the layers of a multiview stream) is kVTPropertyNotSupportedErr, as a codec without it
+-        // answers.
+         Param key;
+         char name[96] = "";
+         if (param(m, n, cc(",key"), key)) plistString(key.value, key.size, name, sizeof name);
+-        if (!strcmp(name, h.type == cc("dcop") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")) {
+-            Plist *p = new Plist();
+-            uint8_t buffer[192];
+-            if (p) {
+-                const int yes = p->boolean(true);
+-                Writer w(buffer, sizeof buffer);
+-                w.header(h.type, FlagReply, h.uuid, h.request);
+-                w.s32(cc(",err"), 0);
+-                w.plist(cc(",val"), *p, yes);
+-                sendToGuest(c, w, buffer);
+-            }
+-            delete p;
+-        } else {
+-            replyStatus(c, h, -12900);
+-        }
++        copyProperty(c, s, h, name);
+         break;
+     }
+     case cc("dfrm"): {
+diff --git a/tests/vthost_host.cpp b/tests/vthost_host.cpp
+index cc778a1b657ae2b6bb37568e5c74d1cfe8fc4b81..4e82d0c7bbf01a2a2437e4d1ab91c7a2c9e00875 100644
+--- a/tests/vthost_host.cpp
++++ b/tests/vthost_host.cpp
+@@ -1241,6 +1241,9 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
+         const uint64_t req = g.sendSimple(cc("esup"), uuid);
+         GuestMsg rep = g.waitReply(cc("esup"), req);
+         int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
++        for (const char *name : {"UsingHardwareAcceleratedVideoEncoder", "AverageBitRate", "MaxKeyFrameInterval", "ExpectedFrameRate",
++                                 "AllowFrameReordering", "ProfileLevel", codec == cc("hvc1") ? "HEVC_Main_AutoLevel" : "H264_High_AutoLevel"})
++            CHECK(memmem(rep.raw.data(), rep.raw.size(), name, strlen(name)));
+ 
+         Plist p;
+         const int key = p.string("UsingHardwareAcceleratedVideoEncoder");
+@@ -1322,6 +1325,20 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
+         int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
+     }
+     sendEsetInt("ExpectedFrameRate", 60);
++    {   /* ecop: what was set above */
++        Plist p;
++        const int key = p.string("MaxKeyFrameInterval");
++        uint8_t buf[256];
++        const uint64_t req = g.nextReq++;
++        Writer wr(buf, sizeof buf);
++        wr.header(cc("ecop"), FlagRequest, uuid, req);
++        wr.plist(cc(",key"), p, key);
++        CHECK(vt_host_message(g.host, buf, wr.size(), nullptr, 0) == 0);
++        GuestMsg rep = g.waitReply(cc("ecop"), req);
++        int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
++        const uint8_t sixty[] = {0x13, 0, 0, 0, 0, 0, 0, 0, 60};
++        CHECK(memmem(rep.raw.data(), rep.raw.size(), sixty, sizeof sixty));
++    }
+     /* Request AllowFrameReordering=true (and integer 1): must still force B-frames=0 to preserve invalid-DTS contract. */
+     sendEsetBool("AllowFrameReordering", true);
+     sendEsetInt("AllowFrameReordering", 1);
+-- 
+2.55.0
+
+
+From 9ee389e2abf67b10f01ce1450cec59041891f12f Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 03:10:50 -0700
+Subject: [PATCH 3/7] VtHost: look a refused surface up through its holder
+ whatever the reason
+
+visionOS 27.2 answers kIOReturnBadArgument, not kIOReturnNotPermitted, for the pictures another process gives videocodecd to encode.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 2e0714b72c8c2beb28aaf2514fcef01280db3c5b..3c7c8b613e67e89b4a95ea53fc14cd6069ed05e7 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -344,7 +344,8 @@ bool lookupSurface(IOUserClient *client, uint32_t id, SurfaceView &view, IOUserC
+             failed(40, int32_t(view.planes));
+             releaseSurface(client, id);
+         }
+-    } else if (holder || status != kIOReturnNotPermitted) {
++    } else if (holder || (status != kIOReturnNotPermitted && status != kIOReturnBadArgument)) {
++        // Without holder the caller tries again with one: visionOS 27.2 answers kIOReturnBadArgument for another process's surface.
+         failed(41, status);
+     }
+     trace("lookup %u: %#x planes %u base %#llx size %#llx", id, status, view.planes, view.base, view.size);
+@@ -2592,7 +2593,7 @@ int queueEncodeFrame(Session *s, const uint8_t *m, uint32_t n, const uint32_t *s
+         if (!s->surfaces) s->surfaces = openSurfaceClient(s->client->task);
+         IOReturn lookupErr = kIOReturnSuccess;
+         surface = s->surfaces && lookupSurface(s->surfaces, surfaces[0], view, nullptr, &lookupErr);
+-        if (!surface && s->surfaces && lookupErr == kIOReturnNotPermitted) {
++        if (!surface && s->surfaces && lookupErr != kIOReturnSuccess) {
+             if (!s->holder) s->holder = processSurfaceClient(s->client->pid);
+             surface = s->holder && lookupSurface(s->surfaces, surfaces[0], view, s->holder);
+         }
+@@ -3630,9 +3631,9 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+                 if (!s->surfaces) s->surfaces = openSurfaceClient(c->task);
+                 IOReturn lookupErr = kIOReturnSuccess;
+                 surface = s->surfaces && lookupSurface(s->surfaces, surfaces[0], view, nullptr, &lookupErr);
+-                // A pool another process made (WebKit's: the task may not look it up by ID, kIOReturnNotPermitted): through the
++                // A pool another process made (WebKit's: the task may not look it up by ID): through the
+                 // process's own client, as an efrm's frame.
+-                if (!surface && s->surfaces && lookupErr == kIOReturnNotPermitted) {
++                if (!surface && s->surfaces && lookupErr != kIOReturnSuccess) {
+                     if (!s->holder) s->holder = processSurfaceClient(c->pid);
+                     surface = s->holder && lookupSurface(s->surfaces, surfaces[0], view, s->holder);
+                 }
+-- 
+2.55.0
+
+
+From b6a0671aa93473d208e31981025357ca0a4520af Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 05:19:12 -0700
+Subject: [PATCH 4/7] VtHost: hold an answer back while the encoder has no room
+
+The reply ring of the paravirtualized codec was answered as full, which VideoToolbox takes for an error.
+The answer now waits until a picture was taken. Slow requests are logged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp | 69 ++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 62 insertions(+), 7 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 3c7c8b613e67e89b4a95ea53fc14cd6069ed05e7..16328293046614efb0923836d18c846693feb9a3 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -432,7 +432,7 @@ struct Session {
+     unsigned inputHead = 0, inputTail = 0;
+     // An outstanding dfin: its request, answered when pendingFrames is 0 or at finishDeadline.
+     bool finishWanted = false, draining = false;
+-    uint64_t finishRequest = 0;
++    uint64_t finishRequest = 0, finishAskedAt = 0;
+     uint64_t finishDeadline = 0;
+     uint32_t pendingAtDeadline = 0;   // pendingFrames when finishDeadline was last set: fewer since, the deadline moves on
+     Event events[64];
+@@ -503,6 +503,10 @@ struct Session {
+ #endif
+     } frames[64];
+     unsigned frameHead = 0, frameTail = 0;
++    // efrms not answered yet (the oldest first): the player waits for the answer, so it cannot get further ahead than
++    // EncodeInFlight frames (releaseEncodes). Refused at a full ring instead, a frame was lost.
++    uint64_t heldEncodes[64] = {};
++    unsigned heldEncodeCount = 0;
+     // The stream's parameter sets (Annex B NAL units, without start codes) and whether the guest has the description made of them.
+     uint8_t sps[256] = {}, pps[256] = {}, vps[256] = {};
+     uint32_t spsSize = 0, ppsSize = 0, vpsSize = 0;
+@@ -791,6 +795,38 @@ void replyStatus(Client *c, const Header &h, int32_t error) {
+     sendToGuest(c, w, buffer);
+ }
+ 
++// An efrm's reply.
++void answerEncode(Client *c, const uint8_t *session, uint64_t request, int32_t error) {
++    uint8_t buffer[128];
++    Writer w(buffer, sizeof buffer);
++    w.header(cc("efrm"), FlagReply, session, request);
++    w.s32(cc(",err"), error);
++    w.u32(cc(",inf"), 1);
++    sendToGuest(c, w, buffer);
++}
++
++// The efrms held, answered while fewer than EncodeInFlight frames wait for the encoder; `all`: every one.
++constexpr unsigned EncodeInFlight = 32;
++void releaseEncodes(Session *s, int32_t error = 0, bool all = false) {
++    for (;;) {
++        IOLockLock(s->lock);
++        const bool found = s->heldEncodeCount && (all || s->frameHead - s->frameTail < EncodeInFlight);
++        const uint64_t request = s->heldEncodes[0];
++        if (found) memmove(&s->heldEncodes[0], &s->heldEncodes[1], --s->heldEncodeCount * sizeof s->heldEncodes[0]);
++        IOLockUnlock(s->lock);
++        if (!found) return;
++        answerEncode(s->client, s->uuid, request, error);
++    }
++}
++
++// Something that took long is logged: `since` is when it began.
++void logSlow(const Session *s, const char *what, uint64_t since) {
++    uint64_t ms;
++    nanoseconds_to_absolutetime(1000000, &ms);
++    const uint64_t took = (mach_absolute_time() - since) / ms;
++    if (took >= 300) IOLog("vt %u %s took %u ms\n", s->v4l2, what, unsigned(took));
++}
++
+ // A request of the host's (Dbuf, Demt) and the guest's reply to it (up to two seconds).
+ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request) {
+     IOLockLock(s->lock);
+@@ -799,6 +835,7 @@ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request)
+     s->replyHasUuid = false;
+     s->replyHasSurface = false;
+     IOLockUnlock(s->lock);
++    const uint64_t began = mach_absolute_time();
+     if (!sendToGuest(s->client, w, buffer)) return false;
+     IOLockLock(s->lock);
+     AbsoluteTime deadline;
+@@ -808,6 +845,8 @@ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request)
+     const bool replied = s->replied;
+     s->awaitedRequest = 0;
+     IOLockUnlock(s->lock);
++    const char what[5] = {char(buffer[8]), char(buffer[9]), char(buffer[10]), char(buffer[11]), 0};
++    logSlow(s, what, began);
+     if (!replied) failed(30, int32_t(request));
+     return replied;
+ }
+@@ -1441,8 +1480,10 @@ void answerFinish(Session *s) {
+     h.request = s->finishRequest;
+     s->finishWanted = false;
+     s->finished = true;
++    const uint64_t asked = s->finishAskedAt;
+     IOLockUnlock(s->lock);
+     replyStatus(s->client, h, 0);
++    logSlow(s, "dfin", asked);
+     IOLockLock(s->lock);
+ }
+ 
+@@ -2266,6 +2307,7 @@ void retireFrame(Session *s, Session::Frame *f) {
+     f->frame = INT64_MIN;
+     while (s->frameTail != s->frameHead && s->frames[s->frameTail % 64].frame == INT64_MIN) ++s->frameTail;
+     IOLockUnlock(s->lock);
++    releaseEncodes(s);
+ }
+ 
+ // A coded CAPTURE buffer: its parameter sets kept, its picture handed over.
+@@ -2365,6 +2407,11 @@ void answerEncodeFinish(Session *s) {
+         emitEncoded(s, f, nullptr, 0, false, -12911);
+         IOLockLock(s->lock);
+     }
++    if (s->heldEncodeCount) {
++        IOLockUnlock(s->lock);
++        releaseEncodes(s);
++        IOLockLock(s->lock);
++    }
+     Header h;
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+     h.type = s->encFinishType;
+@@ -3694,12 +3741,15 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+     case cc("esta"): replyStatus(c, h, s ? startEncoder(s, m, n) : -12903); break;
+     case cc("efrm"): {
+         const int error = s ? queueEncodeFrame(s, m, n, surfaces, surfaceCount) : -12903;
+-        uint8_t buffer[128];
+-        Writer w(buffer, sizeof buffer);
+-        w.header(h.type, FlagReply, h.uuid, h.request);
+-        w.s32(cc(",err"), error);
+-        w.u32(cc(",inf"), 1);
+-        sendToGuest(c, w, buffer);
++        bool held = false;
++        if (!error) {
++            IOLockLock(s->lock);
++            held = s->frameHead - s->frameTail >= EncodeInFlight && s->heldEncodeCount < sizeof s->heldEncodes / sizeof s->heldEncodes[0];
++            if (held) s->heldEncodes[s->heldEncodeCount++] = h.request;
++            IOLockUnlock(s->lock);
++        }
++        if (held) releaseEncodes(s);   // frames handed over meanwhile
++        else answerEncode(c, h.uuid, h.request, error);
+         break;
+     }
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+@@ -3708,6 +3758,7 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+             IOLockLock(s->lock);
+             s->finishWanted = true;
+             s->finishRequest = h.request;
++            s->finishAskedAt = mach_absolute_time();
+             s->encFinishType = h.type;
+             clock_interval_to_deadline(2000, kMillisecondScale, &s->finishDeadline);
+             IOLockUnlock(s->lock);
+@@ -3722,6 +3773,7 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+             IOLockLock(s->lock);
+             s->finishWanted = true;
+             s->finishRequest = h.request;
++            s->finishAskedAt = mach_absolute_time();
+             clock_interval_to_deadline(2000, kMillisecondScale, &s->finishDeadline);
+             IOLockUnlock(s->lock);
+             IOLockWakeup(s->lock, &s->events, false);
+@@ -3732,11 +3784,13 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+ #endif
+     case cc("einv"):
+         if (s) teardown(s);
++        if (s) releaseEncodes(s, -12903, true);
+         replyStatus(c, h, 0);
+         break;
+     case cc("-enc"):
+         if (s) {
+             teardown(s);
++            releaseEncodes(s, -12903, true);
+             IOLockLock(c->listLock);
+             for (Session **at = &c->sessions; *at; at = &(*at)->next)
+                 if (*at == s) { *at = s->next; break; }
+@@ -3791,6 +3845,7 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
+             IOLockLock(s->lock);
+             s->finishWanted = true;
+             s->finishRequest = h.request;
++            s->finishAskedAt = mach_absolute_time();
+             clock_interval_to_deadline(FinishMs, kMillisecondScale, &s->finishDeadline);
+             s->pendingAtDeadline = s->pendingFrames;
+             IOLockUnlock(s->lock);
+-- 
+2.55.0
+
+
+From 77e88de7b6586237efb225824cd42f216fb6c4de Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 08:26:46 -0700
+Subject: [PATCH 5/7] VtHost: no lost pieces of encoded pictures, no frame held
+ for a second
+
+The queue to the guest was 256 KiB and a refused piece was forgotten, which ended recordings with large pictures.
+Answers held back for pacing are given after 150 ms of waiting for the guest.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp     | 51 +++++++++++++++++++++++++++++++------------
+ kernel/VtParavirt.cpp |  2 +-
+ 2 files changed, 38 insertions(+), 15 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 16328293046614efb0923836d18c846693feb9a3..4d43d3668e645a7f7e10a70953d092e652d45ab0 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -827,6 +827,26 @@ void logSlow(const Session *s, const char *what, uint64_t since) {
+     if (took >= 300) IOLog("vt %u %s took %u ms\n", s->v4l2, what, unsigned(took));
+ }
+ 
++void releaseAsync(Session *s, int32_t error = 0, bool all = false);
++
++// The wait for the guest's reply to a request of the host's (the lock held), up to two seconds. A dfrm or efrm held back only to
++// pace the guest is answered after HeldMostMs of it: VideoToolbox fails the frame after a second, and with it a recording.
++constexpr uint32_t HeldMostMs = 150;
++void awaitReply(Session *s, bool evictable) {
++    AbsoluteTime deadline, held;
++    clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
++    clock_interval_to_deadline(HeldMostMs, kMillisecondScale, &held);
++    while (!s->replied && !s->stopping && !(evictable && s->evict)) {
++        if (IOLockSleepDeadline(s->lock, &s->replied, held < deadline ? held : deadline, THREAD_UNINT) != THREAD_TIMED_OUT) continue;
++        if (mach_absolute_time() >= deadline) break;
++        IOLockUnlock(s->lock);
++        releaseAsync(s, 0, true);
++        releaseEncodes(s, 0, true);
++        IOLockLock(s->lock);
++        clock_interval_to_deadline(HeldMostMs, kMillisecondScale, &held);
++    }
++}
++
+ // A request of the host's (Dbuf, Demt) and the guest's reply to it (up to two seconds).
+ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request) {
+     IOLockLock(s->lock);
+@@ -838,10 +858,7 @@ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request)
+     const uint64_t began = mach_absolute_time();
+     if (!sendToGuest(s->client, w, buffer)) return false;
+     IOLockLock(s->lock);
+-    AbsoluteTime deadline;
+-    clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+-    while (!s->replied && !s->stopping && !s->evict)
+-        if (IOLockSleepDeadline(s->lock, &s->replied, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) break;
++    awaitReply(s, true);
+     const bool replied = s->replied;
+     s->awaitedRequest = 0;
+     IOLockUnlock(s->lock);
+@@ -1210,8 +1227,6 @@ void answerRequest(Session *s, uint64_t request, int32_t error, bool async) {
+     sendToGuest(s->client, w, buffer);
+ }
+ 
+-void releaseAsync(Session *s, int32_t error = 0, bool all = false);
+-
+ // Whether `frame` is a synchronous dfrm's, still unanswered.
+ bool syncFrame(Session *s, int64_t frame) {
+     IOLockLock(s->lock);
+@@ -2037,6 +2052,17 @@ bool describeToGuest(Session *s) {
+ }
+ 
+ // Eemt: one coded frame (length-prefixed NAL units), or a frame dropped (data null).
++// A piece of an encoded picture into the guest's queue, which refuses it while full: without one piece the whole picture is
++// broken, and the guest gives the session up. So it is tried again, for a second.
++bool sendPiece(Session *s, const uint8_t *message, uint32_t length) {
++    vt_host_replies = vt_host_replies + 1;
++    for (unsigned tries = 0; !s->client->send(s->client->transport, message, length); ++tries) {
++        if (tries == 200 || s->stopping) { failed(99, int32_t(length)); return false; }
++        IOSleep(5);
++    }
++    return true;
++}
++
+ void emitEncoded(Session *s, const Session::Frame &f, const uint8_t *data, uint32_t size, bool key, int32_t error) {
+     const uint32_t capacity = size + 4096;
+     uint8_t *sbuf = static_cast<uint8_t *>(IOMalloc(capacity));
+@@ -2136,22 +2162,19 @@ void emitEncoded(Session *s, const Session::Frame &f, const uint8_t *data, uint3
+             s->awaitedRequest = request;
+             s->replied = false;
+             IOLockUnlock(s->lock);
+-            vt_host_replies = vt_host_replies + 1;
+-            s->client->send(s->client->transport, message, length);
++            if (!sendPiece(s, message, length)) break;
+             IOLockLock(s->lock);
+-            AbsoluteTime deadline;
+-            clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+-            while (!s->replied && !s->stopping)
+-                if (IOLockSleepDeadline(s->lock, &s->replied, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) break;
++            const uint64_t began = mach_absolute_time();
++            awaitReply(s, false);
+             const bool replied = s->replied;
+             s->awaitedRequest = 0;
+             IOLockUnlock(s->lock);
++            logSlow(s, "Eemt", began);
+             if (replied && !error) vt_host_frames_out = vt_host_frames_out + 1;
+             if (!replied) failed(83, int32_t(request));
+             break;
+         }
+-        vt_host_replies = vt_host_replies + 1;
+-        s->client->send(s->client->transport, message, length);
++        if (!sendPiece(s, message, length)) break;
+     }
+     IOFree(sbuf, capacity);
+     IOFree(message, MaxGuestMessage);
+diff --git a/kernel/VtParavirt.cpp b/kernel/VtParavirt.cpp
+index b4537f14ca002415b7f067f1162606bfc052549e..3ae8b882e2a5942b3488793a5c29acc461e66fd8 100644
+--- a/kernel/VtParavirt.cpp
++++ b/kernel/VtParavirt.cpp
+@@ -52,7 +52,7 @@ extern "C" int proc_selfpid(void);
+ namespace {
+ constexpr uint32_t FirstSendBytes = 0x4000;       // the framework's first request
+ constexpr uint64_t MaxSendBytes = 64ull << 20;    // a message's limit (a compressed frame and its attachments)
+-constexpr uint32_t QueueBytes = 256 * 1024;       // the host's messages waiting for the guest
++constexpr uint32_t QueueBytes = 2 * 1024 * 1024;  // the host's messages waiting for the guest: a few encoded pictures, 200 KB and more each
+ constexpr uint32_t HeaderBytes = 48;              // the 'vtpv' atom
+ constexpr uint32_t MaxSurfaces = 5;
+ constexpr unsigned LogEntries = 32, CaptureEntries = 32, CaptureBytes = 8192;
+-- 
+2.55.0
+
+
+From 44c7c499909dc992612a2b75f1160e4014c1819f Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 14:33:46 -0700
+Subject: [PATCH 6/7] VtHost: a key frame at least every 15 encoded frames
+
+Players skip to a place from the key frame before it; one every 60 frames
+was up to 4.3 s of a recording.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp     | 11 +++++++++--
+ tests/vthost_host.cpp |  2 +-
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 4d43d3668e645a7f7e10a70953d092e652d45ab0..75bf3e511e33949b62a9714ab5d8fbfcc7f4d5f7 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -1809,6 +1809,13 @@ void setEncoderCtrl(Session *s, uint32_t cid, uint32_t val) {
+     (void)ioctl(s, IocSCtrl, control, sizeof control, sizeof control);
+ }
+ 
++// A player skips to a place by decoding from the key frame before it. One every 60 frames, as recordings ask for, is up to 4 s of a film
++// whose frames come unevenly.
++uint32_t encoderGop(const Session *s) {
++    const uint32_t most = 15;
++    return s->encGopSize && s->encGopSize < most ? s->encGopSize : most;
++}
++
+ void applyEncoderControls(Session *s) {
+     if (s->encFrameRate) {
+         uint32_t parm[51] = {};
+@@ -1821,7 +1828,7 @@ void applyEncoderControls(Session *s) {
+     if (s->encLevel >= 0) setEncoderCtrl(s, hevcSession(s) ? CidHevcLevel : CidH264Level, uint32_t(s->encLevel));
+     setEncoderCtrl(s, CidBFrames, 0);   // emitEncoded() emits invalid DTS (no frame reordering)
+     if (s->encBitrate) setEncoderCtrl(s, CidBitrate, s->encBitrate);
+-    if (s->encGopSize) setEncoderCtrl(s, CidGopSize, s->encGopSize);
++    setEncoderCtrl(s, CidGopSize, encoderGop(s));
+ }
+ 
+ bool plistNodeString(const uint8_t *p, uint32_t n, uint64_t off, char *out, uint32_t outSize) {
+@@ -1841,7 +1848,7 @@ void setEncoderProperty(Session *s, const char *name, const uint8_t *p, uint32_t
+         if (s->open) setEncoderCtrl(s, CidBitrate, s->encBitrate);
+     } else if (!strcmp(name, "MaxKeyFrameInterval") && plistNodeInt(p, n, off, iv) && iv > 0) {
+         s->encGopSize = iv > 0x7fffffff ? 0x7fffffffu : uint32_t(iv);
+-        if (s->open) setEncoderCtrl(s, CidGopSize, s->encGopSize);
++        if (s->open) setEncoderCtrl(s, CidGopSize, encoderGop(s));
+     } else if (!strcmp(name, "ExpectedFrameRate") && plistNodeInt(p, n, off, iv) && iv > 0) {
+         s->encFrameRate = iv > 240 ? 240u : uint32_t(iv);
+     } else if (!strcmp(name, "AllowFrameReordering") && plistNodeInt(p, n, off, iv)) {
+diff --git a/tests/vthost_host.cpp b/tests/vthost_host.cpp
+index 4e82d0c7bbf01a2a2437e4d1ab91c7a2c9e00875..4f4e98e62ae4181e7964e922fba849afc823e8c2 100644
+--- a/tests/vthost_host.cpp
++++ b/tests/vthost_host.cpp
+@@ -1383,7 +1383,7 @@ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h
+         CHECK(fw.encoder);
+         CHECK(fw.sawStrideScanline == ((expectStride << 16) | expectScanline));
+         CHECK(fw.sawBitrate == (isHevc ? 12000000u : 8000000u));
+-        CHECK(fw.sawGop == 60u);
++        CHECK(fw.sawGop == 15u);   /* asked for 60 */
+         CHECK(fw.sawFrameRate == (60u << 16));
+         CHECK(fw.sawProfile == (isHevc ? 0u : 4u));
+         CHECK(fw.sawMaxBFrames == 0u);
+-- 
+2.55.0
+
+
+From 657d25f35672cec4b0e6eec3e4b9cdfa76c6b3a8 Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Sat, 26 Dec 2026 22:16:28 -0700
+Subject: [PATCH 7/7] Paravirtual codec: tell the guest again about unread
+ answers; a line per 10 s of playback
+
+videocodecd was found waiting for ever in WaitForAsynchronousFrames with answers in the queue nobody read, and every later film was decoded by
+the CPU. If the guest has read nothing for 100 ms, the queue announces itself again. While a film plays, the log says how many pictures went
+in and out, the longest gaps and the decoder's own time.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp     |  27 ++++++++++++
+ kernel/VtParavirt.cpp | 100 +++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 121 insertions(+), 6 deletions(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index 75bf3e511e33949b62a9714ab5d8fbfcc7f4d5f7..e818a70c497b046d137e5c402fc8da165e9ff90d 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -461,6 +461,8 @@ struct Session {
+     // For the life log at its end (logEnd): frames given to the device, handed over with pixels, handed over dropped; when the
+     // last went out with pixels.
+     uint32_t statIn = 0, statOut = 0, statDropped = 0;
++    // The playback line (playTold): since `since`, given, handed over, the longest times between two of them and for a request's answer.
++    struct { uint64_t since, in, out, inGap, outGap, asked; uint32_t ins, outs, pauses, misses; } play = {};
+     uint64_t lastOutAt = 0;
+     uint8_t shed = 0;          // temporal layers given up below keptLayer's own choice because the session fell behind
+     uint64_t shedAfter = 0;    // the next shedding not before this (mach_absolute_time)
+@@ -829,6 +831,26 @@ void logSlow(const Session *s, const char *what, uint64_t since) {
+ 
+ void releaseAsync(Session *s, int32_t error = 0, bool all = false);
+ 
++// Each frame given (out false) or handed over: every ten seconds of playing a line with the longest gaps, where a stutter comes from.
++void playTold(Session *s, bool out) {
++    auto &p = s->play;
++    uint64_t ms;
++    nanoseconds_to_absolutetime(1000000, &ms);
++    const uint64_t now = mach_absolute_time();
++    uint64_t &last = out ? p.out : p.in, &gap = out ? p.outGap : p.inGap;
++    if (!p.since || now - (p.in > p.out ? p.in : p.out) > 2000 * ms) p = {.since = now};   // begins, or goes on after a pause
++    if (last) {
++        if (now - last > gap) gap = now - last;
++        if (out && now - last > 60 * ms) ++p.pauses;
++    }
++    last = now;
++    ++(out ? p.outs : p.ins);
++    if (!out || now - p.since < 10000 * ms) return;
++    IOLog("vt %u playing: in %u out %u in %llu ms, longest without one in %llu out %llu ms (%u over 60), answer %llu ms, %u new surfaces, %u inside\n",
++          s->v4l2, p.ins, p.outs, (now - p.since) / ms, p.inGap / ms, p.outGap / ms, p.pauses, p.asked / ms, p.misses, s->pendingFrames);
++    p = {.since = now, .in = p.in, .out = now};
++}
++
+ // The wait for the guest's reply to a request of the host's (the lock held), up to two seconds. A dfrm or efrm held back only to
+ // pace the guest is answered after HeldMostMs of it: VideoToolbox fails the frame after a second, and with it a recording.
+ constexpr uint32_t HeldMostMs = 150;
+@@ -862,6 +884,7 @@ bool hostRequest(Session *s, Writer &w, const uint8_t *buffer, uint64_t request)
+     const bool replied = s->replied;
+     s->awaitedRequest = 0;
+     IOLockUnlock(s->lock);
++    if (mach_absolute_time() - began > s->play.asked) s->play.asked = mach_absolute_time() - began;
+     const char what[5] = {char(buffer[8]), char(buffer[9]), char(buffer[10]), char(buffer[11]), 0};
+     logSlow(s, what, began);
+     if (!replied) failed(30, int32_t(request));
+@@ -1131,6 +1154,7 @@ bool emitFrame(Session *s, unsigned index, int64_t frame, uint32_t bytesused) {
+         if (sendDemt(s, e, message, request, frame, sync)) vt_host_frames_out = vt_host_frames_out + 1;
+         ++s->statOut;
+         s->lastOutAt = mach_absolute_time();
++        playTold(s, true);
+         return true;
+     }
+     // Dbuf: a pixel buffer for the frame -- not while the guest is not answering (DbufPauseMs after one went unanswered: each
+@@ -1179,6 +1203,7 @@ bool emitFrame(Session *s, unsigned index, int64_t frame, uint32_t bytesused) {
+     if (sendDemt(s, e, message, emit, frame, sync)) vt_host_frames_out = vt_host_frames_out + 1;
+     ++s->statOut;
+     s->lastOutAt = mach_absolute_time();
++    playTold(s, true);
+     return false;
+ }
+ 
+@@ -3589,6 +3614,7 @@ int queueFrame(Session *s, const uint8_t *m, uint32_t n) {
+     s->inputs[s->inputHead++ % MaxInputs] = {frame, bytes, at, capacity, ptsUs, tid};
+     ++s->pendingFrames;
+     ++s->statIn;
++    playTold(s, false);
+     if (s->outstandingCount < MaxInputs) s->outstanding[s->outstandingCount++] = frame;
+     IOLockUnlock(s->lock);
+     IOLockWakeup(s->lock, &s->events, false);
+@@ -3661,6 +3687,7 @@ bool findKnownSurface(Session *s, uint32_t id, SurfaceView &view) {
+ }
+ 
+ void rememberSurface(Session *s, uint32_t id, const SurfaceView &view) {
++    ++s->play.misses;
+     constexpr unsigned cap = sizeof s->known / sizeof s->known[0];
+     static_assert(MaxCaptureBuffers < cap, "known surface cache must exceed MaxCaptureBuffers");
+     if (s->knownCount >= cap) {
+diff --git a/kernel/VtParavirt.cpp b/kernel/VtParavirt.cpp
+index 3ae8b882e2a5942b3488793a5c29acc461e66fd8..dc9220fe319f66756c0da03b4ca8c91298ec9827 100644
+--- a/kernel/VtParavirt.cpp
++++ b/kernel/VtParavirt.cpp
+@@ -31,8 +31,11 @@
+ #include <IOKit/IOUserClient.h>
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <IOKit/IOSharedDataQueue.h>
++#include <IOKit/IODataQueueShared.h>
+ #include <IOKit/IOLib.h>
+ #include <libkern/c++/OSMetaClass.h>
++#include <kern/clock.h>
++#include <kern/thread_call.h>
+ #include <mach/kmod.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/errno.h>
+@@ -46,6 +49,7 @@ bool vt_host_available(void);
+ void vt_host_client_close(void *host);
+ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *surfaces, unsigned surfaceCount);
+ volatile uint32_t vt_paravirt_sent, vt_paravirt_dropped;
++volatile uint32_t vt_paravirt_told_again;   // notifications for messages the guest left unread (UnreadMs)
+ }
+ extern "C" int proc_selfpid(void);
+ 
+@@ -53,6 +57,11 @@ namespace {
+ constexpr uint32_t FirstSendBytes = 0x4000;       // the framework's first request
+ constexpr uint64_t MaxSendBytes = 64ull << 20;    // a message's limit (a compressed frame and its attachments)
+ constexpr uint32_t QueueBytes = 2 * 1024 * 1024;  // the host's messages waiting for the guest: a few encoded pictures, 200 KB and more each
++// The queue tells the guest of a message only when it was empty before. One such notification lost, or one that comes to nothing, and the
++// guest never reads again: every later request of the process waits for its answer in vain, and VideoToolbox decodes in software
++// from then on (the puck, 2026-12-26: a session's last frames unread, then every +dec of videocodecd timed out). So messages unread
++// for this long are announced again.
++constexpr uint32_t UnreadMs = 100;
+ constexpr uint32_t HeaderBytes = 48;              // the 'vtpv' atom
+ constexpr uint32_t MaxSurfaces = 5;
+ constexpr unsigned LogEntries = 32, CaptureEntries = 32, CaptureBytes = 8192;
+@@ -120,6 +129,24 @@ public:
+ };
+ OSDefineMetaClassAndStructors(AppleVideoToolboxParavirtualizationDriver, IOService)
+ 
++// The host's messages to the guest, with a look at what the guest has read.
++class QcomIrisGuestQueue : public IOSharedDataQueue {
++    OSDeclareDefaultStructors(QcomIrisGuestQueue)
++public:
++    static QcomIrisGuestQueue *make(uint32_t bytes) {
++        QcomIrisGuestQueue *q = OSTypeAlloc(QcomIrisGuestQueue);
++        if (q && !q->initWithCapacity(bytes)) OSSafeReleaseNULL(q);
++        return q;
++    }
++    bool unread(uint32_t &head, uint32_t &tail) const {
++        head = __atomic_load_n(&dataQueue->head, __ATOMIC_ACQUIRE);
++        tail = __atomic_load_n(&dataQueue->tail, __ATOMIC_ACQUIRE);
++        return head != tail;
++    }
++    void tell() { sendDataAvailableNotification(); }
++};
++OSDefineMetaClassAndStructors(QcomIrisGuestQueue, IOSharedDataQueue)
++
+ class AppleVideoToolboxParavirtualizationUserClient : public IOUserClient {
+     OSDeclareDefaultStructors(AppleVideoToolboxParavirtualizationUserClient)
+     typedef IOUserClient super;
+@@ -127,12 +154,17 @@ class AppleVideoToolboxParavirtualizationUserClient : public IOUserClient {
+     IOLock *lock;
+     IOBufferMemoryDescriptor *send;
+     IOMemoryMap *sendMap;
+-    IOSharedDataQueue *queue;
++    QcomIrisGuestQueue *queue;
+     IOMemoryMap *queueMap;
+     uint64_t capacity;
+     IOLock *sendLock;     // the queue has one producer at a time: the guest's thread and the host's workers both send
++    thread_call_t unreadCall;   // looks after messages the guest leaves unread; the next four under sendLock
++    bool unreadArmed, closing;
++    uint32_t unreadHead, unreadTicks;
+     void *host;
+     static bool sendToGuest(void *transport, const uint8_t *bytes, uint32_t size);
++    static void unreadLook(thread_call_param_t self, thread_call_param_t);
++    void armUnread();
+ 
+     IOReturn buffers(uint64_t size, uint64_t *out);
+     IOReturn message(uint64_t length, const uint64_t *surfaces, unsigned count, uint64_t *status);
+@@ -152,7 +184,8 @@ bool AppleVideoToolboxParavirtualizationUserClient::initWithTask(task_t task, vo
+     owner = task;
+     lock = IOLockAlloc();
+     sendLock = IOLockAlloc();
+-    return lock && sendLock;
++    unreadCall = thread_call_allocate(unreadLook, this);
++    return lock && sendLock && unreadCall;
+ }
+ 
+ bool AppleVideoToolboxParavirtualizationUserClient::start(IOService *provider) {
+@@ -164,14 +197,28 @@ bool AppleVideoToolboxParavirtualizationUserClient::start(IOService *provider) {
+ 
+ IOReturn AppleVideoToolboxParavirtualizationUserClient::clientClose() {
+     vt_paravirt_closes = vt_paravirt_closes + 1;
+-    void *closing = host;
++    IOLockLock(sendLock);
++    closing = true;
++    IOLockUnlock(sendLock);
++    thread_call_cancel_wait(unreadCall);
++    void *leaving = host;
+     host = nullptr;
+-    vt_host_client_close(closing);
++    vt_host_client_close(leaving);
+     if (!isInactive()) terminate();
+     return kIOReturnSuccess;
+ }
+ 
+ void AppleVideoToolboxParavirtualizationUserClient::free() {
++    if (unreadCall) {
++        if (sendLock) {
++            IOLockLock(sendLock);
++            closing = true;
++            IOLockUnlock(sendLock);
++        }
++        thread_call_cancel_wait(unreadCall);
++        thread_call_free(unreadCall);
++        unreadCall = nullptr;
++    }
+     if (host) { vt_host_client_close(host); host = nullptr; }
+     OSSafeReleaseNULL(sendMap);
+     OSSafeReleaseNULL(send);
+@@ -188,7 +235,7 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::buffers(uint64_t size, u
+     size = size < FirstSendBytes ? FirstSendBytes : (size + page_size - 1) & ~uint64_t(page_size - 1);
+     if (size > MaxSendBytes) { vt_paravirt_buffer_fail = 5; return kIOReturnNoMemory; }
+     if (!queue) {
+-        queue = IOSharedDataQueue::withCapacity(QueueBytes);
++        queue = QcomIrisGuestQueue::make(QueueBytes);
+         if (!queue) { vt_paravirt_buffer_fail = 1; return kIOReturnNoMemory; }
+         IOMemoryDescriptor *memory = queue->getMemoryDescriptor();
+         queueMap = memory ? memory->createMappingInTask(owner, 0, kIOMapAnywhere) : nullptr;
+@@ -254,12 +301,47 @@ bool AppleVideoToolboxParavirtualizationUserClient::sendToGuest(void *transport,
+     captureMessage(bytes, size, 1);
+     IOLockLock(self->sendLock);
+     const bool sent = self->queue && self->queue->enqueue(const_cast<uint8_t *>(bytes), size);
++    if (self->queue && !self->unreadArmed && !self->closing) {
++        uint32_t tail;
++        self->unreadTicks = 0;
++        if (self->queue->unread(self->unreadHead, tail)) self->armUnread();
++    }
+     IOLockUnlock(self->sendLock);
+     if (sent) vt_paravirt_sent = vt_paravirt_sent + 1;
+     else vt_paravirt_dropped = vt_paravirt_dropped + 1;
+     return sent;
+ }
+ 
++// The next look, UnreadMs from now (sendLock held).
++void AppleVideoToolboxParavirtualizationUserClient::armUnread() {
++    uint64_t when;
++    clock_interval_to_deadline(UnreadMs, kMillisecondScale, &when);
++    unreadArmed = true;
++    thread_call_enter_delayed(unreadCall, when);
++}
++
++// Whether the guest has read since the last look; if not, it is told again. Ends when it has read everything.
++void AppleVideoToolboxParavirtualizationUserClient::unreadLook(thread_call_param_t transport, thread_call_param_t) {
++    auto *self = static_cast<AppleVideoToolboxParavirtualizationUserClient *>(transport);
++    uint32_t head = 0, tail = 0, ticks = 0;
++    IOLockLock(self->sendLock);
++    self->unreadArmed = false;
++    if (!self->closing && self->queue && self->queue->unread(head, tail)) {
++        if (head != self->unreadHead) self->unreadTicks = 0;
++        else {
++            ticks = ++self->unreadTicks;
++            self->queue->tell();
++            vt_paravirt_told_again = vt_paravirt_told_again + 1;
++        }
++        self->unreadHead = head;
++        self->armUnread();
++    }
++    IOLockUnlock(self->sendLock);
++    if (ticks == 1 || ticks == 10 || ticks == 100)
++        IOLog("vt: the guest has read nothing for %u ms (head %u, tail %u), told again (%u)\n", ticks * UnreadMs, head, tail,
++              vt_paravirt_told_again);
++}
++
+ IOReturn AppleVideoToolboxParavirtualizationUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *a,
+                                                                        IOExternalMethodDispatch *, OSObject *, void *) {
+     if (selector < 8) vt_paravirt_selectors[selector] = vt_paravirt_selectors[selector] + 1;
+@@ -284,10 +366,16 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::externalMethod(uint32_t
+         result = message(a->scalarInput[0], a->scalarInput + 1, a->scalarInputCount - 1, a->scalarOutput);
+         if (!result) a->scalarOutputCount = 1;
+         break;
+-    case 4:
++    case 4: {
++        // The guest found the queue empty: a message that came just then is announced again.
++        uint32_t head, tail;
++        IOLockLock(sendLock);
++        if (queue && queue->unread(head, tail)) queue->tell();
++        IOLockUnlock(sendLock);
+         result = kIOReturnSuccess;
+         break;
+     }
++    }
+     IOLockUnlock(lock);
+     return result;
+ }
+-- 
+2.55.0
+

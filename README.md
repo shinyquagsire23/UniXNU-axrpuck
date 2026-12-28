@@ -4,9 +4,9 @@ UniXNU device repository for the XREAL Android XR Puck (Aura), Qualcomm SXR2330P
 
 ## Status
 
-visionOS 27.2.1 (24N124) boots to the Home View over DisplayPort, on a 1080p monitor or in stereo on the glasses, with
-sound, head rotation, trackpad, buttons, GPU rendering and USB Ethernet. It is tethered: the image is RAM-booted, and a
-host serves root and Data over USB. There is no Wi-Fi, Bluetooth, on-device storage or head position yet.
+visionOS 27.2.1 (24N124) runs with the glasses as its display, in stereo at 72 Hz, or on a 1080p monitor: head tracking in six degrees of
+freedom, hand tracking, GPU rendering, environments, sound, hardware video, Wi-Fi, Bluetooth, trackpad and buttons. System and Data are on the
+puck's own storage, in space that Android has given up (`SHRINK.md`); the image is RAM-booted from a host each time, and Android stays the default.
 `porting.toml` has the state of each area.
 
 ## Boot model
@@ -27,6 +27,9 @@ host serves root and Data over USB. There is no Wi-Fi, Bluetooth, on-device stor
 | Firmware blobs | none |
 
 ## Build
+
+The GPU driver, hardware video and the boot firmware are not in public repositories of their own yet: `sources/README.md` has them as
+patches, a script that fetches them, and what the kernel build takes from the environment.
 
 ```sh
 cd ../UniXNU

@@ -1,0 +1,479 @@
+From 2b68f9f645b67b9a29f465344050f030ac321539 Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Fri, 25 Dec 2026 01:03:10 -0700
+Subject: [PATCH] visionOS 27.2.1 (24N124): adapt its bluetoothd
+
+The iPadOS 27 adapter with the addresses of this one binary, found by structure and checked before use; any other
+hash is refused. --os visionos27 in the build and test tools.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ tests/native_type0.c       |   2 +-
+ tools/build-bluetool.py    |   5 +-
+ tools/build-type0.py       |  11 ++--
+ tools/build-userland.py    |   6 +-
+ tools/native_ios27.py      |  29 ++++++---
+ tools/native_visionos27.py | 120 +++++++++++++++++++++++++++++++++++++
+ tools/test-native.py       |  25 ++++----
+ tools/test-type0.py        |  12 ++--
+ 8 files changed, 174 insertions(+), 36 deletions(-)
+ create mode 100644 tools/native_visionos27.py
+
+diff --git a/tests/native_type0.c b/tests/native_type0.c
+index facd2f8e1f87d011e50525c40c7091627e93716a..5b06b61d1a715d2387c9526a894f94ddefdb41fb 100644
+--- a/tests/native_type0.c
++++ b/tests/native_type0.c
+@@ -6,7 +6,7 @@
+ #include "../userland/Type0.c"
+ 
+ #define BASE 0x100000000ULL
+-#define MEMORY_BYTES 0xcb0000
++#define MEMORY_BYTES (QBT_STATE + QBT_STATE_BYTES - BASE) /* the state is the last thing either daemon image holds */
+ static uint8_t *memory_image;
+ static uint8_t model_object[0x6d0];
+ static struct {
+diff --git a/tools/build-bluetool.py b/tools/build-bluetool.py
+index cfd0d7f0a6875f299b5a6576548de88f524adcbb..c98fc62e47c5b3f18117f985abe94cd8a573f9f5 100644
+--- a/tools/build-bluetool.py
++++ b/tools/build-bluetool.py
+@@ -12,9 +12,10 @@ root = Path(__file__).resolve().parents[1]
+ p = argparse.ArgumentParser(description=__doc__)
+ p.add_argument('--output', type=Path, default=root/'out/userland')
+ p.add_argument('--sdk', type=Path)
+-p.add_argument('--os', choices=['ios27', 'macos27'], default='ios27')
++p.add_argument('--os', choices=['ios27', 'macos27', 'visionos27'], default='ios27')
+ a = p.parse_args()
+-SDK, TARGET = ('macosx', 'arm64e-apple-macos27.0') if a.os == 'macos27' else ('iphoneos', 'arm64e-apple-ios27.0')
++SDK, TARGET = {'macos27': ('macosx', 'arm64e-apple-macos27.0'), 'ios27': ('iphoneos', 'arm64e-apple-ios27.0'),
++               'visionos27': ('xros', 'arm64e-apple-xros27.0')}[a.os]
+ out = a.output.resolve()
+ out.mkdir(parents=True, exist_ok=True)
+ sdk = str(a.sdk or subprocess.check_output(['xcrun', '--sdk', SDK, '--show-sdk-path'], text=True).strip())
+diff --git a/tools/build-type0.py b/tools/build-type0.py
+index 937222d6b7039bb19e6aef1341954f5077b2fb78..5c156ae9520797c09726418a701b650a54fa8e67 100644
+--- a/tools/build-type0.py
++++ b/tools/build-type0.py
+@@ -13,15 +13,16 @@ root = Path(__file__).resolve().parents[1]
+ parser = argparse.ArgumentParser(description=__doc__)
+ parser.add_argument('--output', type=Path, default=root/'out/userland')
+ parser.add_argument('--sdk', type=Path)
+-parser.add_argument('--os', choices=['ios27', 'macos27'], default='ios27', help='the daemon the library is built for')
++parser.add_argument('--os', choices=['ios27', 'macos27', 'visionos27'], default='ios27', help='the daemon the library is built for')
+ args = parser.parse_args()
+ MACOS = args.os == 'macos27'
+-native = importlib.import_module('native_macos27' if MACOS else 'native_ios27')
++native = importlib.import_module('native_' + args.os)
+ layout_header, ORIGINAL_SHA256, ORIGINAL_UUID = native.layout_header, native.ORIGINAL_SHA256, native.ORIGINAL_UUID
+ # iPadOS: /usr/lib through the addon's union. macOS: the path the adapter's load command names, in the addon itself.
+-HEADER = 'qbt_macos27_layout.h' if MACOS else 'qbt_ios27_layout.h'
++HEADER = f'qbt_{args.os}_layout.h'
+ INSTALL = native.NATIVE_DYLIB.decode() if MACOS else '/usr/lib/QcaBTType0.dylib'
+-SDK, TARGET = ('macosx', 'arm64e-apple-macos27.0') if MACOS else ('iphoneos', 'arm64e-apple-ios27.0')
++SDK, TARGET = {'macos27': ('macosx', 'arm64e-apple-macos27.0'), 'ios27': ('iphoneos', 'arm64e-apple-ios27.0'),
++               'visionos27': ('xros', 'arm64e-apple-xros27.0')}[args.os]
+ out = args.output.resolve()
+ out.mkdir(parents=True, exist_ok=True)
+ (out/HEADER).write_text(layout_header())
+@@ -31,7 +32,7 @@ source = root/'userland/Type0.c'
+ command = ['xcrun','--sdk',SDK,'clang','-target',TARGET,'-isysroot',sdk,
+            '-dynamiclib','-install_name',INSTALL,'-O2','-Wall','-Wextra','-Werror',
+            '-fvisibility=hidden','-fstack-protector-strong','-I',str(out)] + \
+-          (['-DQBT_LAYOUT_HEADER="' + HEADER + '"'] if MACOS else []) + [str(source),'-o',str(binary)]
++          (['-DQBT_LAYOUT_HEADER="' + HEADER + '"'] if args.os != 'ios27' else []) + [str(source),'-o',str(binary)]
+ subprocess.run(command, check=True)
+ subprocess.run(['codesign','--force','--sign','-','--pagesize','4096','--identifier',
+                 'org.unixnu.bluetooth.Type0',str(binary)], check=True)
+diff --git a/tools/build-userland.py b/tools/build-userland.py
+index be498a70d086661792bceb48f4ad68a018c88b7d..3ea3d029436bc923573b8773585ac666530a14b9 100644
+--- a/tools/build-userland.py
++++ b/tools/build-userland.py
+@@ -32,10 +32,10 @@ def main():
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('output',type=Path)
+     parser.add_argument('--bluetoothd',type=Path,required=True)
+-    parser.add_argument('--os',choices=['ios27','macos27'],default='ios27')
++    parser.add_argument('--os',choices=['ios27','macos27','visionos27'],default='ios27')
+     args=parser.parse_args()
+     macos=args.os=='macos27'
+-    native=importlib.import_module('native_macos27' if macos else 'native_ios27')
++    native=importlib.import_module('native_'+args.os)
+     NativeImage,ORIGINAL_SHA256,ORIGINAL_UUID,NATIVE_DYLIB=native.NativeImage,native.ORIGINAL_SHA256,native.ORIGINAL_UUID,native.NATIVE_DYLIB
+     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
+     if macos:
+@@ -75,7 +75,7 @@ def main():
+     for relative in ('bin/BlueTool','bin/bluetoothd','lib/QcaBTType0.dylib'):
+         path=out/relative
+         files[relative]=dict(signed if relative=='bin/bluetoothd' else signature(path),sha256=hashlib.sha256(path.read_bytes()).hexdigest(),bytes=path.stat().st_size)
+-    report=dict(built=True,target='arm64e-apple-macos27.0' if macos else 'arm64e-apple-ios27.0',hardware_verified=False,
++    report=dict(built=True,target={'macos27':'arm64e-apple-macos27.0','ios27':'arm64e-apple-ios27.0','visionos27':'arm64e-apple-xros27.0'}[args.os],hardware_verified=False,
+                 native_input_sha256=ORIGINAL_SHA256,native_uuid=ORIGINAL_UUID,
+                 native_entitlements_preserved=True,native_entitlement_count=len(original_entitlements),
+                 files=files,launchd_job_overrides={} if macos else {'com.apple.BlueTool':{
+diff --git a/tools/native_ios27.py b/tools/native_ios27.py
+index 4828d03630c7e5d37b5db74868b92c47dd808676..cc73b76d9b5b2b56329de68d210dfb79f747fa30 100644
+--- a/tools/native_ios27.py
++++ b/tools/native_ios27.py
+@@ -11,6 +11,7 @@ _spec.loader.exec_module(_inspect)
+ 
+ ORIGINAL_SHA256 = 'cfd94854d0a2efd3ca4a2de6e55349f43fd0d274a4b8bfa9937f29d9f7208cb1'
+ ORIGINAL_UUID = '8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01'
++TARGET_NAME = 'iPadOS 27'
+ BASE = 0x100000000
+ CAVE = 0x100b9bba0
+ CAVE_END = 0x100b9c000
+@@ -23,11 +24,13 @@ FACTORIES = (0x10050a9dc, 0x10050bf00, 0x10050bf48)
+ CONTROLLER_THUNK = 0x1004a5290
+ CONTROLLER_INIT = 0x1004a4560
+ VIRTUAL_MACHINE_CHECK = 0x10056a12c
++VIRTUAL_MACHINE_WORDS = (0xf0003688, 0xf942b108)
+ UNKNOWN_PRODUCT_CHECK = 0x10050c204
+ HOST_BUFFER_STATUS = 0x10032affc
+ HOST_FLOW_UNSUPPORTED = 0x10032b034
+ ERRONEOUS_STATUS = 0x10032b0f0
+ ADDRESS_REFRESH = 0x1003a77e8
++ADDRESS_REFRESH_TARGET = 0x1003a69f8
+ ADV_ADDRESS_CACHED = 0x1000dd7bc
+ ADDRESS_FALLBACK = 0x1003a7bfc
+ ADDRESS_FINISH = 0x1003a7b64
+@@ -38,6 +41,8 @@ REGISTER = 0x100377d28
+ REGISTERED_CHIP = 0x100c1e994
+ REGISTERED_CONTEXT = 0x100c2c238
+ VENDOR_INIT = 0x100377b60
++VENDOR_SITE = 0x100377b80
++VENDOR_EPILOGUE = 0x100377d00
+ VENDOR_CHIP = 0x100c2b610
+ VENDOR_OPS = 0x100c2b720
+ VENDOR_OPS_BYTES = 0xb08
+@@ -45,6 +50,8 @@ VENDOR_HOOKS = (0x100c2ae40, 0x100c2ae60, 0x100c2aa60, 0x100c2c228)
+ VENDOR_OPCODES = 0x100c2c230
+ CALLBACKS = ((0x100377e9c, 0x100377ec0, 0x100377fa8, 0x100c2c278),
+              (0x100377fc4, 0x100377fe8, 0x100378098, 0x100c2c428))
++# kind, entry, tail, epilogue, register of the result parameter
++FEATURE_CALLBACKS = ((0, 0x10032a91c, 0x10032aa08, 0x10032aa18, 1), (1, 0x10032a784, 0x10032a8ec, 0x10032a8fc, 2))
+ OPTIONAL_STEP = 0x100329ec8
+ CHAIN_NEXT = 0x1003d7848
+ CHAIN_CONTEXT = 0x100c2a9f0
+@@ -87,6 +94,12 @@ NATIVE_BINDINGS = dict(STATE=NATIVE_STATE, STATE_BYTES=NATIVE_STATE_BYTES,
+     LEGACY_STEP=0x100a0ef96, ALL_STEP=0x100a0ef26, MODEL_MULTIPLE_ADV=0xa0,
+     ADV_MODE=ADV_MODE, ADV_CAPACITY=ADV_CAPACITY, ID_ADV_SETS=0xd1)
+ BZERO = 0x10090a160
++# Used by the instruction tests only: the log level query, the bytes the setters store to, two original model getters.
++LOG_ENABLED = 0x10000d938
++SETTER_DESTINATIONS = dict(SET_EXT_ADV=0x100c313f0, SET_SPEC_ADV=0x100c313a9, SET_ADV_HANDLES=0x100c2c4b0,
++    SET_ENH_CONNECTION=0x100c3225a, SET_EXT_SCAN=0x100c37f85, SET_EXT_SCAN_HCI=0x100c37f87, SET_CODED_SCAN=0x100c37f81,
++    SET_PERIODIC_ADV=0x100c32120, SET_PERIODIC_SYNC=0x100c263b0)
++MODEL_TARGETS = dict(periodic_sync='0x1004a5c2c', adv_sets='0x1004c6234')
+ PACIBSP = 0xd503237f
+ RET = 0xd65f03c0
+ 
+@@ -136,7 +149,7 @@ class NativeImage(_inspect.Image):
+     def __init__(self, path):
+         super().__init__(path)
+         if hashlib.sha256(self.data).hexdigest() != ORIGINAL_SHA256:
+-            raise ValueError('bluetoothd must match the locked iPadOS 27 original SHA-256')
++            raise ValueError(f'bluetoothd must match the locked {TARGET_NAME} original SHA-256')
+         if self.uuid != ORIGINAL_UUID or self.subtype != 0x80000002:
+             raise ValueError('bluetoothd UUID or arm64e subtype differs')
+         self.original = self.data
+@@ -273,7 +286,7 @@ class NativeImage(_inspect.Image):
+         self.put(UNKNOWN_PRODUCT_CHECK, [0xd503201f], [0x340002a0])
+         # The board's ADT carries vmm-present for other components. This daemon reads it
+         # as "skip chip initialization", so the controller would never be booted.
+-        self.put(VIRTUAL_MACHINE_CHECK, [mov_w(0, 0), RET], [0xf0003688, 0xf942b108])
++        self.put(VIRTUAL_MACHINE_CHECK, [mov_w(0, 0), RET], list(VIRTUAL_MACHINE_WORDS))
+         # Host flow control and erroneous data reporting are optional for the stack.
+         # The callbacks still log a rejection; initialization continues without them.
+         self.put(HOST_BUFFER_STATUS, [0xaa1f03e0], [0xaa1303e0])
+@@ -282,7 +295,7 @@ class NativeImage(_inspect.Image):
+         # A scan can be queued while the native refresh still sends its per-set addresses, and
+         # its own address is random: enabling it without 0x2005 returns Invalid Parameters.
+         # Queue the same address first. The native completion stays on the last 0x2005.
+-        target = 0x1003a69f8
++        target = ADDRESS_REFRESH_TARGET
+         start = self.cursor
+         skip = start + 8 * 4
+         entry = self.emit('address_first', [lambda pc: branch(pc, target, True), 0x39400268,
+@@ -316,12 +329,12 @@ class NativeImage(_inspect.Image):
+                           memory(0xf9000000, 31, 8, address & 4095, 8)])
+         words.extend([lambda pc: adrp(pc, 8, VENDOR_OPCODES),
+                       memory(0xb9000000, 31, 8, VENDOR_OPCODES & 4095, 4),
+-                      mov_w(0, 0), lambda pc: branch(pc, 0x100377d00)])
++                      mov_w(0, 0), lambda pc: branch(pc, VENDOR_EPILOGUE)])
+         original = start + 4 * len(words)
+         words[0] = lambda pc: cbnz(pc, 0, original)
+-        words.extend([0x51000408, lambda pc: branch(pc, 0x100377b84)])
++        words.extend([0x51000408, lambda pc: branch(pc, VENDOR_SITE + 4)])
+         entry = self.emit('vendor_init', words)
+-        self.put(0x100377b80, [branch(0x100377b80, entry)], [0x51000408])
++        self.put(VENDOR_SITE, [branch(VENDOR_SITE, entry)], [0x51000408])
+ 
+         for n, (_, site, epilogue, _) in enumerate(CALLBACKS):
+             start = self.cursor
+@@ -421,9 +434,7 @@ class NativeImage(_inspect.Image):
+             memory(0xf9400000, 16, 16, NATIVE_STATE & 4095, 8),
+             0xd63f0a1f,  # blraaz x16; library function pointer is signed IA/0
+             0xa8c17bfd, 0xd65f0fff])
+-        for kind, entry, tail, epilogue, parameter in (
+-                (0, 0x10032a91c, 0x10032aa08, 0x10032aa18, 1),
+-                (1, 0x10032a784, 0x10032a8ec, 0x10032a8fc, 2)):
++        for kind, entry, tail, epilogue, parameter in FEATURE_CALLBACKS:
+             displaced = self.word(entry + 4)
+             if self.word(entry) != PACIBSP or displaced not in (0xd10103ff, 0xd10183ff):
+                 raise ValueError('native feature callback prologue differs')
+diff --git a/tools/native_visionos27.py b/tools/native_visionos27.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c558f0fc39f55c642e22a9da72e98cd96a86db17
+--- /dev/null
++++ b/tools/native_visionos27.py
+@@ -0,0 +1,120 @@
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Version-locked native visionOS 27.2.1 (24N124) Bluetooth routing and image metadata.
++
++This bluetoothd is the same MobileBluetooth code as iPadOS 27's (native_ios27.py), laid out differently. Every address below was
++matched with its iPadOS counterpart by structure: the same instruction words around it, the same strings, the same model slots.
++The adapter code itself is the iPadOS one, run over this table. Compared with native_macos27.py:
++- the factory's last branch is a test, as on iPadOS, so the unknown-product fall through is needed;
++- the vendor operation table and the model's advertising set slot are the iPadOS ones;
++- the three macOS-only changes are not needed: there is no chipset default, no per-set address flag to clear, and the LE event
++  mask step always uses Apple's full mask (0x100936533).
++"""
++import argparse
++import importlib.util
++import json
++from pathlib import Path
++
++# A private copy of the iPadOS module: its functions read their addresses from the module, and this copy gets this target's.
++_spec = importlib.util.spec_from_file_location('qbt_native_visionos27_base', Path(__file__).with_name('native_ios27.py'))
++_base = importlib.util.module_from_spec(_spec)
++_spec.loader.exec_module(_base)
++
++SUBMIT = 0x1001a3994
++CHAIN_CONTEXT = 0x100c329b0
++MODEL_GETTER = 0x10040535c
++SUPPORT_TABLE = 0x100cb5c00
++LE_FEATURES = 0x100cb5ade
++DESCRIPTORS = 0x100c24e98
++NATIVE_STATE = 0x100cb7f80
++
++ADDRESSES = dict(
++    TARGET_NAME='visionOS 27.2.1 (24N124)',
++    ORIGINAL_SHA256='a03a943ae1e02ae3e94df18021e95bd34b515f91c492e4e06f38c0eaaa5b0116',
++    ORIGINAL_UUID='B49BD8FF-D724-324F-A33E-B8E7C0ED7A9C',
++    CAVE=0x100ba1410, CAVE_END=0x100ba4000,
++    DESCRIPTORS=DESCRIPTORS, SUPPORT_TABLE=SUPPORT_TABLE, LE_FEATURES=LE_FEATURES,
++    FACTORIES=(0x100405ce4, 0x100407250, 0x100407298),
++    CONTROLLER_THUNK=0x100390110, CONTROLLER_INIT=0x10038f3e0,
++    VIRTUAL_MACHINE_CHECK=0x1004a7490, VIRTUAL_MACHINE_WORDS=(0xd0003ce8, 0xf942c108),
++    UNKNOWN_PRODUCT_CHECK=0x10040762c,
++    HOST_BUFFER_STATUS=0x1001a35dc, HOST_FLOW_UNSUPPORTED=0x1001a3614, ERRONEOUS_STATUS=0x1001a36d0,
++    ADDRESS_REFRESH=0x1002579e4, ADDRESS_REFRESH_TARGET=0x100254b18, ADV_ADDRESS_CACHED=0x1002352f0,
++    ADDRESS_FALLBACK=0x100257df8, ADDRESS_FINISH=0x100257d60, ADDRESS_RETURN=0x100257d74,
++    COMMAND_SUBMIT=SUBMIT,
++    REGISTER=0x10021d144, REGISTERED_CHIP=0x100c269a4, REGISTERED_CONTEXT=0x100c341f8,
++    VENDOR_INIT=0x10021cdd4, VENDOR_SITE=0x10021cdf4, VENDOR_EPILOGUE=0x10021cf44,
++    VENDOR_CHIP=0x100c335d0, VENDOR_OPS=0x100c336e0,
++    VENDOR_HOOKS=(0x100c32e00, 0x100c32e20, 0x100c32a20, 0x100c341e8), VENDOR_OPCODES=0x100c341f0,
++    CALLBACKS=((0x10021d4d0, 0x10021d4f4, 0x10021d5b8, 0x100c34238), (0x10021d5d4, 0x10021d5f8, 0x10021d690, 0x100c343e8)),
++    FEATURE_CALLBACKS=((0, 0x1001a2f38, 0x1001a3024, 0x1001a3034, 1), (1, 0x1001a2da0, 0x1001a2f08, 0x1001a2f18, 2)),
++    OPTIONAL_STEP=0x1001a2500, CHAIN_NEXT=0x10028f980, CHAIN_CONTEXT=CHAIN_CONTEXT,
++    MODEL_GETTER=MODEL_GETTER, MODEL_VTABLE=0x100bb85f0,
++    H4_PRESTOP=0x10017afc8, TRANSPORT=0x100c24e08, H4_TABLE=0x100c24d60,
++    ROOT_KEY_STORE_CHECK=0x10085168c, ROOT_KEY_FAILURE=0x100851758, ROOT_KEY_LOAD_RESULT=0x1008517dc,
++    ROOT_KEY_READS=(0x10085117c, 0x100851238, 0x1008512f0, 0x100851340, 0x1008513cc, 0x1008516c0),
++    ROOT_KEY_WRITES=(0x1008511e4, 0x10085129c, 0x10085140c, 0x1008514e8, 0x10085152c, 0x1008515d4, 0x10085165c, 0x100851730),
++    NATIVE_STATE=NATIVE_STATE, ADV_START=0x10077f68c, BZERO=0x10090da50, LOG_ENABLED=0x1000f7850,
++    SETTER_DESTINATIONS=dict(SET_EXT_ADV=0x100c393b0, SET_SPEC_ADV=0x100c39369, SET_ADV_HANDLES=0x100c34470,
++        SET_ENH_CONNECTION=0x100c3a21a, SET_EXT_SCAN=0x100c3ffb5, SET_EXT_SCAN_HCI=0x100c3ffb7, SET_CODED_SCAN=0x100c3ffb1,
++        SET_PERIODIC_ADV=0x100c3a0e0, SET_PERIODIC_SYNC=0x100c2e370),
++    NATIVE_BINDINGS=dict(_base.NATIVE_BINDINGS, STATE=NATIVE_STATE, DESCRIPTORS=DESCRIPTORS, SUPPORT_TABLE=SUPPORT_TABLE,
++        LE_FEATURES=LE_FEATURES, SUBMIT=SUBMIT, ADVANCE=0x10019f604, CHAIN_FAIL=0x10028fa50, CHAIN_CONTEXT=CHAIN_CONTEXT,
++        INIT_SUBMIT_FLAG=0x100cb5be4, MODEL=MODEL_GETTER,
++        SET_EXT_ADV=0x100232d0c, SET_SPEC_ADV=0x100232d00, SET_ADV_HANDLES=0x100232d28, SET_ENH_CONNECTION=0x1002459b8,
++        SET_EXT_SCAN=0x10026348c, SET_EXT_SCAN_HCI=0x100263418, SET_CODED_SCAN=0x100263694,
++        SET_PERIODIC_ADV=0x10023411c, SET_PERIODIC_SYNC=0x1000fdb8c,
++        CACHE_EXT_ADV=0x100c45148, CACHE_EXT_SCAN=0x100c45138, CACHE_SPEC_ADV=0x100c452b0, CACHE_ENH_CONNECTION=0x100c452c0,
++        CACHE_PERIODIC_ADV=0x100c45158, CACHE_PERIODIC_SYNC=0x100c45168, CACHE_PAST_SEND=0x100c45178,
++        CACHE_PAST_RECV=0x100c45188, CACHE_CODED_PHY=0x100c45268, CACHE_PHY_2M=0x100c271c8,
++        LEGACY_STEP=0x100a1277d, ALL_STEP=0x100a1270d),
++)
++unknown = set(ADDRESSES) - set(vars(_base))
++if unknown:
++    raise ImportError(f'names the iPadOS module does not have: {sorted(unknown)}')
++vars(_base).update(ADDRESSES)
++
++# The slots are told apart by the diversity of their method names, which the builds share.
++SLOT_DIVERSITY = dict(ext_adv='0x72f9', periodic_adv='0xe7eb', periodic_sync='0xf53c', past_sender='0xc042', past_recipient='0xfd9',
++    ext_scan='0x5842', enhanced_connection='0x8b17', spec_adv='0x84f5', coded_phy='0x8393', phy_2m='0x163c', adv_sets='0x74ff')
++_base.MODEL_TARGETS = {}
++
++
++class NativeImage(_base.NativeImage):
++    def capability_slots(self):
++        result = super().capability_slots()
++        ours = {name: slot['diversity'] for name, slot in result.items()}
++        if ours != SLOT_DIVERSITY:
++            raise ValueError(f'model capability slots differ: {ours}')
++        return result
++
++    def vendor_routing(self):
++        if self.descriptor(0x2005) != (SET_RANDOM_ADDRESS, 0x1910) or self.descriptor(0x203b) != (NATIVE_BINDINGS['ID_ADV_SETS'], 0x2480):
++            raise ValueError('command descriptor numbers differ')
++        if [self.word(ADDRESS_REFRESH + at) for at in (16, 20)] != [0x39400268, 0x7100051f]:   # x19 is the address record
++            raise ValueError('address refresh register use differs')
++        if self.word(VIRTUAL_MACHINE_CHECK + 8) != 0xb100051f:
++            raise ValueError('virtual machine check differs')
++        return super().vendor_routing()
++
++
++def layout_header():
++    """The private ABI shared with the adapter library, with the daemon's UUID for the library's own check."""
++    uuid = ','.join(f'0x{b:02x}' for b in bytes.fromhex(ORIGINAL_UUID.replace('-', '')))
++    text = _base.layout_header().replace('native_ios27.py', 'native_visionos27.py').replace('QBT_IOS27_LAYOUT_H', 'QBT_VISIONOS27_LAYOUT_H')
++    return text.replace('struct qbt_native_state {', '#define QBT_NATIVE_UUID {' + uuid + '}\nstruct qbt_native_state {', 1)
++
++
++# Everything else (encoders, constants, this target's addresses) is the private copy's.
++globals().update({name: value for name, value in vars(_base).items() if not name.startswith('__') and name not in globals()})
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
++    parser.add_argument('image', type=Path, help='the original bluetoothd')
++    parser.add_argument('--output', type=Path, required=True)
++    args = parser.parse_args()
++    image = NativeImage(args.image).vendor_routing().volatile_root_keys().h4_shutdown().capability_adapter()
++    args.output.parent.mkdir(parents=True, exist_ok=True)
++    args.output.write_bytes(image.data)
++    report = args.output.with_suffix(args.output.suffix + '.json')
++    report.write_text(json.dumps(image.report(), indent=2) + '\n')
++    print(f'Native capability adapter: {args.output}; report: {report}')
+diff --git a/tools/test-native.py b/tools/test-native.py
+index 770b5918c19f5f5fe6f8ce3923aa42b5eb1a32d9..340cc474392515fab78841e282b700cfe1925ee2 100644
+--- a/tools/test-native.py
++++ b/tools/test-native.py
+@@ -12,7 +12,12 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
+ from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X8,
+     UC_ARM64_REG_X9, UC_ARM64_REG_X19, UC_ARM64_REG_X20, UC_ARM64_REG_X29,
+     UC_ARM64_REG_X30, UC_ARM64_REG_PC, UC_ARM64_REG_SP)
+-import native_ios27 as n
++import importlib
++import sys
++
++# The daemon to test: ios27 by default, or --os visionos27.
++OS = sys.argv[sys.argv.index('--os') + 1] if '--os' in sys.argv else 'ios27'
++n = importlib.import_module({'ios27': 'native_ios27', 'visionos27': 'native_visionos27'}[OS])
+ 
+ STACK = 0x20000000
+ STACK_BYTES = 0x10000
+@@ -58,7 +63,7 @@ class Machine:
+             self.prepare_calls.append(uc.reg_read(UC_ARM64_REG_X0))
+             uc.reg_write(UC_ARM64_REG_X0, 0xdeadbeef)
+             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+-        elif address == 0x10000d938 + self.slide:
++        elif address == n.LOG_ENABLED + self.slide:
+             uc.reg_write(UC_ARM64_REG_X0, 0)
+             uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+         elif address == n.BZERO + self.slide:
+@@ -117,8 +122,7 @@ def check(image):
+     slots = image.capability_slots()
+     assert len(slots) == 11
+     assert all(v['address_diversity'] for v in slots.values())
+-    assert slots['periodic_sync']['target'] == '0x1004a5c2c'
+-    assert slots['adv_sets']['target'] == '0x1004c6234'
++    assert all(slots[name]['target'] == target for name, target in n.MODEL_TARGETS.items())
+     cases = 0
+     for slide in (0, 0x5a000000):
+         # Check both newly accepted zero and every registration boundary. Native
+@@ -165,7 +169,7 @@ def check(image):
+             m = Machine(image, slide)
+             m.uc.reg_write(UC_ARM64_REG_X0, chip)
+             m.uc.reg_write(UC_ARM64_REG_X1, CONTEXT)
+-            m.run(n.VENDOR_INIT, (0x100377b84,))
++            m.run(n.VENDOR_INIT, (n.VENDOR_SITE + 4,))
+             assert m.uc.reg_read(UC_ARM64_REG_X8) == chip - 1
+             assert m.uc.reg_read(UC_ARM64_REG_X0) == chip
+             assert not m.bzero_calls
+@@ -209,11 +213,7 @@ def check(image):
+             assert m.uc.reg_read(UC_ARM64_REG_SP) == m.initial_sp and m.pac == 0
+             cases += 1
+ 
+-        for binding, destination in (
+-                ('SET_EXT_ADV', 0x100c313f0), ('SET_SPEC_ADV', 0x100c313a9),
+-                ('SET_ADV_HANDLES', 0x100c2c4b0), ('SET_ENH_CONNECTION', 0x100c3225a),
+-                ('SET_EXT_SCAN', 0x100c37f85), ('SET_EXT_SCAN_HCI', 0x100c37f87), ('SET_CODED_SCAN', 0x100c37f81),
+-                ('SET_PERIODIC_ADV', 0x100c32120), ('SET_PERIODIC_SYNC', 0x100c263b0)):
++        for binding, destination in n.SETTER_DESTINATIONS.items():
+             for value in (0, 6 if binding == 'SET_ADV_HANDLES' else 1):
+                 m = Machine(image, slide)
+                 m.write(destination, b'\xa5')
+@@ -236,7 +236,7 @@ def check(image):
+             assert n.BASE + (raw & 0xffffffff) == getter
+             cases += 1
+ 
+-        for kind, entry in enumerate((0x10032a91c, 0x10032a784)):
++        for kind, entry, *_ in n.FEATURE_CALLBACKS:
+             for status, parameters in ((0, STACK + 0x100), (0x12, STACK + 0x100), (0, 0)):
+                 m = Machine(image, slide)
+                 features = (1 << 12) | (1 << 11) | (1 << 8)
+@@ -300,6 +300,7 @@ def check(image):
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('image', type=Path)
++    parser.add_argument('--os', choices=['ios27', 'visionos27'], default='ios27')
+     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parents[1] / 'out/native-test')
+     args = parser.parse_args()
+     image = n.NativeImage(args.image).vendor_routing().volatile_root_keys().h4_shutdown().capability_adapter()
+@@ -307,7 +308,7 @@ def main():
+     with TemporaryDirectory() as directory:
+         wrong = Path(directory) / 'bluetoothd'
+         bad = bytearray(image.original)
+-        bad[0x50a9dc] ^= 1
++        bad[image.offset(n.FACTORIES[0])] ^= 1
+         wrong.write_bytes(bad)
+         try:
+             n.NativeImage(wrong)
+diff --git a/tools/test-type0.py b/tools/test-type0.py
+index 3dd704ee119242eb885f58da64f926492fd605a8..46e2f3c69e975741013c7d40bd462884e021803c 100644
+--- a/tools/test-type0.py
++++ b/tools/test-type0.py
+@@ -8,23 +8,27 @@ import os
+ import platform
+ from pathlib import Path
+ import subprocess
+-from native_ios27 import NativeImage, DESCRIPTORS, DESCRIPTOR_COUNT, layout_header
++import importlib
+ 
+ root = Path(__file__).resolve().parents[1]
+ parser = argparse.ArgumentParser(description=__doc__)
+ parser.add_argument('image', type=Path)
+ parser.add_argument('--output', type=Path, default=root/'out/type0-test')
++parser.add_argument('--os', choices=['ios27', 'visionos27'], default='ios27')
+ args = parser.parse_args()
++native = importlib.import_module('native_' + args.os)
++NativeImage, DESCRIPTORS, DESCRIPTOR_COUNT = native.NativeImage, native.DESCRIPTORS, native.DESCRIPTOR_COUNT
+ out = args.output.resolve()
+ out.mkdir(parents=True, exist_ok=True)
+ image = NativeImage(args.image)
+-(out/'qbt_ios27_layout.h').write_text(layout_header())
++HEADER = f'qbt_{args.os}_layout.h'
++(out/HEADER).write_text(native.layout_header())
+ offset = image.offset(DESCRIPTORS)
+ fixture = out/'native-descriptors.bin'
+ fixture.write_bytes(image.original[offset:offset+DESCRIPTOR_COUNT*24])
+ binary = out/'native-type0-test'
+ command = ['xcrun','clang','-O1','-g','-Wall','-Wextra','-Werror','-fno-omit-frame-pointer',
+-           '-fsanitize=address,undefined','-DQBT_TYPE0_TEST','-I',str(out),
++           '-fsanitize=address,undefined','-DQBT_TYPE0_TEST','-DQBT_LAYOUT_HEADER="' + HEADER + '"','-I',str(out),
+            str(root/'tests/native_type0.c'),'-o',str(binary)]
+ subprocess.run(command, check=True)
+ env = dict(os.environ, ASAN_OPTIONS='detect_leaks=' + ('0' if platform.system() == 'Darwin' else '1'), UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
+@@ -35,5 +39,5 @@ if result.returncode:
+ report = dict(passed=True,sanitizers=['address','undefined'],hardware_verified=False,
+               native_sha256=hashlib.sha256(image.original).hexdigest(),command=command,
+               result=result.stdout.strip(),inputs={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest()
+-              for p in [root/'userland/Type0.c',root/'tests/native_type0.c',root/'tools/native_ios27.py']})
++              for p in [root/'userland/Type0.c',root/'tests/native_type0.c',root/f'tools/native_{args.os}.py']})
+ (out/'report.json').write_text(json.dumps(report,indent=2)+'\n')
+-- 
+2.55.0
+

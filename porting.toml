@@ -35,17 +35,18 @@ evidence = [
 id = "firmware"
 status = "implemented"
 components = ["DarwinBoot"]
-paths = ["proprietary-files.txt", "reports/**"]
+paths = ["proprietary-files.txt", "reports/**", "sources/**"]
 inputs = ["Mu-Silicium fork with NiobePkg and axrpuckPkg; the stock ABL loads it with fastboot boot; no stock Qualcomm DXEs."]
 configuration = ["FD_BASE 0xA7100000, FD_SIZE 0x300000; boot shim at 0xa8000000; RAM-emulated variables; DEBUG log in the RAM mailbox at 0xc1500000."]
 procedure = ["Pack boot shim, firmware volume, Linux fallback and FAT payload into one kernel image; boot it with fastboot boot only."]
 findings = ["The stock ABL rejects a boot.img ramdisk, so the payload travels in the kernel blob and an FDT copy hands it to UniXNURamDiskDxe.", "The UEFI memory map needs the HLOS RAM regions from ABL's FDT; without them DarwinBoot has no room for its window."]
 completion = ["The firmware enters the UniXNU menu from the payload and DarwinBoot hands off to XNU."]
 limits = ["Tethered only: nothing is installed to flash."]
-next_action = ["Publish the firmware platform packages."]
+next_action = ["Give the firmware packages and the drivers in sources/ repositories of their own."]
 evidence = [
   { kind = "source", reference = "reports/bringup-2026-12-16.md", result = "First firmware boots, payload discovery and the Android chainload." },
   { kind = "source", reference = "proprietary-files.txt", result = "Names the optional radio and video processor files a user takes from their own puck; none is pinned or included." },
+  { kind = "source", reference = "sources/README.md", result = "The firmware packages, the GPU driver, the older Metal driver, hardware video and the visionOS bluetoothd tools as patches on public revisions; fetch.py rebuilt the four that are commits from GitHub with the same trees as ours; the firmware packages came out the same files, its build from there has not been tried." },
 ]
 
 [[area]]
