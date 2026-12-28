@@ -794,6 +794,35 @@ static bool vp_lookup_vsync_pose_sample(uint64_t max_vsync_id,
     return true;
 }
 
+/* Counts the drawables whose time no pose in the ring has. Such a layer is taken for drawn at a guessed pose and swims with the head. One line in
+ * ten seconds, and none while all are found; vp_xr_log would fall silent after the first minutes. */
+static void vp_pose_misses(const vphone_openxr_latched_shm_t *latched, size_t layer, double when, bool found) {
+    static struct {uint32_t all, missed; double nearest, behind;} s_layers[8];
+    static double s_told;
+    if (layer >= 8u) return;
+    s_layers[layer].all++;
+    if (!found) {
+        double nearest = 1e9, newest = 0;
+        for (size_t i = 0u; i < VPHONE_OPENXR_LATCHED_RING_SLOTS; i++) {
+            const double at = latched->ring[i].at_time_s;
+            if (fabs(at - when) < fabs(nearest)) nearest = at - when;
+            if (at > newest) newest = at;
+        }
+        s_layers[layer].missed++;
+        s_layers[layer].nearest = nearest;
+        s_layers[layer].behind = newest - when;
+    }
+    if (when - s_told < 10 && when > s_told) return;
+    s_told = when;
+    for (size_t i = 0u; i < 8u; i++) {
+        if (s_layers[i].missed) {
+            os_log_error(OS_LOG_DEFAULT, "axrpuckxr: pose: layer %zu, %u of %u pictures without one; the last was %.2f ms from the nearest, %.1f behind the newest", i,
+                         s_layers[i].missed, s_layers[i].all, s_layers[i].nearest * 1e3, s_layers[i].behind * 1e3);
+        }
+    }
+    memset(s_layers, 0, sizeof s_layers);
+}
+
 /* only: this layer's pose, or NULL for the layer that vp_inspect_composited_stereo_drawable picks. */
 static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
                                            const vp_stereo_drawable_info_t *only,
@@ -926,6 +955,7 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
                 got_at_time_ring = true;
             }
         }
+        if (latched) vp_pose_misses(latched, info.layer_idx, info.presentation_time_s, got_at_time_ring);
         if (!got_sample && info.target_vsync_id > 0ull) {
             uint64_t query_vsync = (info.target_vsync_id > 1ull) ? (info.target_vsync_id - 1ull) : info.target_vsync_id;
             got_sample = vp_lookup_vsync_pose_sample(query_vsync, &sampled_ts, &sampled_serial, sampled_q);

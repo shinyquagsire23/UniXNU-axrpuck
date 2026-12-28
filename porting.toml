@@ -154,6 +154,7 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckFrames.h", result = "Compositor frames counted from the panel's refreshes; checked on the host by test_frames in xr/tests, and worn on 2026-12-24 at 90 Hz: 90 composites a second in the Home View." },
   { kind = "source", reference = "xr/AxrpuckCursor.h", result = "The gaze's and the pointer's rings in half transparent white. Seen on the puck on 2026-12-28 (v578): both light, the window shows through; they were black before, for want of a light source." },
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "Black for want of use, visionOS is told a sixth of the refreshes, 12 a second." },
+  { kind = "source", reference = "xr/AxrpuckXr.c", result = "Says every ten seconds how many pictures of a layer had no known head pose, if there were any." },
 ]
 
 [[area]]
