@@ -35,6 +35,7 @@
 #include <sys/conf.h>
 #include "QcomXnuUsbDebug.h"
 #include "QcomUsbScreenshot.h"
+#include "QcomUsbBlockLocal.h"
 #include "UxbkProtocol.h"
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -87,6 +88,7 @@ struct Pending {
   IOStorageCompletion completion;  // action null: a synchronous waiter
   volatile bool done;
   IOReturn status;
+  qcom_usb_block_local local;  // a read while the board has it
 };
 
 uint64_t nowNs()
@@ -652,6 +654,16 @@ void sendFramePiece()
   if (!--frames.left) endFrames("sent");
 }
 
+bool localOn;  // the board answers some reads (QcomUsbBlockLocal.h); set before the device exists
+
+bool readHost(uint64_t block, uint32_t count, void *out)
+{
+  uint32_t status = 0;
+  if (!count || count > UXBK_MAX_SECTORS || exchange(UXBK_OP_READ, 0, block, count, kIoTimeoutMs, kAttempts, &status) || status != UXBK_OK) return false;
+  memcpy(out, responseBuffer() + UXBK_HEADER_BYTES, count * UXBK_SECTOR_BYTES);
+  return true;
+}
+
 void bridgeThread(void *, wait_result_t)
 {
   thread_set_thread_name(current_thread(), "qcom-usb-block");
@@ -685,6 +697,7 @@ void bridgeThread(void *, wait_result_t)
          (bridge.info.flags & UXBK_INFO_OVERLAY) ? " (overlay)" : "", bridge.info.max_transfer);
   setState(kOnline);
   selfTest();
+  localOn = qcom_usb_block_local_start(readHost);
   if (!publish()) {
     setState(kRefused);
     thread_bind(PROCESSOR_NULL);
@@ -813,8 +826,24 @@ IOReturn QcomUsbBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block
   p->flags = (attributes && (attributes->options & kIOStorageOptionForceUnitAccess) &&
               direction == kIODirectionOut) ? UXBK_FLAG_FUA : 0;
   p->completion = *completion;
+  if (localOn && p->op == UXBK_OP_WRITE) qcom_usb_block_local_written(block, count);
+  if (localOn && p->op == UXBK_OP_READ) {
+    p->local.buffer = buffer;
+    p->local.block = block;
+    p->local.count = count;
+    if (qcom_usb_block_local_take(&p->local)) return kIOReturnSuccess;
+  }
   return submitPending(p);
 }
+
+extern "C" void qcom_usb_block_local_done(qcom_usb_block_local *read, bool good)
+{
+  Pending *p = reinterpret_cast<Pending *>(reinterpret_cast<uint8_t *>(read) - __builtin_offsetof(Pending, local));
+  if (good) finish(p, kIOReturnSuccess); else (void)submitPending(p);
+}
+extern "C" __attribute__((weak)) bool qcom_usb_block_local_start(bool (*)(uint64_t, uint32_t, void *)) { return false; }
+extern "C" __attribute__((weak)) bool qcom_usb_block_local_take(qcom_usb_block_local *) { return false; }
+extern "C" __attribute__((weak)) void qcom_usb_block_local_written(uint64_t, uint64_t) {}
 
 IOReturn QcomUsbBlock::doSynchronize(UInt64, UInt64, IOOptionBits)
 {

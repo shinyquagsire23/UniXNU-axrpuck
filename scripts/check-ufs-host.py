@@ -6,6 +6,7 @@
 3. The requests: the seven that exist pass, the write only in its own mode and area the last check before the doorbell, everything else does not: each other opcode, data going out, encryption,
    another unit, every single changed bit, blocks outside the partition table, rawdump and testparti.
    Without that mode all of this is refused for every write, too.
+   The packed system partition: its header, its map and which reads of the disk it may answer.
 4. The partition table check, on a made-up table and on the puck's own (--table, skipped when absent).
 5. The driver writes to the controller in one place only, and nothing in it could offer the storage to visionOS.
 """
@@ -125,13 +126,55 @@ static void made() {
     entry(2, "testparti2", 9593384, 9593384); seal(); CHECK(checkTable(table) == 7);
     entry(2, "testparti", 8544808, 9593383); entry(3, "userdata", 9593383, 121774074); seal(); CHECK(checkTable(table) == 6);
 }
+static void packed() {
+    static uint8_t h[kBlock];
+    static uint32_t map[kSystemPieces];
+    memcpy(h, "UNXSPRS1", 8); le32(h + 8, 1); le32(h + 12, 1u << 20); le32(h + 16, uint32_t(kSystemBytes)); le32(h + 20, uint32_t(kSystemBytes >> 32));
+    le32(h + 24, kSystemPieces); le32(h + 28, 16272); le32(h + 32, kBlock); le32(h + 40, 1u << 20);
+    Packed p;
+    CHECK(readPacked(h, &p) && p.stored == 16272 && p.dataBlock == 256);
+    for (unsigned at : {0u, 8u, 13u, 16u, 24u, 33u}) {h[at] ^= 1; CHECK(!readPacked(h, &p)); h[at] ^= 1;}
+    le32(h + 28, 17016); CHECK(!readPacked(h, &p));                                          // would not fit into rawdump
+    le32(h + 28, 16272); CHECK(readPacked(h, &p));
+    uint32_t block, run;
+    CHECK(inSystem(2048, 8, &block) && block == 0 && inSystem(2056, 256, &block) && block == 1);
+    CHECK(!inSystem(2047, 8, &block) && !inSystem(2049, 8, &block) && !inSystem(2048, 7, &block) && !inSystem(2048, 0, &block) && !inSystem(0, 8, &block));
+    CHECK(inSystem(2048 + 34848768 - 8, 8, &block) && !inSystem(2048 + 34848768 - 8, 16, &block) && !inSystem(2048 + 34848768, 8, &block) && !inSystem(~0ull - 7, 8, &block));
+    CHECK(touchesSystem(2047, 2) && !touchesSystem(2047, 1) && touchesSystem(2048 + 34848767, 1) && !touchesSystem(2048 + 34848768, 8));
+    map[0] = 5; map[1] = kHole; map[2] = 16272;
+    CHECK(place(p, map, 3, &run) == kExtents[0].first + 256 + 5 * 256 + 3 && run == 253);
+    CHECK(place(p, map, 256, &run) == kHole && run == 256 && place(p, map, 512, &run) == 0 && place(p, map, kSystemPieces * 256, &run) == 0);
+}
+// The real packed file against the image it was made from: 4000 places, through the same functions as the driver.
+static void real(const char *file, const char *image) {
+    FILE *f = fopen(file, "rb"), *g = fopen(image, "rb");
+    static uint8_t h[(1 + kMapBlocks) * kBlock], a[kBlock], b[kBlock], zero[kBlock];
+    Packed p = {};
+    CHECK(f && g && fread(h, 1, sizeof h, f) == sizeof h && readPacked(h, &p));
+    if (failed) return;
+    static uint32_t map[kSystemPieces];
+    memcpy(map, h + kBlock, sizeof map);
+    unsigned holes = 0;
+    for (uint32_t i = 0; i < 4000; ++i) {
+        const uint32_t block = uint32_t(patternWord(i, 0) % (kSystemBytes / kBlock));
+        uint32_t run;
+        const uint32_t at = place(p, map, block, &run);
+        CHECK(at == kHole || mayRead(at, run < 256 ? run : 256));
+        CHECK(!fseeko(g, off_t(block) * kBlock, SEEK_SET) && fread(b, 1, kBlock, g) == kBlock);
+        if (at == kHole) {++holes; CHECK(!memcmp(b, zero, kBlock)); continue;}
+        CHECK(!fseeko(f, off_t(at - kExtents[0].first) * kBlock, SEEK_SET) && fread(a, 1, kBlock, f) == kBlock && !memcmp(a, b, kBlock));
+    }
+    printf("packed %u\n", holes);
+    fclose(f); fclose(g);
+}
 int main(int argc, char **argv) {
+    if (argc > 4) {real(argv[3], argv[4]); return failed != 0;}
     if (argc > 2) {                                                                          // the pattern, to compare with what Android reads
         FILE *f = fopen(argv[2], "wb");
         for (uint32_t b = 0; f && b < kWritten.blocks; ++b) for (uint32_t w = 0; w < 512; ++w) {const uint64_t v = patternWord(kWritten.first + b, w); fwrite(&v, 8, 1, f);}
         return !f || fclose(f);
     }
-    requests(); answers(); made();
+    requests(); answers(); made(); packed();
     if (argc > 1) {
         FILE *f = fopen(argv[1], "rb");
         CHECK(f && fread(table, 1, sizeof table, f) == sizeof table && checkTable(table) == 0);
@@ -164,12 +207,19 @@ def main():
     parser.add_argument('--dts', type=Path, default=WORKSPACE / 'captures/dt/android-live.dts')
     parser.add_argument('--gcc', type=Path, default=WORKSPACE / 'tmp/iris/ref/niobe-kernel/drivers/clk/qcom/gcc-niobe.c')
     parser.add_argument('--table', type=Path, help="the first six blocks of the puck's sda; its serial numbers stay out of Git")
+    parser.add_argument('--packed', type=Path, nargs=2, metavar=('PACKED', 'IMAGE'), help='only compare a packed system with its image')
     parser.add_argument('--pattern', type=Path, help='only write the 64 MiB of the write test into this file')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         source, program = Path(work) / 'test.cpp', Path(work) / 'test'
         source.write_text(TEST)
         subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-I', str(DEVICE / 'package'), str(source), '-o', str(program)], check=True)
+        if args.packed:
+            ran = subprocess.run([str(program), '-', '-', *map(str, args.packed)], capture_output=True, text=True)
+            if ran.returncode:
+                fail(ran.stdout + ran.stderr)
+            print('check-ufs-host: the packed system is the image, 4000 places,', ran.stdout.split()[1], 'in holes')
+            return
         if args.pattern:
             subprocess.run([str(program), '-', str(args.pattern)], check=True)
             return

@@ -6,17 +6,22 @@
 //   ufs=2   then reads: takes over the idle controller as it is, wakes the link if the firmware left it in hibernate (NiobeUfs.h says which registers may be written) and reads the partition table and
 //           pieces of rawdump and testparti into its own memory. Nothing of it is offered to visionOS
 //   ufs=3   then the write test: a pattern into 64 MiB in the middle of testparti (kWritten), which must be empty or hold that pattern already, and back
+//   ufs=4   no tests: reads of visionOS's system partition are answered from the packed copy in rawdump, instead of by the Mac over USB. Before the disk
+//           appears, the copy's checksums and samples of it are compared with the Mac's; if anything differs, or later fails, the Mac answers as before
 //
 // No command here changes a setting of the storage. One wakes the chip (Ask::Wake), one writes, into kWritten only and only with ufs=3. ring() is the only place that starts a request, and it asks harmless() first.
 // Any surprise stops the driver for good: no retry, no reset of the controller or the link.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLocks.h>
+#include <libkern/crypto/sha2.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "AxrpuckSmmu.h"
 #include "AxrpuckWireless.h"
 #include "NiobeUfs.h"
+#include "QcomUsbBlockLocal.h"
 
 namespace {
 using namespace niobe_ufs;
@@ -161,7 +166,8 @@ bool powerMode(uint32_t *mode) {
     return true;
 }
 
-bool readSome() {
+// Takes the controller over and wakes the chip; true when it is this puck's storage with the known partition table.
+bool begin() {
     if (!takeOver() || !good("ping", ring(Ask::Ping))) return false;
     printf("axrpuck ufs: the storage answers\n");
     uint32_t power = 0;
@@ -184,6 +190,11 @@ bool readSome() {
     const unsigned wrong = checkTable(data);
     printf("axrpuck ufs: partition table: %u, crc of its %u blocks %#x\n", wrong, kTable.blocks, crc32(data, kTable.blocks * kBlock));
     if (wrong) {surprise("the partition table is not the known one"); return false;}
+    return true;
+}
+
+bool readSome() {
+    if (!begin()) return false;
     for (const Extent &e : kExtents) {
         const uint32_t places[] = {0, e.blocks / 2, e.blocks - 16384};                       // 64 MiB each
         for (const uint32_t at : places) {
@@ -253,6 +264,103 @@ void writeTest() {
     printf("axrpuck ufs: write test GOOD\n");
 }
 
+// ---- ufs=4
+Packed gPacked;
+uint32_t *gMap;
+IOLock *gLock;
+qcom_usb_block_local *gHead, *gTail;
+bool gServing;                 // under gLock
+uint64_t gReads, gBytes, gBusyNs, gBack;
+
+// Blocks of the system partition into gDma's data memory: at most `most`, and no further than one piece. How many, or 0 when they must come from the Mac.
+uint32_t fetch(uint32_t block, uint32_t most) {
+    uint32_t run = 0;
+    const uint32_t at = place(gPacked, gMap, block, &run), n = most < run ? most : run;
+    if (!at) return 0;
+    if (at == kHole) bzero(gDma.va + kDataAt, n * kBlock);
+    else if (!good("system", ring(Ask::Read, at, n))) return 0;
+    return n;
+}
+
+bool answer(qcom_usb_block_local *r) {
+    uint32_t block = 0;
+    if (!inSystem(r->block, r->count, &block)) return false;
+    const uint32_t blocks = uint32_t(r->count / 8);
+    for (uint32_t done = 0; done < blocks;) {
+        const uint32_t n = fetch(block + done, blocks - done);
+        if (!n || r->buffer->writeBytes(uint64_t(done) * kBlock, gDma.va + kDataAt, n * kBlock) != n * kBlock) return false;
+        done += n;
+    }
+    return true;
+}
+
+void serveThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "ufs-system");
+    for (uint64_t told = now();;) {
+        IOLockLock(gLock);
+        while (!gHead) IOLockSleep(gLock, &gHead, THREAD_UNINT);
+        qcom_usb_block_local *r = gHead;
+        gHead = r->next;
+        if (!gHead) gTail = nullptr;
+        const bool serving = gServing;
+        IOLockUnlock(gLock);
+        const uint64_t began = now(), bytes = r->count * 512;
+        const bool well = serving && answer(r);
+        const uint64_t ended = now();
+        if (well) {++gReads; gBytes += bytes; gBusyNs += ended - began;} else ++gBack;
+        if (!well && gStopped && serving) {
+            IOLockLock(gLock);
+            gServing = false;
+            IOLockUnlock(gLock);
+            printf("axrpuck ufs: the system comes from the Mac again\n");
+        }
+        qcom_usb_block_local_done(r, well);                                                  // r is gone after this
+        if (ended - told > 30000000000ull) {
+            told = ended;
+            printf("axrpuck ufs: system: %llu reads, %llu MiB, %llu us each; %llu given back to the Mac\n", gReads, gBytes >> 20, gReads ? gBusyNs / gReads / 1000 : 0, gBack);
+        }
+    }
+}
+
+bool sumIs(const void *data, size_t bytes, const uint8_t *want) {
+    SHA256_CTX c;
+    uint8_t is[SHA256_DIGEST_LENGTH];
+    SHA256_Init(&c);
+    SHA256_Update(&c, data, bytes);
+    SHA256_Final(is, &c);
+    return !memcmp(is, want, sizeof is);
+}
+
+bool prepareSystem(bool (*host)(uint64_t, uint32_t, void *)) {
+    constexpr uint32_t kSamples = 64, kSampleBlocks = 32;                                     // 128 KiB each, evenly over the partition, the last one at its end
+    const uint8_t *data = gDma.va + kDataAt;
+    if (!good("header", ring(Ask::Read, kExtents[0].first, 1 + kMapBlocks))) return false;
+    if (!readPacked(data, &gPacked)) {printf("axrpuck ufs: no packed system in rawdump\n"); return false;}
+    if (!sumIs(data, 0x70, data + 0x70) || !sumIs(data + kBlock, kSystemPieces * 4, data + 0x50)) {printf("axrpuck ufs: the packed system's header or map is damaged\n"); return false;}
+    gMap = static_cast<uint32_t *>(IOMallocData(kSystemPieces * 4));
+    uint8_t *theirs = static_cast<uint8_t *>(IOMallocData(kSampleBlocks * kBlock));
+    if (!gMap || !theirs) return false;
+    memcpy(gMap, data + kBlock, kSystemPieces * 4);
+    const uint64_t last = kSystemBytes / kBlock - kSampleBlocks;
+    uint32_t same = 0, holes = 0;
+    for (uint32_t i = 0; i < kSamples; ++i) {
+        const uint32_t block = uint32_t(last * i / (kSamples - 1));
+        if (!host(kSystemSector + uint64_t(block) * 8, kSampleBlocks * 8, theirs)) {printf("axrpuck ufs: the Mac does not answer\n"); break;}
+        uint32_t done = 0;
+        while (done < kSampleBlocks) {
+            const uint32_t n = fetch(block + done, kSampleBlocks - done);
+            if (!n || memcmp(theirs + done * kBlock, data, n * kBlock)) break;
+            done += n;
+        }
+        if (done < kSampleBlocks) {printf("axrpuck ufs: block %u of the system differs from the Mac's\n", block + done); break;}
+        if (gMap[block / kPieceBlocks] == kHole) ++holes;
+        ++same;
+    }
+    IOFreeData(theirs, kSampleBlocks * kBlock);
+    printf("axrpuck ufs: packed system: %u of %u pieces stored, %u of %u samples like the Mac's (%u in holes)\n", gPacked.stored, kSystemPieces, same, kSamples, holes);
+    return same == kSamples;
+}
+
 unsigned gMode;
 
 void ufsThread(void *, wait_result_t) {
@@ -270,7 +378,45 @@ void ufsThread(void *, wait_result_t) {
 
 extern "C" void axrpuck_ufs_start(void) {
     PE_parse_boot_argn("ufs", &gMode, sizeof gMode);
-    if (gMode < 1 || gMode > 3) return;
+    if (gMode < 1 || gMode > 3) return;                                                     // 4 starts with the disk, below
     thread_t thread = nullptr;
     if (kernel_thread_start(ufsThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
+// ---- For the USB disk (QcomUsbBlockLocal.h)
+extern "C" bool qcom_usb_block_local_start(bool (*host)(uint64_t, uint32_t, void *)) {
+    unsigned mode = 0;
+    if (!PE_parse_boot_argn("ufs", &mode, sizeof mode) || mode != 4) return false;
+    gLock = IOLockAlloc();
+    thread_t thread = nullptr;
+    const uint64_t began = now();
+    if (!gLock || !look() || !begin()) return false;
+    if (!prepareSystem(host)) {if (!gStopped) put(kRun, 0); return false;}
+    gServing = true;
+    if (kernel_thread_start(serveThread, nullptr, &thread) != KERN_SUCCESS) {gServing = false; put(kRun, 0); return false;}
+    thread_deallocate(thread);
+    printf("axrpuck ufs: the system comes from rawdump (ready in %llu ms)\n", (now() - began) / 1000000);
+    return true;
+}
+extern "C" bool qcom_usb_block_local_take(qcom_usb_block_local *read) {
+    uint32_t block;
+    if (!inSystem(read->block, read->count, &block)) return false;
+    IOLockLock(gLock);
+    const bool taken = gServing;
+    if (taken) {
+        read->next = nullptr;
+        if (gTail) gTail->next = read; else gHead = read;
+        gTail = read;
+        IOLockWakeup(gLock, &gHead, true);
+    }
+    IOLockUnlock(gLock);
+    return taken;
+}
+extern "C" void qcom_usb_block_local_written(uint64_t block, uint64_t count) {
+    if (!touchesSystem(block, count)) return;
+    IOLockLock(gLock);
+    const bool was = gServing;
+    gServing = false;                                                                        // what is still queued goes back to the Mac, behind the write
+    IOLockUnlock(gLock);
+    if (was) printf("axrpuck ufs: visionOS writes to its system (sector %llu, %llu): the Mac answers from now on\n", block, count);
 }

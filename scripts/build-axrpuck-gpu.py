@@ -276,7 +276,8 @@ def main():
     compile_board(record, DEVICE / 'package/AxrpuckSmmu.cpp', OUT / 'AxrpuckSmmu.o')
     objects.append(OUT / 'AxrpuckSmmu.o')
     # ufs=<n>: the internal storage (package/AxrpuckUfs.cpp), off by default.
-    compile_board(record, DEVICE / 'package/AxrpuckUfs.cpp', OUT / 'AxrpuckUfs.o')
+    # ufs=4 answers reads of the USB disk (QcomUsbBlockLocal.h).
+    compile_board(record, DEVICE / 'package/AxrpuckUfs.cpp', OUT / 'AxrpuckUfs.o', ['-I', str(DEVICE / 'drivers/QcomXnuUsbDebug/include')])
     objects.append(OUT / 'AxrpuckUfs.o')
     objects += axrpuck_xhci.build(compile_board, record, DEVICE / 'package/AxrpuckUsbHost.cpp', OUT / 'usb-host', target)
     # The glasses' time sync and IMU over that port.

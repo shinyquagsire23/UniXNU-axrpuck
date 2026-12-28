@@ -170,6 +170,39 @@ inline uint32_t judge(const uint8_t *list, const uint8_t *command) {
     return 0;
 }
 
+// ---- visionOS's system partition, packed into rawdump by tools/puck_rootimg/pack_sparse.py of the workspace ("UNXSPRS1": a header, a map of 1 MiB pieces,
+// the pieces that are not all zero). On the host's disk it lies at sector 2048. Both are checked against the host before a read is answered from here.
+constexpr uint64_t kSystemSector = 2048, kSystemBytes = 17842569216ull;
+constexpr uint32_t kSystemPieces = 17016, kPieceBlocks = 256, kHole = ~0u, kMapBlocks = (kSystemPieces * 4 + kBlock - 1) / kBlock;
+struct Packed {uint32_t stored, dataBlock;};
+// The header's own fields; its checksums (SHA-256 of bytes 0 to 0x70 at 0x70, of the map at 0x50) are the caller's to compare.
+inline bool readPacked(const uint8_t *h, Packed *p) {
+    static const char magic[] = "UNXSPRS1";
+    for (unsigned i = 0; i < 8; ++i) if (h[i] != uint8_t(magic[i])) return false;
+    const uint32_t stored = le32(h + 28);
+    const uint64_t data = le64(h + 40);
+    if (le32(h + 8) != 1 || le32(h + 12) != kPieceBlocks * kBlock || le64(h + 16) != kSystemBytes || le32(h + 24) != kSystemPieces || le64(h + 32) != kBlock) return false;
+    if (!stored || stored > kSystemPieces || data % kBlock || data < uint64_t(1 + kMapBlocks) * kBlock || data > uint64_t(16) << 20) return false;
+    *p = {stored, uint32_t(data / kBlock)};
+    return uint64_t(p->dataBlock) + uint64_t(stored) * kPieceBlocks <= kExtents[0].blocks;
+}
+// Whether a read of the host's disk lies in the system partition and in whole blocks; *block is the first one, counted from the partition's start.
+constexpr bool inSystem(uint64_t sector, uint64_t count, uint32_t *block) {
+    if (sector < kSystemSector || !count || count > kSystemBytes / 512 || sector - kSystemSector > kSystemBytes / 512 - count) return false;
+    if ((sector - kSystemSector) % 8 || count % 8) return false;
+    *block = uint32_t((sector - kSystemSector) / 8);
+    return true;
+}
+constexpr bool touchesSystem(uint64_t sector, uint64_t count) {return sector < kSystemSector + kSystemBytes / 512 && sector + count > kSystemSector;}
+// Where block `block` of the system lies: a block of the disk, kHole for zeros, 0 when the map is wrong. *run: how many follow it in the same piece.
+inline uint32_t place(const Packed &p, const uint32_t *map, uint32_t block, uint32_t *run) {
+    *run = kPieceBlocks - block % kPieceBlocks;
+    if (block / kPieceBlocks >= kSystemPieces) return 0;
+    const uint32_t at = map[block / kPieceBlocks];
+    if (at == kHole) return kHole;
+    return at < p.stored ? kExtents[0].first + p.dataBlock + at * kPieceBlocks + block % kPieceBlocks : 0;
+}
+
 // ---- The partition table, blocks 0 to 5 as read.
 inline uint32_t crc32(const uint8_t *data, uint32_t bytes, bool header = false) {   // a header's own checksum counts as zero
     uint32_t crc = ~0u;
