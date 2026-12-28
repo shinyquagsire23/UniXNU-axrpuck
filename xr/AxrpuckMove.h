@@ -25,14 +25,14 @@ static struct {uint32_t pictures, moved, lost, slow, slower; double took, worst,
 // Why pictures were only turned, not moved: counted for every refresh, told every ten seconds while there are any. vp_xr_log would be silent by then.
 static struct {
     uint32_t all, flat, nowhere, unmoved;       // refreshes; a layer without two eyes; no layer with a pose; no place of the head for the time it is lit
-    struct {uint32_t all, fresh, unknown, unplaced, shallow, late; double age, oldest;} layer[5];   // fresh: new pictures; late: drawn for over 0.1 s before
+    struct {uint32_t all, fresh, unknown, unplaced, shallow, late; double age, oldest, lost;} layer[5];   // fresh: new pictures; late: drawn for over 0.1 s before; lost: how old the pose of the last one without a place was
 } s_move_why;
 static void vp_move_told(void) {
     if (++s_move_why.all < 720) return;
     for (int i = 0; i < 5; i++) {
         if (!s_move_why.layer[i].all) continue;
-        os_log_error(OS_LOG_DEFAULT, "axrpuckxr: still: layer %d in %u of %u, %u new; %u no pose, %u no place, %u no depth; %.0f ms old, at most %.0f, %u over 100; all: %u flat, %u nowhere, %u unmoved",
-                     i, s_move_why.layer[i].all, s_move_why.all, s_move_why.layer[i].fresh, s_move_why.layer[i].unknown, s_move_why.layer[i].unplaced,
+        vp_xr_tell("still: layer %d in %u of %u, %u new; %u no pose, %u no place (last %.0f ms), %u no depth; %.0f ms old, at most %.0f, %u over 100; all: %u flat, %u nowhere, %u unmoved",
+                     i, s_move_why.layer[i].all, s_move_why.all, s_move_why.layer[i].fresh, s_move_why.layer[i].unknown, s_move_why.layer[i].unplaced, s_move_why.layer[i].lost * 1e3,
                      s_move_why.layer[i].shallow, s_move_why.layer[i].age / s_move_why.layer[i].all * 1e3, s_move_why.layer[i].oldest * 1e3,
                      s_move_why.layer[i].late, s_move_why.flat, s_move_why.nowhere, s_move_why.unmoved);
     }
@@ -131,7 +131,10 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
             s_move_told[i].valid = true;
             s_move_told[i].frame = info[i].frame_num;
             s_move_told[i].placed = axrpuck_places_told(places, stamp[i].host_timestamp_ns, s_move_told[i].p);
-            if (!s_move_told[i].placed) s_move_sum.lost++;
+            if (!s_move_told[i].placed) {
+                s_move_sum.lost++;
+                s_move_why.layer[i].lost = stamp[i].host_timestamp_ns ? (double)(int64_t)(vp_ticks_to_ns(now) - stamp[i].host_timestamp_ns) * 1e-9 : -1;
+            }
             s_move_why.layer[i].fresh++;
         }
         const double age = vp_mach_ticks_to_seconds(now) - info[i].presentation_time_s;

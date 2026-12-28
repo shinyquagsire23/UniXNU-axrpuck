@@ -56,9 +56,13 @@ extern void objc_autoreleasePoolPop(void *pool);
 /* MARK: - Bounded Logger */
 
 #define VP_XR_LOG_MAX_LINES 128
-#define VP_XR_LOG_MAX_BYTES (256 * 1024)
+#define VP_XR_LOG_MAX_BYTES (2 * 1024 * 1024)
 
 __attribute__((format(printf, 1, 2)))
+/* Without a limit on the lines: for reports every ten seconds or rarer. What wakeboardd gives to os_log does not reach the USB log; the file does,
+ * by way of glassesd. */
+static void vp_xr_tell(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vp_xr_line(const char *line);
 static void vp_xr_log(const char *fmt, ...) {
     static atomic_int s_lines = 0;
     if (atomic_fetch_add_explicit(&s_lines, 1, memory_order_relaxed) >= VP_XR_LOG_MAX_LINES) {
@@ -69,6 +73,17 @@ static void vp_xr_log(const char *fmt, ...) {
     va_start(args, fmt);
     vsnprintf(line, sizeof(line), fmt, args);
     va_end(args);
+    vp_xr_line(line);
+}
+static void vp_xr_tell(const char *fmt, ...) {
+    char line[512];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    vp_xr_line(line);
+}
+static void vp_xr_line(const char *line) {
     os_log_error(OS_LOG_DEFAULT, "axrpuckxr: %{public}s", line);
     const char *prog = getprogname();
     if (prog && strcmp(prog, "backboardd") == 0) {
@@ -816,7 +831,7 @@ static void vp_pose_misses(const vphone_openxr_latched_shm_t *latched, size_t la
     s_told = when;
     for (size_t i = 0u; i < 8u; i++) {
         if (s_layers[i].missed) {
-            os_log_error(OS_LOG_DEFAULT, "axrpuckxr: pose: layer %zu, %u of %u pictures without one; the last was %.2f ms from the nearest, %.1f behind the newest", i,
+            vp_xr_tell("pose: layer %zu, %u of %u pictures without one; the last was %.2f ms from the nearest, %.1f behind the newest", i,
                          s_layers[i].missed, s_layers[i].all, s_layers[i].nearest * 1e3, s_layers[i].behind * 1e3);
         }
     }

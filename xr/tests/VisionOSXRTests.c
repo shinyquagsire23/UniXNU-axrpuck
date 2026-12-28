@@ -1385,15 +1385,17 @@ static void test_places(void) {
     assert(!axrpuck_places_at(&s, 1, p) && !axrpuck_places_told(&s, 1, p));
     s.magic = AXRPUCK_PLACES_MAGIC;
     assert(!axrpuck_places_at(&s, 1, p));
-    for (uint64_t n = 1; n <= 200; n++) {
+    for (uint64_t n = 1; n <= 1500; n++) {
         const float told[3] = {(float)n, 0, 1};
         const double place[3] = {n * 0.01, 0, 0}, speed[3] = {2, 0, -1};
         axrpuck_places_write(&s, n * 2000000, told, place, speed);
     }
-    assert(axrpuck_places_told(&s, 400000000, p) && p[0] == 200 && axrpuck_places_told(&s, 146000000, p) && p[0] == 73);
-    assert(!axrpuck_places_told(&s, 144000000, p) && !axrpuck_places_told(&s, 400000001, p) && !axrpuck_places_told(&s, 0, p));
-    assert(axrpuck_places_at(&s, 420000000, p) && fabsf(p[0] - 2.04f) < 1e-5f && fabsf(p[2] + 0.02f) < 1e-5f);
-    assert(!axrpuck_places_at(&s, 700000000, p));
+    assert(axrpuck_places_told(&s, 3000000000, p) && p[0] == 1500 && axrpuck_places_told(&s, 2874000000, p) && p[0] == 1437);
+    assert(axrpuck_places_told(&s, 2870000000, p) && fabsf(p[0] - 1435) < 1e-2f && p[2] == 1 && axrpuck_places_told(&s, 1050000000, p) && fabsf(p[0] - 525) < 1e-2f);
+    assert(!axrpuck_places_told(&s, 900000000, p) && !axrpuck_places_told(&s, 3000000001, p) && !axrpuck_places_told(&s, 0, p));
+    assert(axrpuck_places_at(&s, 3020000000, p) && fabsf(p[0] - 15.04f) < 1e-5f && fabsf(p[2] + 0.02f) < 1e-5f);
+    assert(axrpuck_places_at(&s, 3700000000, p) && fabsf(p[0] - 15.2f) < 1e-5f);    /* late poses: no further than 0.1 s ahead */
+    assert(!axrpuck_places_at(&s, 4100000000, p));
 }
 /* A picture is lit halfway down the first refresh that it can still make. */
 static void test_light(void) {

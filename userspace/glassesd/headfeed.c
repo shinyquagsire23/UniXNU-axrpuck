@@ -1,5 +1,8 @@
 // The head's pose from the kernel (kern.axrpuck_head) to visionOS's simulated headset, through the shared memory that the stereo library
 // in backboardd and wakeboardd reads (xr/AxrpuckXr.c). Also brings that library's log to the console.
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -57,8 +60,20 @@ static int eyesOf(vphone_openxr_pose_packet_t *packet, int seconds) {
     for (int e = 0; e < 2; ++e) for (int i = 0; i < 4; ++i) packet->eye_tangents[e][i] = tanf(glasses.fov[e][i]);
     return own;
 }
+// Every 2 ms, however busy the processor is: without news for 0.1 s the compositor cannot tell where the head is.
+static void beOnTime(void) {
+    mach_timebase_info_data_t base;
+    if (mach_timebase_info(&base) || !base.numer) return;
+    const double ticks = 1e3 * base.denom / base.numer;     // of a microsecond
+    thread_time_constraint_policy_data_t want = {.period = (uint32_t)(2000 * ticks), .computation = (uint32_t)(200 * ticks), .constraint = (uint32_t)(1000 * ticks), .preemptible = 1};
+    const thread_port_t self = mach_thread_self();
+    const kern_return_t failed = thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&want, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self);
+    say(failed ? "the head's pose has no fixed time" : "the head's pose has its fixed time");
+}
 static void *feed(void *unused) {
     (void)unused;
+    beOnTime();
     vphone_openxr_shm_t *memory = openMemory();
     if (!memory) {
         char line[160];
