@@ -41,6 +41,12 @@ void axrpuck_glasses_lag(uint64_t ns);                 /* from the pose a pictur
 int axrpuck_place_way(void);                           /* boot-arg place-way, what visionOS is told: 2 (or none) the eyes' place when the light comes, 1 the eyes' now, 0 the neck's */
 int axrpuck_place_test(void);                          /* boot-arg place-test=1, 10 s each: 1 the header's place sways, 2 the eyes' place now, 3 as place-way says; 0 off */
 void axrpuck_glasses_usb_start(void);         /* called once the USB host runs */
+/* AxrpuckDpIn.cpp: the DisplayPort input of the data port. want: any thread. report: from the DSP thread, 1 when it will answer itself. */
+void axrpuck_dpin_start(void);
+void axrpuck_dpin_want(int on);
+int axrpuck_dpin_report(uint8_t dp, uint8_t orientation, uint8_t mux);
+void axrpuck_altmode_dpin(uint32_t command, uint32_t port);
+void axrpuck_altmode_dpin_offer(int on);
 void axrpuck_port0_reset(void);               /* AxrpuckAltmode.c: a hard reset of the display port's connector, like a replug (ucsi=1) */
 int axrpuck_dp_posing(void);                   /* AxrpuckDp.cpp: every frame carries a pose header */
 /* AxrpuckDp.cpp: when the glasses' last refresh started, how long one is in 1/65536, and how long before the next one the compositor's

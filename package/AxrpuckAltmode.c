@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include "AxrpuckAdsp.h"
 #include "AxrpuckBattery.h"
+#include "AxrpuckDpInLink.h"
 
 extern int printf(const char *, ...);
 extern uint64_t mach_absolute_time(void);
@@ -59,6 +60,11 @@ extern int PE_parse_boot_argn(const char *, void *, int);
 enum {UC_OFF, UC_COMMAND, UC_ACK, UC_IDLE};
 static int gUcsi, gUcState, gUcStep, gUcReads;
 static uint8_t gUcCommand, gUcArg;
+/* The DisplayPort input (AxrpuckDpIn.cpp) on connector 2: offered or not (bit 0), and the two commands still to send. */
+#define DPIN_ON 1u
+#define DPIN_SEND_OFFER 2u
+#define DPIN_SEND_RECONNECT 4u
+static volatile uint32_t gUcDpIn;
 static uint32_t gUcPending, gUcNotifies, gUcChanged;                     /* connectors: status to read; change not acknowledged */
 static volatile uint32_t gUcResetPort0;                                 /* axrpuck_port0_reset asked for it */
 static uint64_t gUcReadAt;                                              /* a paced CCI read is due then (0: none) */
@@ -138,6 +144,20 @@ static void ucsi_next(void)
         ucsi_issue(UCSI_CONNECTOR_RESET, 0x80u | 1u);
         return;
     }
+    if (gUcStep >= 3) {
+        const uint32_t dpin = __atomic_load_n(&gUcDpIn, __ATOMIC_ACQUIRE);
+        if (dpin & (DPIN_SEND_OFFER | DPIN_SEND_RECONNECT)) {
+            const int offer = (dpin & DPIN_SEND_OFFER) != 0;
+            __atomic_fetch_and(&gUcDpIn, ~(offer ? DPIN_SEND_OFFER : DPIN_SEND_RECONNECT), __ATOMIC_ACQ_REL);
+            gUcCommand = offer ? DPIN_UCSI_ENABLE : DPIN_UCSI_RECONNECT;
+            gUcArg = DPIN_CONNECTOR;
+            gUcReads = 0;
+            gUcState = UC_COMMAND;
+            printf("axrpuck ucsi: DisplayPort input: %s\n", !offer ? "reconnect" : dpin & DPIN_ON ? "offer" : "withdraw");
+            ucsi_command(gUcCommand, DPIN_CONNECTOR, offer && (dpin & DPIN_ON) ? 1 : 0);
+            return;
+        }
+    }
     switch (gUcStep++) {
     case 0: ucsi_issue(UCSI_SET_NOTIFICATION_ENABLE, 0); return;
     case 1: ucsi_issue(UCSI_GET_CAPABILITY, 0); return;
@@ -169,8 +189,9 @@ static void ucsi_cci(uint32_t cci, const uint8_t *structure)
             }
             hex[32] = 0;
         }
-        if (gUcNotifies < 64 || (cci & CCI_ERROR) || gUcCommand == UCSI_CONNECTOR_RESET)
+        if (gUcNotifies < 64 || (cci & CCI_ERROR) || gUcCommand == UCSI_CONNECTOR_RESET || gUcCommand >= DPIN_UCSI_ENABLE)
             printf("axrpuck ucsi: command %#x/%u cci %#x%s message_in %s\n", gUcCommand, gUcArg, cci, cci & CCI_ERROR ? " ERROR" : "", hex);
+        if ((cci & CCI_ERROR) && gUcCommand == DPIN_UCSI_ENABLE) __atomic_fetch_and(&gUcDpIn, ~DPIN_SEND_RECONNECT, __ATOMIC_ACQ_REL);
         gUcState = UC_ACK;
         gUcReads = 0;
         /* Command complete, and the connector's change once its status has been read. */
@@ -248,6 +269,12 @@ static void state(void *context, int up)
     gChanged = 1;
 }
 
+/* Any thread: a message about the input to the port manager (DPIN_PAN_ACK, DPIN_ATTENTION); the offer and the reconnect after it. */
+void axrpuck_altmode_dpin(uint32_t command, uint32_t port) {if (gUp) request(command, port);}
+void axrpuck_altmode_dpin_offer(int on) {
+    __atomic_store_n(&gUcDpIn, (on ? DPIN_ON : 0u) | DPIN_SEND_OFFER | DPIN_SEND_RECONNECT, __ATOMIC_RELEASE);
+}
+
 void axrpuck_port0_reset(void) {__atomic_store_n(&gUcResetPort0, 1u, __ATOMIC_RELEASE);}
 
 volatile int32_t axrpuck_dp_state = -1;
@@ -291,7 +318,8 @@ static void receive(void *context, const uint8_t *data, uint32_t length)
             /* A DP-in transaction (the DP receiver bridge on the other port; the charger firmware sets bit 5 of the DP byte) is
              * acknowledged for port | 0x80, Linux altmode-glink.c DP_IN_CLIENT_INDEX. Acknowledging the bare port left the DSP
              * reporting nothing more, not even the DP-out port's own attach. */
-            request(ALTMODE_PAN_ACK, (uint32_t)data[12] | ((data[20] >> 5) & 1u ? 0x80u : 0u));
+            if (data[12] != 1 || (opcode >> 16) != DP_SVID || !axrpuck_dpin_report(data[20], data[13], data[14]))
+                request(ALTMODE_PAN_ACK, (uint32_t)data[12] | ((data[20] >> 5) & 1u ? 0x80u : 0u));
             /* The DP-out port: AxrpuckDp.cpp follows it (HPD, pin assignment, orientation). */
             if (data[12] == 0 && (opcode >> 16) == DP_SVID && !((data[20] >> 5) & 1u)) {
                 axrpuck_dp_state = (int32_t)((uint32_t)data[20] | (uint32_t)data[13] << 8 | (uint32_t)data[14] << 16);
@@ -339,7 +367,8 @@ void axrpuck_altmode_report(void)
     }
     /* A connector change reported while idle: its status is read and acknowledged here, at most once a second (the PPM reports nothing
      * more about a change nobody acknowledged). A reset of the display port goes the same way. */
-    if (gUp && gUcsi && gUcState == UC_IDLE && gUcStep >= 2 && (gUcPending || __atomic_load_n(&gUcResetPort0, __ATOMIC_ACQUIRE))) {
+    if (gUp && gUcsi && gUcState == UC_IDLE && gUcStep >= 2 && (gUcPending || __atomic_load_n(&gUcResetPort0, __ATOMIC_ACQUIRE) ||
+        (__atomic_load_n(&gUcDpIn, __ATOMIC_ACQUIRE) & ~DPIN_ON))) {
         static uint64_t last;
         uint64_t since = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - last, &since);

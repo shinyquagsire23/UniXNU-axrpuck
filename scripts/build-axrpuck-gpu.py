@@ -241,6 +241,11 @@ def main():
     dp = OUT / 'AxrpuckDp.o'
     compile_board(record, DEVICE / 'package/AxrpuckDp.cpp', dp)
     objects.append(dp)
+    # The DisplayPort input on USB-C port 1 (package/AxrpuckDpIn.cpp).
+    compile_board(record, DEVICE / 'package/AxrpuckDpIn.cpp', OUT / 'AxrpuckDpIn.o')
+    objects.append(OUT / 'AxrpuckDpIn.o')
+    compile_board(record, DEVICE / 'package/AxrpuckDpInCamera.cpp', OUT / 'AxrpuckDpInCamera.o')
+    objects.append(OUT / 'AxrpuckDpInCamera.o')
     # dpaud=<n>: sound over that output through the DSP (package/AxrpuckDpAudio.cpp).
     compile_board(record, DEVICE / 'package/AxrpuckDpAudio.cpp', OUT / 'AxrpuckDpAudio.o')
     objects.append(OUT / 'AxrpuckDpAudio.o')

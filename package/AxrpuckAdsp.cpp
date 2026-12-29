@@ -835,6 +835,7 @@ extern "C" void axrpuck_adsp_start(void) {
         axrpuck_usb_host_start();
         axrpuck_wireless_start();
         axrpuck_video_start();
+        axrpuck_dpin_start();
     }
     thread_t thread = nullptr;
     if (!gClientLock || kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
