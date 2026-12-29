@@ -2343,6 +2343,7 @@ static void vp_set_re_entity_world_pose(void *entity, vp_re_pose_f pose) {
 #include "AxrpuckHandMenu.h"
 #include "AxrpuckOrigin.h"
 #include "AxrpuckCursor.h"
+#include "AxrpuckReach.h"
 
 static void vp_update_simulated_hands(id driver) {
     if (!driver || !s_sel_naturalInputController || !s_re_transform_set_world_pose) {
@@ -2412,6 +2413,7 @@ static void vp_update_simulated_hands(id driver) {
             vp_re_pose_f idx_pose, thm_pose, plm_pose;
             vp_compute_hand_entity_poses(
                 base_pos, hd, h == VPHONE_OPENXR_HAND_RIGHT, &idx_pose, &thm_pose, &plm_pose);
+            vp_reach(driver, (int)h, pinched, base_pos.xyz + (simd_float3){ pkt.head_pos[0], pkt.head_pos[1], pkt.head_pos[2] }, &idx_pose, &thm_pose, &plm_pose);
 
             void *idx_ent = ((void *(*)(id, SEL))objc_msgSend)(hand_provider, s_sel_indexFinger);
             void *thm_ent = ((void *(*)(id, SEL))objc_msgSend)(hand_provider, s_sel_thumb);
@@ -2421,6 +2423,7 @@ static void vp_update_simulated_hands(id driver) {
             vp_set_re_entity_world_pose(plm_ent, plm_pose);
         } else if (s_hand_driven_by_xr[h]) {
             s_hand_driven_by_xr[h] = false;
+            s_reach[h] = (vp_reach_t){ 0 };
             s_hand_prev_pinched[h] = false;
             ((void (*)(id, SEL, bool))objc_msgSend)(hand_provider, s_sel_setPinched, false);
             ((void (*)(id, SEL, bool))objc_msgSend)(hand_provider, s_sel_setActive, false);
@@ -2491,6 +2494,7 @@ static void vp_try_swizzle_natural_input_driver(void) {
     vp_xr_log("swizzled RSSyntheticNaturalInputDriver for OpenXR hand tracking");
     vp_gaze_install();
     vp_origin_install();
+    vp_reach_install();
 }
 
 static void vp_try_swizzle_simulated_headset(void) {

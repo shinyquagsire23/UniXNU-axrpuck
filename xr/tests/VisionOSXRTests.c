@@ -1214,6 +1214,80 @@ static void test_hand_entity_poses(void) {
     assert(out.hands[VPHONE_OPENXR_HAND_RIGHT].flags == 0u);
 }
 
+/* Hands from a distance reach as far as with Apple's own formula; a finger on the thing, a tap and the end of a pinch add nothing. */
+static void reach(vp_reach_t *r, float away, float speed, int axis, float want) {
+    const float head[3] = {0, 1.5f, 0};
+    float at[3];
+    *r = (vp_reach_t){0};
+    const int steps = 72;
+    for (int i = 0; i <= steps; i++) {
+        memcpy(at, (float[3]){0.1f, 1.3f, -0.4f}, sizeof(at));
+        at[axis] += speed * (float)i / 72;
+        const float hand = at[axis];
+        vp_reach_step(r, true, false, 10 + i / 72.0, away, head, at);
+        if (i == 0) assert(at[axis] == hand);
+        if (i == steps) assert(fabsf((at[axis] - (hand - speed)) / speed - want) < 0.03f * want);
+    }
+}
+static void test_reach(void) {
+    assert(fabsf(vp_reach_gain(0) - 1.15f) < 1e-3f && fabsf(vp_reach_gain(0.75f) - 1.73f) < 0.01f && fabsf(vp_reach_gain(5) - 2.8f) < 1e-3f);
+    vp_reach_t r;
+    reach(&r, 1.0f, 0.1f, 0, 1.25f * vp_reach_gain(0.1f));
+    reach(&r, 2.0f, 0.1f, 0, 2.5f * vp_reach_gain(0.1f));
+    reach(&r, 2.0f, 0.1f, 1, 2.0f * vp_reach_gain(0.1f));
+    reach(&r, 0.0f, 0.1f, 1, vp_reach_gain(0.1f));          /* distance not known: as at a metre */
+    reach(&r, NAN, 0.1f, 1, vp_reach_gain(0.1f));
+    reach(&r, 0.5f, 0.1f, 0, 1);                            /* a finger at the thing */
+    /* pushed towards a window at 1.2 m: never so near that visionOS takes it for a touch */
+    const float head[3] = {0, 1.5f, 0};
+    float at[3];
+    r = (vp_reach_t){0};
+    for (int i = 0; i <= 72; i++) {
+        memcpy(at, (float[3]){0, 1.5f, -0.4f - 0.3f * (float)i / 72}, sizeof(at));
+        vp_reach_step(&r, true, false, i / 72.0, 1.2f, head, at);
+        assert(-at[2] < 1.2f - VP_REACH_CLEAR + 1e-4f);
+    }
+    /* the end: no jump back at once, nothing left later */
+    const float last = at[2];
+    memcpy(at, (float[3]){0, 1.5f, -0.7f}, sizeof(at));
+    vp_reach_step(&r, false, false, 73 / 72.0, 0, head, at);
+    assert(fabsf(at[2] - last) < 1e-4f);
+    at[2] = -0.7f;
+    vp_reach_step(&r, false, false, 2, 0, head, at);
+    assert(at[2] == -0.7f);
+    /* recentred in the middle of a pinch: not multiplied */
+    r = (vp_reach_t){0};
+    for (int i = 0; i < 20; i++) {
+        memcpy(at, (float[3]){i < 10 ? 0 : 3, 1.3f, -0.4f}, sizeof(at));
+        vp_reach_step(&r, true, false, i / 72.0, 9, head, at);
+        assert(at[0] == (i < 10 ? 0 : 3));
+    }
+    /* A window being moved: no jump when that begins, as far as the hand from then on, and a trembling hand held still. */
+    r = (vp_reach_t){0};
+    float before = 0, began = 0, late = 0;
+    for (int i = 0; i <= 216; i++) {
+        const float hand = 0.2f * (float)i / 72;                /* 20 cm a second */
+        memcpy(at, (float[3]){hand, 1.3f, -0.4f}, sizeof(at));
+        vp_reach_step(&r, true, i > 20, 5 + i / 72.0, 1.5f, head, at);
+        if (i) assert(fabsf(at[0] - before) < 0.2f / 72 * 2.6f && at[0] >= before - 1e-6f);
+        if (i == 20) began = at[0] - hand;
+        late = hand + began - at[0];
+        before = at[0];
+    }
+    assert(late > 0 && late < 0.2f * 0.03f);                    /* under 30 ms behind */
+    r = (vp_reach_t){0};
+    float in = 0, out = 0, noise = 0;
+    uint32_t seed = 1;
+    for (int i = 0; i < 1440; i++) {
+        if (i % 2 == 0) seed = seed * 1664525u + 1013904223u, noise = ((float)(seed >> 16) / 65535 - 0.5f) * 0.004f;   /* 4 mm across */
+        memcpy(at, (float[3]){noise, 1.3f, -0.4f}, sizeof(at));
+        vp_reach_step(&r, true, i > 0, i / 72.0, 1.5f, head, at);
+        if (i > 72) in += noise * noise, out += at[0] * at[0];
+    }
+    printf("reach: a moved window is %.0f ms late, a tremble of %.2f mm becomes %.2f\n", (double)late / 0.2 * 1e3, sqrt((double)in / 1367) * 1e3, sqrt((double)out / 1367) * 1e3);
+    assert(out < in / 6);
+}
+
 /* A point seen in the old view, put through the matrix, lands where a camera turned to the new pose sees it. */
 static void test_layer_turn(void) {
     const float tangents[4] = {0.5645f, 0.5575f, 0.3245f, 0.3226f};
@@ -1521,6 +1595,7 @@ int main(void) {
     test_rendered_pose_stamp_and_latched_shm();
     test_simulated_headset_swizzle();
     test_hand_entity_poses();
+    test_reach();
     test_hand_menu();
     test_layer_turn();
     test_layer_move();
