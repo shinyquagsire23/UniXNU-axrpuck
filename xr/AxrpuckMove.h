@@ -28,6 +28,10 @@ static struct {
     struct {uint32_t all, fresh, unknown, unplaced, shallow, late; double age, oldest, lost;} layer[5];   // fresh: new pictures; late: drawn for over 0.1 s before; lost: how old the pose of the last one without a place was
 } s_move_why;
 static void vp_move_told(void) {
+    static uint32_t read;
+    char text[VP_NEWS_TEXT];
+    const vphone_openxr_latched_shm_t *const page = vp_xr_get_latched_shm_ro();
+    for (int i = 0; page && i < 2 && vp_news_read((const vp_news_t *)((const char *)page + VP_NEWS_AT), &read, text); i++) vp_xr_tell("backboardd: %s", text);
     if (++s_move_why.all < 720) return;
     for (int i = 0; i < 5; i++) {
         if (!s_move_why.layer[i].all) continue;
@@ -46,6 +50,7 @@ static const axrpuck_places_t *vp_places(void) {
     const axrpuck_places_t *places = page ? (const axrpuck_places_t *)(page + AXRPUCK_PLACES_AT) : NULL;
     return places && places->magic == AXRPUCK_PLACES_MAGIC ? places : NULL;
 }
+static bool vp_own_anchors(void) {return vp_places() != NULL;}
 static uint64_t vp_ticks_to_ns(uint64_t ticks) {return (uint64_t)(vp_mach_ticks_to_seconds(ticks) * 1e9);}
 
 // The wearer's hands as they are now. They come and go within a sixth of a second.
@@ -130,7 +135,11 @@ static void vp_move_plan(uint8_t *desc, vp_move_plan_t *plan) {
         if (!s_move_told[i].valid || s_move_told[i].frame != info[i].frame_num) {
             s_move_told[i].valid = true;
             s_move_told[i].frame = info[i].frame_num;
-            s_move_told[i].placed = axrpuck_places_told(places, stamp[i].host_timestamp_ns, s_move_told[i].p);
+            // An app that draws for itself says with its picture where it took the head to be (userspace/arkit gave it the place).
+            const float *const own = info[i].anchor_world_p;
+            const bool anchored = mode[i] == 2 && isfinite(own[0] + own[1] + own[2]);
+            if (anchored) memcpy(s_move_told[i].p, own, sizeof s_move_told[i].p);
+            s_move_told[i].placed = anchored || axrpuck_places_told(places, stamp[i].host_timestamp_ns, s_move_told[i].p);
             if (!s_move_told[i].placed) {
                 s_move_sum.lost++;
                 s_move_why.layer[i].lost = stamp[i].host_timestamp_ns ? (double)(int64_t)(vp_ticks_to_ns(now) - stamp[i].host_timestamp_ns) * 1e-9 : -1;

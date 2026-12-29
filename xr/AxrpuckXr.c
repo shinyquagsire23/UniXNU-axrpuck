@@ -55,6 +55,8 @@ extern void objc_autoreleasePoolPop(void *pool);
 
 /* MARK: - Bounded Logger */
 
+#include "AxrpuckNews.h"
+
 #define VP_XR_LOG_MAX_LINES 128
 #define VP_XR_LOG_MAX_BYTES (2 * 1024 * 1024)
 
@@ -83,10 +85,13 @@ static void vp_xr_tell(const char *fmt, ...) {
     va_end(args);
     vp_xr_line(line);
 }
+static vp_news_t *_Atomic s_news;       /* backboardd: there once it feeds poses */
 static void vp_xr_line(const char *line) {
     os_log_error(OS_LOG_DEFAULT, "axrpuckxr: %{public}s", line);
     const char *prog = getprogname();
     if (prog && strcmp(prog, "backboardd") == 0) {
+        vp_news_t *const news = atomic_load_explicit(&s_news, memory_order_acquire);
+        if (news) vp_news_write(news, line);
         return; /* its sandbox refuses the file */
     }
     int fd = open(VPHONE_OPENXR_HOOK_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
@@ -152,6 +157,9 @@ static const vphone_openxr_shm_t *vp_xr_get_shm(void) {
     return (const vphone_openxr_shm_t *)mapped;
 }
 
+#define VP_NEWS_AT sizeof(vphone_openxr_latched_shm_t)
+_Static_assert(VP_NEWS_AT + sizeof(vp_news_t) <= VPHONE_OPENXR_SHM_TOTAL_SIZE, "behind the poses");
+
 static vphone_openxr_latched_shm_t * _Atomic s_latched_shm_rw_ptr = NULL;
 static atomic_uint_fast64_t s_latched_rw_cooldown = 0;
 
@@ -173,14 +181,14 @@ static vphone_openxr_latched_shm_t *vp_xr_get_latched_shm_rw(void) {
         close(fd);
         return NULL;
     }
-    if ((size_t)st.st_size < sizeof(vphone_openxr_latched_shm_t)) {
-        if (ftruncate(fd, (off_t)sizeof(vphone_openxr_latched_shm_t)) != 0) {
+    if ((size_t)st.st_size < VPHONE_OPENXR_SHM_TOTAL_SIZE) {
+        if (ftruncate(fd, (off_t)VPHONE_OPENXR_SHM_TOTAL_SIZE) != 0) {
             close(fd);
             return NULL;
         }
     }
     (void)fchmod(fd, 0644);
-    void *mapped = mmap(NULL, sizeof(vphone_openxr_latched_shm_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void *mapped = mmap(NULL, VPHONE_OPENXR_SHM_TOTAL_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (mapped == MAP_FAILED) {
         return NULL;
@@ -189,9 +197,10 @@ static vphone_openxr_latched_shm_t *vp_xr_get_latched_shm_rw(void) {
     if (!atomic_compare_exchange_strong_explicit(
             &s_latched_shm_rw_ptr, &expected, (vphone_openxr_latched_shm_t *)mapped,
             memory_order_release, memory_order_acquire)) {
-        munmap(mapped, sizeof(vphone_openxr_latched_shm_t));
+        munmap(mapped, VPHONE_OPENXR_SHM_TOTAL_SIZE);
         return expected;
     }
+    atomic_store_explicit(&s_news, (vp_news_t *)((char *)mapped + VP_NEWS_AT), memory_order_release);
     return (vphone_openxr_latched_shm_t *)mapped;
 }
 
@@ -217,7 +226,7 @@ static const vphone_openxr_latched_shm_t *vp_xr_get_latched_shm_ro(void) {
         close(fd);
         return NULL;
     }
-    void *mapped = mmap(NULL, sizeof(vphone_openxr_latched_shm_t), PROT_READ, MAP_SHARED, fd, 0);
+    void *mapped = mmap(NULL, VPHONE_OPENXR_SHM_TOTAL_SIZE, PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (mapped == MAP_FAILED) {
         return NULL;
@@ -226,7 +235,7 @@ static const vphone_openxr_latched_shm_t *vp_xr_get_latched_shm_ro(void) {
     if (!atomic_compare_exchange_strong_explicit(
             &s_latched_shm_ro_ptr, &expected, (const vphone_openxr_latched_shm_t *)mapped,
             memory_order_release, memory_order_acquire)) {
-        munmap(mapped, sizeof(vphone_openxr_latched_shm_t));
+        munmap(mapped, VPHONE_OPENXR_SHM_TOTAL_SIZE);
         return expected;
     }
     return (const vphone_openxr_latched_shm_t *)mapped;
@@ -563,6 +572,7 @@ typedef struct {
     int32_t anchor_init_id;
     uint64_t anchor_session_id;
     float anchor_world_q[4];
+    float anchor_world_p[3];
 } vp_stereo_drawable_info_t;
 
 static double vp_mach_ticks_to_seconds(uint64_t ticks) {
@@ -619,6 +629,7 @@ static bool vp_extract_stereo_layer_drawable(const uint8_t *desc,
         const float c2[3] = { dev_to_world.columns[2][0], dev_to_world.columns[2][1], dev_to_world.columns[2][2] };
         if (vphone_openxr_quat_from_mat3_cols(c0, c1, c2, out_info->anchor_world_q)) {
             out_info->has_device_anchor = true;
+            for (int k = 0; k < 3; k++) out_info->anchor_world_p[k] = dev_to_world.columns[3][k];
             out_info->anchor_init_id = init_id;
             out_info->anchor_session_id = *(const uint64_t *)(layer + 0x158u);
         }
@@ -838,6 +849,16 @@ static void vp_pose_misses(const vphone_openxr_latched_shm_t *latched, size_t la
     memset(s_layers, 0, sizeof s_layers);
 }
 
+/* A picture for a time that visionOS never asked a pose for was drawn with the last one it had asked for: the nearest earlier one. */
+static double vp_latched_before(const vphone_openxr_latched_shm_t *latched, double when) {
+    double best = 0;
+    for (size_t i = 0u; i < VPHONE_OPENXR_LATCHED_RING_SLOTS; i++) {
+        const double at = latched->ring[i].at_time_s;
+        if ((latched->ring[i].flags & VPHONE_OPENXR_LATCHED_SLOT_FLAG_UPDATE_STATE) && at < when && at > best) best = at;
+    }
+    return when - best < 0.06 ? best : 0;
+}
+static bool vp_own_anchors(void);
 /* only: this layer's pose, or NULL for the layer that vp_inspect_composited_stereo_drawable picks. */
 static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
                                            const vp_stereo_drawable_info_t *only,
@@ -864,7 +885,9 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
         static bool s_logged_first_anchor_pose = false;
         static int s_calib_logs = 0;
         const float *layer_q = info.anchor_world_q;
-        if (have_live) {
+        /* On the puck the anchors come from our own arkitd, in the space of the head's pose: there is nothing to calibrate, and a head that turns
+         * slowly would pass for a still one. */
+        if (have_live && !vp_own_anchors()) {
             if (!s_logged_first_anchor_pose) {
                 s_logged_first_anchor_pose = true;
                 vp_xr_log("extracted stereo drawable DeviceToWorld pose (layer=%zu frame=%llu): q_layer=(%.4f,%.4f,%.4f,%.4f) q_shm=(%.4f,%.4f,%.4f,%.4f)",
@@ -971,6 +994,9 @@ static bool vp_resolve_rendered_pose_stamp(const uint8_t *desc,
             }
         }
         if (latched) vp_pose_misses(latched, info.layer_idx, info.presentation_time_s, got_at_time_ring);
+        if (latched && !got_sample && isfinite(info.presentation_time_s) && info.presentation_time_s > 0.0) {
+            got_sample = vphone_openxr_latched_ring_lookup(latched, vp_latched_before(latched, info.presentation_time_s), &sampled_ts, &sampled_serial, sampled_q);
+        }
         if (!got_sample && info.target_vsync_id > 0ull) {
             uint64_t query_vsync = (info.target_vsync_id > 1ull) ? (info.target_vsync_id - 1ull) : info.target_vsync_id;
             got_sample = vp_lookup_vsync_pose_sample(query_vsync, &sampled_ts, &sampled_serial, sampled_q);
@@ -2167,6 +2193,18 @@ static vp_xr_packet_status_t vp_fetch_active_xr_packet(vphone_openxr_pose_packet
     return VP_XR_PACKET_ACTIVE;
 }
 
+/* The last pose goes on for a second when none can be read. With none at all the head looks straight ahead: somebody who looked into their lap saw the
+ * Home View before them for one picture. Under s_headset_pose_lock. */
+#define VP_XR_POSE_HOLD_NS 1000000000ull
+static uint64_t s_last_valid_xr_ns = 0ull;
+static bool vp_hold_last_pose(vp_xr_packet_status_t status) {
+    if (status == VP_XR_PACKET_ACTIVE) {
+        s_last_valid_xr_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        return false;
+    }
+    return s_was_xr_pose_active && (status == VP_XR_PACKET_CONTENDED || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - s_last_valid_xr_ns < VP_XR_POSE_HOLD_NS);
+}
+
 static bool vp_hook_RSSimulatedHeadset_getPose_update(id self,
                                                       SEL _cmd,
                                                       id pose_obj,
@@ -2180,7 +2218,7 @@ static bool vp_hook_RSSimulatedHeadset_getPose_update(id self,
     vphone_openxr_pose_packet_t pkt;
     float hq[4];
     vp_xr_packet_status_t status = vp_fetch_active_xr_packet(&pkt, hq);
-    if (status == VP_XR_PACKET_CONTENDED && s_was_xr_pose_active) {
+    if (vp_hold_last_pose(status)) {
         pkt = s_last_valid_xr_pkt;
         memcpy(hq, s_last_valid_head_q, sizeof(hq));
         status = VP_XR_PACKET_ACTIVE;
@@ -2357,7 +2395,7 @@ static void vp_update_simulated_hands(id driver) {
     vphone_openxr_pose_packet_t pkt;
     float hq[4];
     vp_xr_packet_status_t status = vp_fetch_active_xr_packet(&pkt, hq);
-    if (status == VP_XR_PACKET_CONTENDED && s_was_xr_pose_active) {
+    if (vp_hold_last_pose(status)) {
         pkt = s_last_valid_xr_pkt;
         memcpy(hq, s_last_valid_head_q, sizeof(hq));
         status = VP_XR_PACKET_ACTIVE;

@@ -399,8 +399,17 @@ static void test_simulated_headset_swizzle(void) {
     assert(fabsf(ring_q[2] - (-0.38268343f)) < 1e-5f);
     test_shm.seq += 1ull;
 
-    /* Ending session restores neutral orientation at base position */
+    /* A pose that is missing for a moment is held as well: no picture straight ahead */
     vphone_openxr_shm_clear_active(&test_shm);
+    ok = ((bool (*)(id, SEL, id, double, bool))objc_msgSend)(
+        inst, sel_registerName("getPose:atTime:updateInternalState:"), nil, 1.75, true);
+    assert(ok);
+    assert(s_was_xr_pose_active);
+    assert(fabsf(s_mock_stored_pose.position[1] - 1.7f) < 1e-5f);
+    assert(fabsf(s_mock_stored_pose.orientation[2] - (-0.38268343f)) < 1e-5f);
+
+    /* A second later it is the end: neutral orientation at base position */
+    s_last_valid_xr_ns -= VP_XR_POSE_HOLD_NS;
     ok = ((bool (*)(id, SEL, id, double, bool))objc_msgSend)(
         inst, sel_registerName("getPose:atTime:updateInternalState:"), nil, 2.0, true);
     assert(ok);
@@ -1131,6 +1140,12 @@ static void test_rendered_pose_stamp_and_latched_shm(void) {
     *(uint64_t *)(layer1 + 0x158u) = 99ull;
     layer1[0x179u] = 1u;
     layer1[0x1a1u] = 0u;
+    /* Its picture also says where the head was: the fourth column of the same matrix */
+    const float anchor_place[3] = { 0.25f, -0.5f, 0.75f };
+    memcpy(layer1 + 0x90u + 48u, anchor_place, sizeof(anchor_place));
+    vp_stereo_drawable_info_t placed_info;
+    assert(vp_extract_stereo_layer_drawable(desc, 1u, &placed_info) && placed_info.has_device_anchor);
+    assert(memcmp(placed_info.anchor_world_p, anchor_place, sizeof(anchor_place)) == 0);
 
     vp_stamp_rendered_pose(desc, fake_metal_ctx, mock_dst_tex, &surf, NULL);
     assert(vphone_openxr_frame_stamp_decode_barcode_bgra(s_mock_gpu_stamped_bytes, &decoded));
@@ -1527,8 +1542,12 @@ static void test_hand_menu(void) {
     for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, -0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);   /* the back alone: no menu */
     for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.80f, 0.4f) == VP_MENU_AWAY);    /* not looked at */
     for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);     /* busy pinching */
-    for (int i = 0; i < 7; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
+    for (int i = 0; i < VP_MENU_WAIT - 1; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
     assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    for (int i = 0; i < VP_MENU_SEEN - 1; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);                                   /* a pinch for something else */
+    assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
+    for (int i = 0; i < VP_MENU_WAIT + VP_MENU_SEEN; i++) vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f);
     for (int i = 0; i < 50; i++) assert(vp_hand_menu_step(&m, true, true, 0.0f, 0.5f, 0.4f) == VP_MENU_PALM);       /* a pinch keeps it */
     for (int i = 0; i < 20; i++) assert(vp_hand_menu_step(&m, true, false, 0.0f, 0.99f, 0.4f) == VP_MENU_PALM);     /* turning over */
     assert(vp_hand_menu_step(&m, true, false, -0.9f, 0.99f, 0.4f) == VP_MENU_BACK);
@@ -1561,7 +1580,26 @@ static void test_hand_menu(void) {
     assert(vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
     s_menu.hand[1].state = VP_MENU_PALM;
     assert(!vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
-    s_menu.hand[1].state = VP_MENU_AWAY;
+    /* That was a press that did not count as one: the menu had only just come. This one does, and fingers that touch again right after it do not. */
+    s_menu.hand[1].shown = VP_MENU_SEEN;
+    for (int i = 0; i < 20; i++) assert(vp_hand_menu_pinch(1, true) == (i >= 2));
+    for (int i = 0; i < 4; i++) assert(!vp_hand_menu_pinch(1, false));
+    for (int i = 0; i < 100; i++) assert(!vp_hand_menu_pinch(1, true));         /* however long */
+    assert(!vp_hand_menu_pinch(1, false) && !vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true));
+    assert(!vp_hand_menu_pinch(0, false) && vp_hand_menu_pinch(0, true) && !vp_hand_menu_pinch(0, false));      /* the other hand hears */
+    s_menu.hand[1] = (vp_hand_menu_t){ 0 };
+    for (int i = 0; i < VP_MENU_DEAF; i++) assert(!vp_hand_menu_pinch(1, false));
+    /* backboardd's lines: in order, none twice, and the oldest go when there are too many. */
+    static vp_news_t news;
+    uint32_t seen = 0;
+    char text[VP_NEWS_TEXT], line[16];
+    assert(!vp_news_read(&news, &seen, text));
+    for (int i = 0; i < 3; i++) { snprintf(line, sizeof line, "line %d", i); vp_news_write(&news, line); }
+    for (int i = 0; i < 3; i++) { snprintf(line, sizeof line, "line %d", i); assert(vp_news_read(&news, &seen, text) && !strcmp(text, line)); }
+    assert(!vp_news_read(&news, &seen, text));
+    for (int i = 0; i < 70000; i++) { snprintf(line, sizeof line, "line %d", i); vp_news_write(&news, line); }
+    for (int i = 70000 - VP_NEWS_LINES; i < 70000; i++) { snprintf(line, sizeof line, "line %d", i); assert(vp_news_read(&news, &seen, text) && !strcmp(text, line)); }
+    assert(!vp_news_read(&news, &seen, text));
     /* Origins: scale and visionOS's own height of the head go; the oldest entry makes room; a known app keeps its entry. */
     simd_float4x4 world = matrix_identity_float4x4;
     world.columns[0].x = 2; world.columns[3] = (simd_float4){ 1, 0, 2, 1 };
