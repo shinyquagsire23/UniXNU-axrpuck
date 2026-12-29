@@ -1,0 +1,16 @@
+# Display Input
+
+The puck's data port as a DisplayPort input: a computer on the cable sees a display named AXR Puck, and this app shows its screen in a window.
+visionOS has nothing of the kind, so the app is our own.
+
+    sh build.sh                       # out/Display.app; needs Xcode with the visionOS SDK and a Metal compiler (MKMETALLIB, see build.sh)
+    ./puck.sh install out/Display.app
+    ./puck.sh open org.unixnu.puck.dpin
+
+- The input is on while the app asks for pictures (`kern.axrpuck_dpin`, `package/AxrpuckDpInView.h`). Closed or in the background it asks for none;
+  the kernel then gives the lanes back, and the cable is USB 3 again some seconds later. While the input is on it is USB 2.
+- The picture: 1920x1080 at 72 Hz, YCbCr 4:2:2. Each one is copied out of the kernel's ring (0.6 ms), turned into colours by `app/unpack.metal` and handed to
+  RealityKit as a `LowLevelTexture` on a flat or curved screen.
+- A tap on the screen shows and hides the button for the curved screen and the window's bar.
+- There is no sound yet, and nothing goes back to the computer: its own keyboard and mouse control it.
+- The program is on NativeMetal's list of the image (`puck_dpin NATIVE_METAL_WAIT_SHARED=1`).

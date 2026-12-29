@@ -125,6 +125,7 @@ evidence = [
   { kind = "source", reference = "patches/xnu-12377/niobe-apps-trust.patch", result = "Trust modules at run time with apps=1. On 2026-12-25 an ad-hoc signed app sent over the link was installed and ran, also after a restart." },
   { kind = "source", reference = "patches/xnu-12377/niobe-necp-signing-identifier.patch", result = "2026-12-25: with an outside app installed, visionOS 27 adds a network rule that has a signing identifier and no program UUID. XNU read the identifier only beside a UUID, so the rule cut every program off the local network, the glasses' USB network link too. Fixed: the app stays refused, other programs get through (seen on the device with 111 rules loaded)." },
   { kind = "source", reference = "scripts/storage/grow.py", result = "Data made larger, 16 to 64 GiB (2026-12-28): resized in a copy on a Mac by macOS itself, the 932 changed blocks written from Android with area grow and read back. v587 starts from it, 5760 MiB written and read by a program without a wrong word, where 3.2 GB were free before; the partition table and the blocks beside the area unchanged." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "qcom_usb_debug_lanes_back: after the DisplayPort input gave the fast lanes back, the link was reconnected once and ran at 10 Gbit/s again 8 s after the app had closed (v624). A boot that fell back to high speed by itself, about one in ten, stays there." },
 ]
 
 [[area]]
@@ -173,6 +174,7 @@ evidence = [
   { kind = "source", reference = "package/NiobeCamera.h", result = "The camera block's domain, PLLs, clocks and CCI0 came up at the first try (v620), and the LT7911UXC reported 1920x1080 of 2200x1125 at 178200 kHz, 72.00 Hz, YCbCr 4:2:2 with 8 bits." },
   { kind = "source", reference = "package/NiobeCameraReceiver.h", result = "v622 on 2026-12-29: the bridge's four lanes into CSIPHY0 and CSID lite 9, 1920x1080 at 72 Hz, 1607 pictures in a row into a private ring without a fault of the SMMU. The write engine takes addresses in bytes; v621 shifted them by 8 as boards with expanded memory do, and the SMMU stopped every write at 0x100000." },
   { kind = "source", reference = "package/AxrpuckDpInView.h", result = "kern.axrpuck_dpin: an app with the entitlement com.unixnu.puck.dpin maps the ring for reading, and the input is on for as long as it asks: opening the app made the puck a display of the Mac (v621, v622)." },
+  { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "v626: six openings with 1 to 15 s between them all brought pictures. Before the enforced pause of 10 s, two openings in a row in v624 had lanes and no picture; the cause is not known. The repeat without a picture was not needed yet." },
 ]
 
 [[area]]
@@ -224,6 +226,7 @@ evidence = [
   { kind = "source", reference = "scripts/axrpuck_wireless.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area wireless." },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "The compositor has its own GPU ring and interrupts other jobs (gpu-preempt, on by default): a film in full screen with an environment draws 72 of 72 pictures a second instead of 57 (v595, 2026-12-28), and reaches the GPU after 0.2 to 0.7 ms instead of 3.5 to 4.2. Needs a NativeMetal that forbids the switch inside tiled passes; without that the GPU hung within a minute. Two new lines every 10 s: gpu switch, gpu wait." },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "v601: the driver reads gpuss-0..7 (tsens1 sensors 5..12) and its governor runs the GPU at 576 to 753 MHz instead of a fixed 576. Film in full screen with an environment: 35 instead of 29 new window pictures a second, 17 instead of 38 ms old; six windows with an environment: 20 instead of 16. GPU at 65 C, no hang." },
+  { kind = "source", reference = "scripts/build-axrpuck-gpu.py", result = "The DisplayPort input's two files are built into the board archive with the rest of the port's drivers; warnings are errors (v618 to v623)." },
 ]
 
 [[area]]
@@ -315,6 +318,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckThermal.cpp", result = "Temperature sensors and fan control; its 30 s line also carries the GPU's start failure." },
   { kind = "source", reference = "package/AxrpuckAdsp.cpp", result = "ADSP start and the RPMh votes for rails, bandwidth and memory speed. Also loads the video processor's firmware (PAS 9) and makes its memory votes; one SCM call at a time. In use together with the ADSP, the display and USB on 2026-12-26." },
   { kind = "source", reference = "package/AxrpuckFanCurve.h", result = "Starts at 42 C and reaches full speed at 66 C (was 48 and 78), at the user's wish: the case got very warm. Curve checked on the host by package/tests/fan_host.c; on the puck on 2026-12-28 it ran at full speed at 66 C and at 188 of 255 at 57 C." },
+  { kind = "source", reference = "package/AxrpuckAdsp.cpp", result = "The DisplayPort input starts with the audio DSP's reports (v618 to v622). Nothing is switched before a program or the test argument asks for it; then the camera block's rails, clocks and its domain go on once, with Android's values, and stay on until the reset." },
 ]
 
 [[area]]
@@ -346,6 +350,7 @@ evidence = [
   { kind = "source", reference = "userspace/hands/build.sh", result = "A made-up build sets the real app aside only when it is complete, and puts it back" },
   { kind = "source", reference = "userspace/hands/pinch.h", result = "Pinches of fingers that stay far apart: how much closer they must come grows with the gap that is left. Replayed on the finger gaps of six real sessions with 753 pinches: 48 that never closed are gone, none of the 610 in which the fingers touched" },
   { kind = "source", reference = "userspace/arkit/headspace.h", result = "ARKit's world tracking for installed apps: WorldTrackingProvider runs and queryDeviceAnchor answers from glassesd's head pose. On 2026-12-29 the probe app read the head 1.60 m above its floor with 657 of 657 questions answered, and Dusklight's portal 525 of 525. Anchors, planes and maps are still missing." },
+  { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input on 2026-12-29 (v624): a Mac's desktop in a window at 71.6 of 72 pictures a second, 0.6 ms of CPU time each; flat and curved; a tap shows and hides the controls. The pointer and taps need a layer in front that is drawn, if faintly." },
 ]
 
 [[area]]

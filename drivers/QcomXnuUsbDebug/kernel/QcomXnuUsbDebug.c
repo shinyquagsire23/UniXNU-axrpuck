@@ -1365,6 +1365,10 @@ static void link_beacon_owned(uint64_t now, uint64_t frequency)
     link.gap = ((link.word >> link.bit) & 1u) ? 13u : 6u;
     link.bit++;
 }
+/* For a board whose data port lends its fast lanes to something else for a while: they are back. A link that came up at high speed meanwhile is
+ * then reconnected once, at SuperSpeed; when that comes up at high speed again, it stays so. */
+static volatile uint32_t link_lanes_back;
+void qcom_usb_debug_lanes_back(void) {__atomic_store_n(&link_lanes_back, 1u, __ATOMIC_RELEASE);}
 static void link_watch_owned(void)
 {
     const uint64_t frequency = native.status.counter_frequency;
@@ -1416,6 +1420,13 @@ static void link_watch_owned(void)
                 link_recover_owned(link.attempts);
                 link.last_attempt = link.stall_since = counter();
             }
+        }
+        if (__atomic_exchange_n(&link_lanes_back, 0u, __ATOMIC_ACQ_REL) && !dwc3_super_speed(native.core) && dwc3_max_speed(native.core)) {
+            link.attempts = 1u;
+            link_line("has its fast lanes back: reconnecting, attempt", link.attempts, 0);
+            link_recover_owned(link.attempts);
+            link.last_attempt = link.stall_since = counter();
+            return;
         }
         if (link_test && link_tests < 2u) {
             if (!link.test_since) link.test_since = now;

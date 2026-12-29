@@ -42,6 +42,7 @@ volatile uint32_t gReport, gReports;                   // the DSP's last report 
 bool gPowered;
 unsigned gFlip, gLanes;
 bool gCaptures;
+constexpr uint64_t kPauseMs = 10000, kSureMs = 10000;
 uint32_t gLatestSeen, gStill;
 lt7911_picture gLast;                                  // the bridge's last report
 
@@ -143,18 +144,31 @@ void report(uint32_t value) {
 [[noreturn]] void worker(void *, wait_result_t) {
     unsigned test = 0;
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
-    uint32_t seen = 0, on = 0;
-    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0;
+    uint32_t seen = 0, on = 0, again = 0;
+    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0;
     for (uint64_t ms = 0;; ms += 20) {
         if (test) {
             const uint64_t s = ms / 1000;
             if ((s >= test && s < test + 60) || (s >= test + 120 && s < test + 180)) __atomic_store_n(&gAskedNs, nowNs(), __ATOMIC_RELAXED);
         }
         const uint64_t asked = __atomic_load_n(&gAskedNs, __ATOMIC_RELAXED);
-        __atomic_store_n(&gWanted, asked && nowNs() - asked < 3000000000ull ? 1u : 0u, __ATOMIC_RELEASE);
-        const uint32_t wanted = __atomic_load_n(&gWanted, __ATOMIC_ACQUIRE);
+        const bool somebody = asked && nowNs() - asked < 3000000000ull;
+        uint32_t wanted = somebody;
+        if (!wanted) again = 0;
+        // A Mac misses the hot plug when the input comes back seconds after it went off (v624): a pause between the two, and a source that has the
+        // lanes but sends nothing for 10 s is taken off and on again, three times at most.
+        if (!gLanes || axrpuck_dpin_latest() || gLast.width) sureBy = 0;
+        else if (!sureBy) sureBy = ms + kSureMs;
+        if (on && wanted && sureBy && ms >= sureBy && again < 3) {
+            printf("axrpuck dpin: lanes without a picture; again, %u\n", ++again);
+            sureBy = 0;
+            wanted = 0;
+        }
+        if (!on && wanted && offAt && ms < offAt + kPauseMs) wanted = 0;
         if (wanted != on) {
             on = wanted;
+            __atomic_store_n(&gWanted, on, __ATOMIC_RELEASE);          // from here on the port's reports are ours, or not
+            if (!on) offAt = ms;
             lanesBack = on ? 0 : ms + 5000;            // once the port has settled as plain USB
             if (!axrpuck_wireless_windows()) {printf("axrpuck dpin: no pins\n"); break;}
             uint8_t mode = 0, hpd = 0;
@@ -168,9 +182,9 @@ void report(uint32_t value) {
         const uint32_t reports = __atomic_load_n(&gReports, __ATOMIC_ACQUIRE);
         if (reports != seen) {
             seen = reports;
-            report(gReport);
+            if (on) report(gReport);
         }
-        if (lanesBack && ms >= lanesBack) {
+        if (lanesBack && ms >= lanesBack && !somebody) {
             lanesBack = 0;
             if (qcom_usb_debug_lanes_back) qcom_usb_debug_lanes_back();
         }

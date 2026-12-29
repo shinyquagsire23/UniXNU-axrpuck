@@ -6,6 +6,7 @@
 | `slam` | the head tracker (Basalt), a library in glassesd | |
 | `hands` | the hand tracker and the Hands app that carries it. **Without the models: they hold Meta's weights** | an installed app |
 | `arkit` | stand-in for Apple's `arkitd`: hands for apps | `arkitd` |
+| `dpin` | Display Input: shows the screen of a computer on the data port (DisplayPort input) | an installed app |
 | `apps` | installs and controls apps over the USB cable; `install.py` and `keys.py` are its Mac side | `puck_apps` |
 | `logconsole` | visionOS's log on the USB console | `DumpPanic` |
 | `wifi_supplicant_main.c` | see [WIFI_BLUETOOTH.md](../WIFI_BLUETOOTH.md) | |
