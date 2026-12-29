@@ -3,7 +3,8 @@
 
 Names: tab space return esc delete left right up down home end pageup pagedown f1..f12, letters, digits and - = [ ] \\ ; ' ` , . /
 With shift+, ctrl+, alt+, cmd+ in front. text:... types what follows, hold:MS: in front of a key holds it that long, wait:MS waits.
-The first key attaches the keyboard until the next start; visionOS then stops showing its own keyboard."""
+The first key attaches the keyboard, ten seconds without one unplug it again (since v605; before, it stayed until the next start). While it is
+attached visionOS folds its own keyboard up to a bar without keys."""
 import os
 import sys
 import time

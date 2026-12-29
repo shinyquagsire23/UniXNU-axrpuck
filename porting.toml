@@ -191,6 +191,7 @@ evidence = [
   { kind = "source", reference = "package/tests/smmu_host.cpp", result = "Not input: the host test of the translation bank of area video." },
   { kind = "source", reference = "package/tests/wireless_host.c", result = "Not input: the host test of area wireless, kept with the other tests." },
   { kind = "source", reference = "package/AxrpuckHeadTrack.h", result = "While the camera tracker holds the upright, the accelerometer no longer tilts the head; the tracker's own lean is corrected by at most 1.5 degrees a second. Checked on the host by headtrack_host.c and headplace_host.c and by a replay of recorded turns; not yet judged by a wearer." },
+  { kind = "source", reference = "package/AxrpuckTouch.cpp", result = "The keyboard for keys from the Mac is unplugged ten seconds after the last key: while it is attached visionOS shows a bar without keys. Plugged and unplugged three times in one run, and the full keyboard came up afterwards" },
 ]
 
 [[area]]

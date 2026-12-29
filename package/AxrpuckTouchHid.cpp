@@ -4,8 +4,8 @@
 //            touchpad finger collections of unknown vendors, so AxrpuckTouchGesture.h turns the touches into pointer reports.
 //   keys     home as consumer Menu, the volume pair, and the top button as consumer Power (AxrpuckButtons.cpp)
 //   dial     the Digital Crown's turn: a wheel in a built-in device of usage page 0xff0b, usage 1, which SurfBoard matches
-//   keyboard keys from the Mac, for tests (AxrpuckTouch.cpp); published with the first one, for visionOS hides its own keyboard while
-//            another is there
+//   keyboard keys from the Mac, for tests (AxrpuckTouch.cpp); published with the first one and gone again ten seconds after the
+//            last, for visionOS folds its own keyboard up while another is there
 // Built by scripts/axrpuck_hid.py against the public IOHIDFamily headers and bound to the collection's own IOHIDDevice; the pattern is
 // UniXNU-sheng's KeyboardCover.cpp.
 #include <IOKit/IOLib.h>

@@ -19,7 +19,8 @@ More over the same cable:
     ./puck.sh room off, ./puck.sh room on  # whether both show the room
 
 Tab, arrows and Space need Full Keyboard Access (Settings > Accessibility > Keyboards & Typing). Click once inside the window first: until then the
-focus is not in the app. After the first key visionOS hides its own keyboard until the next start.
+focus is not in the app. While keys come from the Mac visionOS folds its own keyboard up to a bar
+without keys; ten seconds after the last one it is back.
 
 Files go the same way, checked with SHA-256 at the other end, 35 MB/s in the first test (2026-12-28):
 

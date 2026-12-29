@@ -279,24 +279,38 @@ int inject(uint64_t argument) {
 // the other way.
 uint32_t gLogs = 0;
 bool gSwiping;
+// The keyboard for keys from the Mac. While one is attached visionOS folds its own keyboard up to a bar without keys, so it is unplugged again
+// when no key came for a while.
+IOService *gKeyboard;
+uint64_t gKeyboardUsed;
+constexpr uint64_t kKeyboardStays = 10000000000;
 // One step of a key from the Mac: down with the first report, up with the last. False: ask again later, the keyboard is still being made.
 bool sendKey(uint64_t argument, uint64_t ns) {
-    static IOService *keyboard;
     static uint64_t ready;
-    static bool tried, down;
-    if (!tried) {
-        tried = true;
-        keyboard = axrpuck_hid_publish(AXRPUCK_HID_KEYBOARD);
+    static bool down;
+    gKeyboardUsed = ns;
+    if (!gKeyboard) {
+        gKeyboard = axrpuck_hid_publish(AXRPUCK_HID_KEYBOARD);
         ready = ns + 1500000000;    // the system's driver has to find it
+        down = false;
     }
-    if (!keyboard) return true;
+    if (!gKeyboard) return true;
     if (ns < ready) return false;
     const bool last = (argument & 0xff) <= 1;
     if (down && !last) return true;
     uint8_t bytes[8] = {1, last ? uint8_t(0) : uint8_t(argument >> 32), last ? uint8_t(0) : uint8_t(argument >> 48)};
     down = !last;
-    if (const int rc = axrpuck_hid_submit(keyboard, bytes)) printf("axrpuck touch: key rc %#x\n", rc);
+    if (const int rc = axrpuck_hid_submit(gKeyboard, bytes)) printf("axrpuck touch: key rc %#x\n", rc);
     return true;
+}
+void unplugKeyboard() {
+    if (!gKeyboard) return;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    if (ns - gKeyboardUsed < kKeyboardStays) return;
+    const bool gone = gKeyboard->terminate();
+    printf("axrpuck hid: keyboard %s\n", gone ? "unplugged" : "stays, terminate refused");
+    OSSafeReleaseNULL(gKeyboard);
 }
 void sendInjected() {
     static uint64_t last;
@@ -372,6 +386,7 @@ void touchThread(void *, wait_result_t) {
         if (gPad && !sized && (sized = axrpuck_hid_surface(gPad, kMaxX * 40, kMaxY * 40)))   // 25 counts/mm
             printf("axrpuck touch: surface %u x %u mm told\n", kMaxX / 25, kMaxY / 25);
         sendInjected();
+        unplugKeyboard();
         if (!configured) {
             configured = configure();
             printf("axrpuck touch: settings %s\n", configured ? "loaded" : "failed");
