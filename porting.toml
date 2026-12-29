@@ -351,6 +351,7 @@ evidence = [
   { kind = "source", reference = "userspace/README.md", result = "Which programs the add-on carries, and how each is built; patch-sandbox-collections.py changed in a comment only." },
   { kind = "source", reference = "host/README.md", result = "The scripts on the Mac that pack, start and drive an image, copied from the private workspace in which they built tmp/v599.img. No image has been built from a fresh clone of this repository." },
   { kind = "source", reference = "host/tools/puck_dev/image.sh", result = "v601 is packed without gpu-level: the driver picks the GPU clock itself (576 to 753 MHz)." },
+  { kind = "source", reference = "host/tools/puck_dev/worn.py", result = "Whether somebody wears the glasses is read from the whole log and from the tracker's line too; try.sh with FORCE=1 ignores hands but never a sensor that says worn" },
 ]
 
 [[area]]
