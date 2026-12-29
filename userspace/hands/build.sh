@@ -14,7 +14,7 @@ for p in patches/*.patch; do patch -s -d out/ume -p1 < $p; done
 for l in $R $B/lib/libonnxruntime.dylib; do
   if strings -a "$l" | grep -q 'telemetry_1ds\|ORT_DISABLE_TELEMETRY'; then echo "$l has Microsoft's telemetry in it: not using it" >&2; exit 1; fi
 done
-[ "$WHAT" = madeup ] && [ -d out/Hands.app ] && rm -rf out/keep && mv out/Hands.app out/keep
+[ "$WHAT" = madeup ] && [ -x out/Hands.app/puck_hands ] && [ -f out/Hands.app/models/hand_model.json ] && rm -rf out/keep && mv out/Hands.app out/keep
 rm -rf out/mac out/xros out/Hands.app; A=out/Hands.app; mkdir -p out/mac out/xros $A/Frameworks $A/models
 T="backends/ort_session backends/split_net backends/ncnn_net backends/mediapipe/hand_fusion backends/mediapipe/mp_hands backends/mediapipe/meta_det
    backends/mediapipe/mediapipe_backend backends/umetrack/ume_geometry backends/umetrack/microgestures backends/umetrack/umetrack_backend

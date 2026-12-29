@@ -332,6 +332,7 @@ evidence = [
   { kind = "source", reference = "userspace/glassesd/headsway.h", result = "2026-12-28: a made-up head comes down onto the lower rows of the keyboard in half degrees (head-sway=3) while a made-up hand pinches (KEYS=1) or touches along the line of sight (KEYS=2). In web search and text layouts every letter was the key at the line of sight: m up to 22.0 degrees down, period or return from 22.5, whether the pinch came 0, 200 or 800 ms after the head stopped. The wearer's taps that land one row too high are not reproduced yet." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "RealityKit waits for shaders it has to build (com.apple.re.compilePipelinesSynchronously); before, the first finger near a keyboard made all keys vanish for about 0.1 s after each start" },
   { kind = "source", reference = "userspace/glassesd/headsway.h", result = "Test pattern with the made-up head also 10 cm lower, higher and further back. In place and 10 cm lower, pinch and finger typed the key looked at in the lowest two rows of the keyboard" },
+  { kind = "source", reference = "userspace/hands/build.sh", result = "A made-up build sets the real app aside only when it is complete, and puts it back" },
 ]
 
 [[area]]
