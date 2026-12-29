@@ -66,6 +66,10 @@ volume = "AXRPUCK"
 # the boot image as UNXNFAT1 chunks (tools/puck_uefi/pack.py --payload takes either), ~141 MiB packed.
 size_mib = 352
 loader = "firmware"
+# Freeform: +[CRLSystemInfo isVirtualDevice] says yes. A pinch reaches apps here as a plain finger touch, and Freeform's pens take a finger only
+# on a virtual device it knows by its MobileGestalt number (0xb540cd8f, not ours): every stroke moved the canvas instead (v599). Only the
+# drawing gesture and two erasers ask. Old: adrp x8 / ldr x8; new: mov w0, #1 / ret.
+text_fixups = ["Freeform,361350,68d200f0089141f9,20008052c0035fd6"]
 title = "UniXNU"
 # The DRAM span (dts/axrpuck.dts memory node, 0x80000000..0xc00000000), not the window size: that is owned_memory_size.
 dram_size = "0xb80000000"

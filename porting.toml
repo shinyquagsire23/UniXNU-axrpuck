@@ -30,6 +30,7 @@ evidence = [
   { kind = "source", reference = "configs/axrpuck_defconfig", result = "A kernel build from an empty output tree passed under visionos-27.2.1-24N124 on 2026-12-22, without warnings in the kernel passes' output." },
   { kind = "source", reference = "patches/xnu-12377/niobe-arkitd.patch", result = "com.apple.fairplayd.H2 is switched off beside arkitd: it cannot start here, and callers waited for it without end. On 2026-12-28 Freeform and the App Store opened with it off (v577)." },
   { kind = "source", reference = "patches/xnu-12377/niobe-panic-told.patch", result = "tmp/v597-sway.img stopped with an empty panic log, a panic within a panic. The patch is built and linked in both kernels and boots (v598); no panic has used it yet." },
+  { kind = "source", reference = "board.toml", result = "v600: a pinch draws in Freeform. text_fixups lets its isVirtualDevice say yes; before, its own debug lines said the pen refuses a finger touch, and the canvas moved." },
 ]
 
 [[area]]
