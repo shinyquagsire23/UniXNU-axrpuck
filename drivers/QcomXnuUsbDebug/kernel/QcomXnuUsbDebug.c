@@ -1422,7 +1422,7 @@ static void link_watch_owned(void)
             }
         }
         if (__atomic_exchange_n(&link_lanes_back, 0u, __ATOMIC_ACQ_REL) && !dwc3_super_speed(native.core) && dwc3_max_speed(native.core)) {
-            link.attempts = 1u;
+            link.attempts = 2u;                        /* with the core programmed again: a plain reconnect failed (v627) */
             link_line("has its fast lanes back: reconnecting, attempt", link.attempts, 0);
             link_recover_owned(link.attempts);
             link.last_attempt = link.stall_since = counter();

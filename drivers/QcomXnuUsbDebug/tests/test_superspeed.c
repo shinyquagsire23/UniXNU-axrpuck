@@ -18,13 +18,18 @@ static uint32_t read32(void *c, uint32_t reg) { (void)c; assert(reg < sizeof(reg
 static void write32(void *c, uint32_t reg, uint32_t value)
 {
     (void)c; assert(reg < sizeof(regs));
-    if (reg == DWC3_GEVNTCOUNT(0)) { regs[reg / 4] -= value; return; }
+    if (reg == DWC3_GEVNTCOUNT(0)) {
+        regs[reg / 4] -= value;
+        if (!regs[reg / 4] && !(regs[DWC3_DCTL / 4] & DWC3_DCTL_RUN_STOP)) regs[DWC3_DSTS / 4] |= DWC3_DSTS_DEVCTRLHLT;
+        return;
+    }
     regs[reg / 4] = value;
     if (reg == DWC3_DCTL) {
         regs[reg / 4] &= ~DWC3_DCTL_CSFTRST;
         if (value & DWC3_DCTL_CSFTRST) producer = 0;
         if (value & DWC3_DCTL_RUN_STOP) regs[DWC3_DSTS / 4] &= ~DWC3_DSTS_DEVCTRLHLT;
-        else regs[DWC3_DSTS / 4] |= DWC3_DSTS_DEVCTRLHLT;
+        /* The controller halts only once every event is acknowledged. */
+        else if (!regs[DWC3_GEVNTCOUNT(0) / 4]) regs[DWC3_DSTS / 4] |= DWC3_DSTS_DEVCTRLHLT;
     }
     if (reg >= DWC3_DEPCMD(0) && reg <= DWC3_DEPCMD(7) && (reg & 15) == 12) {
         unsigned ep = (reg - DWC3_DEPCMD(0)) / 16, cmd = value & 15;
@@ -224,7 +229,12 @@ int main(void)
     p = get(2, 255, 98); assert(p[2] == 98);
     setup(0, 0x30, 0, 0, 6); refused();
     /* And the fallback offers nothing else any more. */
-    (void)dwc3_soft_disconnect(dev);
+    /* Events that wait when the link is taken down: without an acknowledgement the controller would never halt again. */
+    event(1u | (DWC3_DEVT_DISCONN << 8)); event(1u | (DWC3_DEVT_ULSTCHNG << 8));
+    assert(!dwc3_soft_disconnect(dev) && !regs[DWC3_GEVNTCOUNT(0) / 4]);
+    assert(!dwc3_start(dev) && !dwc3_poll(dev, 32));
+    event(1u | (DWC3_DEVT_USBRST << 8)); assert(dwc3_poll(dev, 32) == 1);       /* the ring is still in step */
+    event(1u | (DWC3_DEVT_DISCONN << 8));
     dwc3_limit_speed(dev, 0); assert(dwc3_max_speed(dev) == 0);
     assert(!dwc3_reinit(dev, 0) && (regs[DWC3_DCFG / 4] & 7) == DWC3_DCFG_HIGHSPEED && !dwc3_start(dev));
     connect(DWC3_DSTS_HIGHSPEED);

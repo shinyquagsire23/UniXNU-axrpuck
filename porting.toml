@@ -126,6 +126,7 @@ evidence = [
   { kind = "source", reference = "patches/xnu-12377/niobe-necp-signing-identifier.patch", result = "2026-12-25: with an outside app installed, visionOS 27 adds a network rule that has a signing identifier and no program UUID. XNU read the identifier only beside a UUID, so the rule cut every program off the local network, the glasses' USB network link too. Fixed: the app stays refused, other programs get through (seen on the device with 111 rules loaded)." },
   { kind = "source", reference = "scripts/storage/grow.py", result = "Data made larger, 16 to 64 GiB (2026-12-28): resized in a copy on a Mac by macOS itself, the 932 changed blocks written from Android with area grow and read back. v587 starts from it, 5760 MiB written and read by a program without a wrong word, where 3.2 GB were free before; the partition table and the blocks beside the area unchanged." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "qcom_usb_debug_lanes_back: after the DisplayPort input gave the fast lanes back, the link was reconnected once and ran at 10 Gbit/s again 8 s after the app had closed (v624). A boot that fell back to high speed by itself, about one in ten, stays there." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/tests/test_superspeed.c", result = "The controller halts only when every event is acknowledged; the register model does so now, too, and the old stop routine fails in it as on the puck: in four of the last 40 logs before v628 the first plain reconnect of a boot was followed by off -3 at every attempt, down to USB 2." },
 ]
 
 [[area]]
@@ -392,4 +393,5 @@ evidence = [
   { kind = "source", reference = "patches/xnu-12377/niobe-panic-psci-reset.patch", result = "Log drain and PSCI reset after a panic." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/iokit/QcomUsbBlock.cpp", result = "The buffer for the display's pictures grows with the display: on 2026-12-26 the glasses' 3840x1200 pictures came over the cable after the firmware's smaller ones." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "SuperSpeed: on 2026-12-27 the puck linked at 10 Gbit/s, kept its disk over the DSP's start and a forced drop, and fell back to 480 Mbit/s when told to. The host tests cover descriptors, requests, sequence numbers and the fallback." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/include/QcomXnuUsbDebug.h", result = "qcom_usb_debug_lanes_back tells the debug link that the DisplayPort input no longer has its fast lanes." },
 ]

@@ -224,6 +224,25 @@ static int wait_mask(struct dwc3 *d, uint32_t reg, uint32_t mask, uint32_t want)
     trace(d, DWC3_TRACE_TIMEOUT, reg, rd(d, reg));
     return -3;
 }
+/* Run/Stop off, until the controller says that it has halted. It does not while an event waits for its acknowledgement, and new ones may come
+ * meanwhile: they are passed over, with the place in the ring kept in step. Without this a reconnect on a live bus left a controller that no
+ * later attempt could stop, and the link fell back to high speed (2026-12-29). */
+static int halt(struct dwc3 *d)
+{
+    unsigned i;
+    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+    for (i = 0; i < COMMAND_POLLS; i++) {
+        const uint32_t pending = rd(d, DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK;
+        if (pending) {
+            wr(d, DWC3_GEVNTCOUNT(0), pending);
+            d->event_offset = (d->event_offset + pending) % EVENT_BYTES;
+        }
+        if (rd(d, DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) return 0;
+        d->io.delay_us(d->io.cookie, 1);
+    }
+    trace(d, DWC3_TRACE_TIMEOUT, DWC3_DSTS, rd(d, DWC3_DSTS));
+    return -3;
+}
 static int ep_command(struct dwc3 *d, unsigned ep, uint32_t cmd,
                       uint32_t p0, uint32_t p1, uint32_t p2)
 {
@@ -663,8 +682,8 @@ static int program(struct dwc3 *d, unsigned interrupts)
 {
     unsigned ep;
     uint32_t params;
-    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
-    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
+    if (halt(d)) return -3;
+    d->event_offset = 0;
     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) | DWC3_DCTL_CSFTRST);
     if (wait_mask(d, DWC3_DCTL, DWC3_DCTL_CSFTRST, 0)) return -3;
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
@@ -878,8 +897,7 @@ int dwc3_soft_disconnect(struct dwc3 *d)
     int ret;
     if (!d || !d->initialized) return -1;
     ret = device_event(d, DWC3_DEVT_DISCONN);
-    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
-    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT) && !ret) ret = -3;
+    if (halt(d) && !ret) ret = -3;
     d->running = 0;
     return ret;
 }
@@ -991,8 +1009,7 @@ int dwc3_stop(struct dwc3 *d)
         if (end_transfer(d, ep)) return -4;
     }
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
-    wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
-    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
+    if (halt(d)) return -3;
     d->running = 0; return 0;
 }
 
