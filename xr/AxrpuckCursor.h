@@ -7,11 +7,12 @@
 // that blends its colour over the picture and also ignores the depth, and the rings' own pass of the render graph (ProximityIndicators) takes it.
 //
 // They are always in the middle of the display, so they must not be bright (OLED). Where there is something to point at, visionOS shows a ring
-// (CursorExpanded.obj); on nothing, or an environment, a full disc (CursorShrunk.obj), which is only there to be found again: much fainter.
+// (CursorExpanded.obj); on nothing, or an environment, a full disc (CursorShrunk.obj). The gaze's is of no use there and not drawn; the pointer's
+// has to be found again, and stays, faintly.
 #include <objc/message.h>
 
-#define VP_CURSOR_GREY 0.55f        // of linear white: a ring on a white page is darker than it, on black it is 120 of 255
-#define VP_CURSOR_ALPHA 0.35f
+#define VP_CURSOR_GREY 0.4f         // of linear white: on black the ring is about 95 of 255, on a white page a little darker than it
+#define VP_CURSOR_ALPHA 0.3f
 #define VP_CURSOR_DISC 0.09f
 
 static struct { bool done; int tries, told; struct { void *mesh, *blocks, *block, *shape; int disc; } ring[2]; void *(*shape_of)(void *); bool (*is)(void *, const char *); } s_cursor;
@@ -26,7 +27,7 @@ static void vp_cursor_colour(int i, bool disc) {
     }
     if (!set_colour || !set_block || !changed) return;
     s_cursor.ring[i].disc = disc;
-    set_colour(s_cursor.ring[i].block, "colorTint", (simd_float4){ VP_CURSOR_GREY, VP_CURSOR_GREY, VP_CURSOR_GREY, disc ? VP_CURSOR_DISC : VP_CURSOR_ALPHA }, 0);
+    set_colour(s_cursor.ring[i].block, "colorTint", (simd_float4){ VP_CURSOR_GREY, VP_CURSOR_GREY, VP_CURSOR_GREY, !disc ? VP_CURSOR_ALPHA : i == 0 ? 0 : VP_CURSOR_DISC }, 0);
     set_block(s_cursor.ring[i].blocks, 0, s_cursor.ring[i].block);
     changed(s_cursor.ring[i].blocks);
 }
