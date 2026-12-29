@@ -2344,6 +2344,7 @@ static void vp_set_re_entity_world_pose(void *entity, vp_re_pose_f pose) {
 #include "AxrpuckOrigin.h"
 #include "AxrpuckCursor.h"
 #include "AxrpuckReach.h"
+#include "AxrpuckHandOver.h"
 
 static void vp_update_simulated_hands(id driver) {
     if (!driver || !s_sel_naturalInputController || !s_re_transform_set_world_pose) {
@@ -2442,6 +2443,7 @@ static void vp_hook_RSSyntheticNaturalInputDriver_headsetDidUpdate(id self,
         s_orig_driver_headsetDidUpdate(self, _cmd, headset, frame_desc);
     }
     vp_cursor_step(self);
+    vp_hand_over_step(self);
     vp_update_simulated_hands(self);
 }
 
