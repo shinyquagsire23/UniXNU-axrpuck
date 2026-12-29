@@ -14,7 +14,7 @@ NM_JOBS=6 NM_PLUGIN_CLASS=NMV2PluginDevice zsh ports/NativeMetal/tools/build_vis
   $G/build/mesa-tu-ios27 /opt/homebrew/opt/llvm@23 $PWD/tmp/nativemetal/obj/visionos > tmp/dev/plugin.log 2>&1 || { echo "GPU library failed: tmp/dev/plugin.log"; exit 1; }
 NM_LIST=visionos.txt tools/puck_nativemetal/build.sh > tmp/dev/tests.log 2>&1 || { echo "GPU list failed: tmp/dev/tests.log"; exit 1; }
 [ -z "$BBENV" ] || sed -i '' "s/^backboardd.*/& $BBENV/" tools/puck_nativemetal/out/bundle/nativemetal.txt     # settings for backboardd's driver
-a=(aks=1 aks-sls=3 gpu-level=5 niobe-top=8 slam=1 cf=2 niobe-memlimit-extra=128 aud=1 dpaud=1 usbh=1 bt=5 wifi=6 wcn-allow=3 apps=1 vpu=77)
+a=(aks=1 aks-sls=3 niobe-top=8 slam=1 cf=2 niobe-memlimit-extra=128 aud=1 dpaud=1 usbh=1 bt=5 wifi=6 wcn-allow=3 apps=1 vpu=77)
 k=(); for x in $a; do [[ " $DROP " = *" ${x%%=*} "* ]] || k+=(--kernel-arg $x); done     # DROP="wifi bt": without these, to make room
 NM=1 AUDIO=1 ARKIT=1 APPS=1 WIFI=1 VIDEOFW=$PWD/tmp/iris/fw-stage BTDIR=$PWD/tmp/wifi-bt/build-bt/stage RADIOFW=$PWD/tmp/wifi-bt/fw-stage/out \
   NMDROP="libvulkan_freedreno.dylib NativeAdrenoMetal" zsh tools/puck_dev/package.sh $N $k "$@" > tmp/dev/image.log 2>&1 \
