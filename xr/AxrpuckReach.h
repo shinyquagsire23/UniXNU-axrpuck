@@ -103,18 +103,29 @@ static inline void vp_reach_step(vp_reach_t *r, bool pinched, bool moves, double
 
 static vp_reach_t s_reach[2];
 static atomic_bool s_window_moves;
-static void (*s_orig_repositioning)(id, SEL, id);
-// visionOS begins to move a window (24N124: both of RSPlacementServer's "begin" come through here), on a queue of its own.
-static void vp_hook_repositioning(id self, SEL _cmd, id identifier) {
+// visionOS begins to move a window, or all of them (24N124), on a queue of its own. These two are asked for by message; what they share,
+// _addRepositioningAssertionForIdentifier:, is called directly, so that a replacement of it is never reached. All arguments are whole registers.
+static void (*s_orig_move)(id, SEL, id, uintptr_t, uintptr_t, id, id, id);
+static void (*s_orig_move_all)(id, SEL, id, uintptr_t, id);
+static void vp_hook_move(id self, SEL _cmd, id identifier, uintptr_t hand, uintptr_t behavior, id angle, id grabber, id completion) {
     atomic_store(&s_window_moves, true);
-    s_orig_repositioning(self, _cmd, identifier);
+    s_orig_move(self, _cmd, identifier, hand, behavior, angle, grabber, completion);
+}
+static void vp_hook_move_all(id self, SEL _cmd, id identifier, uintptr_t hand, id completion) {
+    atomic_store(&s_window_moves, true);
+    s_orig_move_all(self, _cmd, identifier, hand, completion);
 }
 static void vp_reach_install(void) {
     const Class cls = objc_getClass("RSPlacementServer");
-    const Method m = cls ? class_getInstanceMethod(cls, sel_registerName("_addRepositioningAssertionForIdentifier:")) : NULL;
-    if (!m) {vp_xr_log("reach: moving windows is not seen"); return;}
-    s_orig_repositioning = (void (*)(id, SEL, id))method_getImplementation(m);
-    method_setImplementation(m, (IMP)vp_hook_repositioning);
+    const Method one = cls ? class_getInstanceMethod(cls, sel_registerName(
+        "beginRepositioningPlacementWithIdentifier:handChirality:behavior:viewingAngle:grabberOffset:completion:")) : NULL;
+    const Method all = cls ? class_getInstanceMethod(cls, sel_registerName("beginRepositioningWorkspaceWithPlacementIdentifier:handChirality:completion:"))
+                           : NULL;
+    if (!one || !all) {vp_xr_log("reach: moving windows is not seen"); return;}
+    s_orig_move = (void (*)(id, SEL, id, uintptr_t, uintptr_t, id, id, id))method_getImplementation(one);
+    s_orig_move_all = (void (*)(id, SEL, id, uintptr_t, id))method_getImplementation(all);
+    method_setImplementation(one, (IMP)vp_hook_move);
+    method_setImplementation(all, (IMP)vp_hook_move_all);
 }
 
 // How far the thing is that the head points at: visionOS puts the ring of the gaze on it. 0: not known.
