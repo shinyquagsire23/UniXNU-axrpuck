@@ -394,4 +394,5 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/iokit/QcomUsbBlock.cpp", result = "The buffer for the display's pictures grows with the display: on 2026-12-26 the glasses' 3840x1200 pictures came over the cable after the firmware's smaller ones." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "SuperSpeed: on 2026-12-27 the puck linked at 10 Gbit/s, kept its disk over the DSP's start and a forced drop, and fell back to 480 Mbit/s when told to. The host tests cover descriptors, requests, sequence numbers and the fallback." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/include/QcomXnuUsbDebug.h", result = "qcom_usb_debug_lanes_back tells the debug link that the DisplayPort input no longer has its fast lanes." },
+  { kind = "source", reference = "package/AxrpuckDpInLink.h", result = "SET_SOURCEONLY with type 2 makes the DSP firmware introduce the data port as a Switch 2 dock; sent only when the app asks for it. Host check of the order of commands; v629 with a Mac works, no console tried." },
 ]

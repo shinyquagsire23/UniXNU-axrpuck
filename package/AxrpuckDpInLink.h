@@ -6,9 +6,31 @@
 #include <stdint.h>
 
 /* UCSI vendor commands, connector 2 (the data port): bits 7:0 the command, 22:16 the connector, 24 on. */
+#define DPIN_UCSI_SOURCEONLY 0xf3u
 #define DPIN_UCSI_ENABLE 0xf4u
 #define DPIN_UCSI_RECONNECT 0xf5u
 #define DPIN_CONNECTOR 2u
+/* What is on the other end. A game console sends no picture unless the port introduces itself as its maker's dock and answers its messages.
+ * The DSP's firmware has all of that: by itself only for a console that attaches as the power source, and for sure with SOURCEONLY, bits 26:25 of
+ * which say which dock (1: 15 V, 2: 5 V). The puck then feeds the console. */
+enum {DPIN_COMPUTER = 0, DPIN_SWITCH1 = 1, DPIN_SWITCH2 = 2};
+/* Commands to send, as one word: the state (on, which source) and what is still to do. In this order, and the reconnect last. */
+#define DPIN_ON 1u
+#define DPIN_SEND_SOURCE 2u
+#define DPIN_SEND_OFFER 4u
+#define DPIN_SEND_RECONNECT 8u
+#define DPIN_SEND_ANY (DPIN_SEND_SOURCE | DPIN_SEND_OFFER | DPIN_SEND_RECONNECT)
+static inline uint32_t dpin_commands(int on, unsigned source) {
+    return (on ? DPIN_ON : 0u) | (source ? DPIN_SEND_SOURCE | source << 4 : 0u) | DPIN_SEND_OFFER | DPIN_SEND_RECONNECT;
+}
+/* The next one: returns its bit, and the command's bytes 0 and 3. */
+static inline uint32_t dpin_command(uint32_t word, uint8_t *command, uint8_t *argument) {
+    const uint8_t on = word & DPIN_ON;
+    if (word & DPIN_SEND_SOURCE) {*command = DPIN_UCSI_SOURCEONLY; *argument = on ? (uint8_t)(1u | ((word >> 4) & 3u) << 1) : 0; return DPIN_SEND_SOURCE;}
+    if (word & DPIN_SEND_OFFER) {*command = DPIN_UCSI_ENABLE; *argument = on; return DPIN_SEND_OFFER;}
+    if (word & DPIN_SEND_RECONNECT) {*command = DPIN_UCSI_RECONNECT; *argument = 0; return DPIN_SEND_RECONNECT;}
+    return 0;
+}
 /* What the port's alternate mode owner is told: an idle report is acknowledged for port | 0x80, everything else is about port 1 itself. */
 #define DPIN_PAN_ACK 0x11u
 #define DPIN_ATTENTION 0x13u

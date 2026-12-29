@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* kern.axrpuck_dpin: what the DisplayPort input's app (userspace/dpin) reads for every picture. The input is on while somebody asks, and goes off
  * three seconds after the last question: an app that is closed, stopped or crashed needs to do nothing. The caller needs the entitlement
- * com.unixnu.puck.dpin: the pictures are another computer's screen. Shared with Swift; plain C. */
+ * com.unixnu.puck.dpin: the pictures are another computer's screen. A uint32_t written with the question says what is on the other end: 0 a computer,
+ * 1 a Switch, 2 a Switch 2 (the port then acts as its dock and feeds it); a change reconnects the port. Shared with Swift; plain C. */
 #ifndef AXRPUCK_DPIN_VIEW_H
 #define AXRPUCK_DPIN_VIEW_H
 #include <stdint.h>

@@ -34,6 +34,7 @@ constexpr uint8_t kMux = 0x10;                         // PS8822, page 0
 constexpr unsigned kAttentionMs = 400;                 // attention_delay_ms
 
 volatile uint32_t gWanted;
+volatile uint32_t gSource;                             // what is on the other end, as the app says (DPIN_COMPUTER, ...)
 volatile uint64_t gAskedNs;                            // when a program last read the view
 IOLock *gViewLock;
 IOMemoryMap *gMap;                                     // the ring in one program at a time
@@ -42,7 +43,7 @@ volatile uint32_t gReport, gReports;                   // the DSP's last report 
 bool gPowered;
 unsigned gFlip, gLanes;
 bool gCaptures;
-constexpr uint64_t kPauseMs = 10000, kSureMs = 10000;
+constexpr uint64_t kPauseMs = 10000, kSureMs = 10000, kSureConsoleMs = 30000;     // a console talks to its dock first
 uint32_t gLatestSeen, gStill;
 lt7911_picture gLast;                                  // the bridge's last report
 
@@ -144,7 +145,7 @@ void report(uint32_t value) {
 [[noreturn]] void worker(void *, wait_result_t) {
     unsigned test = 0;
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
-    uint32_t seen = 0, on = 0, again = 0;
+    uint32_t seen = 0, on = 0, again = 0, source = DPIN_COMPUTER;
     uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0;
     for (uint64_t ms = 0;; ms += 20) {
         if (test) {
@@ -158,15 +159,18 @@ void report(uint32_t value) {
         // A Mac misses the hot plug when the input comes back seconds after it went off (v624): a pause between the two, and a source that has the
         // lanes but sends nothing for 10 s is taken off and on again, three times at most.
         if (!gLanes || axrpuck_dpin_latest() || gLast.width) sureBy = 0;
-        else if (!sureBy) sureBy = ms + kSureMs;
+        else if (!sureBy) sureBy = ms + (source ? kSureConsoleMs : kSureMs);
         if (on && wanted && sureBy && ms >= sureBy && again < 3) {
             printf("axrpuck dpin: lanes without a picture; again, %u\n", ++again);
             sureBy = 0;
             wanted = 0;
         }
+        const uint32_t asks = __atomic_load_n(&gSource, __ATOMIC_RELAXED);
+        if (on && asks != source) wanted = again = 0;  // the other kind of source: off, and on again as that
         if (!on && wanted && offAt && ms < offAt + kPauseMs) wanted = 0;
         if (wanted != on) {
             on = wanted;
+            if (on) source = asks;
             __atomic_store_n(&gWanted, on, __ATOMIC_RELEASE);          // from here on the port's reports are ours, or not
             if (!on) offAt = ms;
             lanesBack = on ? 0 : ms + 5000;            // once the port has settled as plain USB
@@ -177,7 +181,7 @@ void report(uint32_t value) {
                    axrpuck_pin_level(kReset), axrpuck_pin_level(kInterrupt), axrpuck_pin_level(k1v1), axrpuck_pin_level(k3v3));
             if (on) gFlip = (mode >> 5) & 1;           // as the boot firmware left it for USB
             else if (gLanes) detach(false);
-            axrpuck_altmode_dpin_offer(on);
+            axrpuck_altmode_dpin_offer(on, source);
         }
         const uint32_t reports = __atomic_load_n(&gReports, __ATOMIC_ACQUIRE);
         if (reports != seen) {
@@ -215,6 +219,13 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     if (!IOTaskHasEntitlement(current_task(), "com.unixnu.puck.dpin")) return EPERM;
     if (!gViewLock) return ENXIO;
     if (!req->oldptr) return SYSCTL_OUT(req, nullptr, sizeof(AxrpuckDpInView));
+    if (req->newptr) {
+        uint32_t source = 0;
+        const int rc = SYSCTL_IN(req, &source, sizeof source);
+        if (rc) return rc;
+        if (source > DPIN_SWITCH2) return EINVAL;
+        __atomic_store_n(&gSource, source, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&gAskedNs, nowNs(), __ATOMIC_RELAXED);
     AxrpuckDpInView v = {};
     v.magic = AXRPUCK_DPIN_MAGIC;
@@ -239,7 +250,7 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     IOLockUnlock(gViewLock);
     return SYSCTL_OUT(req, &v, sizeof v);
 }
-SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, dpinView, "S", "");
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, dpinView, "S", "");
 
 extern "C" void axrpuck_dpin_start(void) {
     gViewLock = IOLockAlloc();

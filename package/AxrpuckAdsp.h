@@ -45,7 +45,7 @@ void axrpuck_glasses_usb_start(void);         /* called once the USB host runs *
 void axrpuck_dpin_start(void);
 int axrpuck_dpin_report(uint8_t dp, uint8_t orientation, uint8_t mux);
 void axrpuck_altmode_dpin(uint32_t command, uint32_t port);
-void axrpuck_altmode_dpin_offer(int on);
+void axrpuck_altmode_dpin_offer(int on, unsigned source);
 void axrpuck_port0_reset(void);               /* AxrpuckAltmode.c: a hard reset of the display port's connector, like a replug (ucsi=1) */
 int axrpuck_dp_posing(void);                   /* AxrpuckDp.cpp: every frame carries a pose header */
 /* AxrpuckDp.cpp: when the glasses' last refresh started, how long one is in 1/65536, and how long before the next one the compositor's
