@@ -7,7 +7,7 @@ base = "1a1321056ffc5428ae925f4680093718b46ca7c2"
 patch = "Adreno830.patch"
 branch = "niobe"
 into = "UniXNU-niobe-common/drivers/Adreno830"
-tree = "e9708349955ecee68229dcbd67ad8cb8af6a7a9f"
+tree = "200e34a25d0aee759474e54a2087742a5552b76e"
 licence = "MIT"
 
 [AdrenoMetal]

@@ -211,6 +211,7 @@ evidence = [
   { kind = "source", reference = "scripts/axrpuck_video.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area video." },
   { kind = "source", reference = "scripts/axrpuck_wireless.py", result = "Not GPU: called by build-axrpuck-gpu.py, which fills the kernel archive, for area wireless." },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "The compositor has its own GPU ring and interrupts other jobs (gpu-preempt, on by default): a film in full screen with an environment draws 72 of 72 pictures a second instead of 57 (v595, 2026-12-28), and reaches the GPU after 0.2 to 0.7 ms instead of 3.5 to 4.2. Needs a NativeMetal that forbids the switch inside tiled passes; without that the GPU hung within a minute. Two new lines every 10 s: gpu switch, gpu wait." },
+  { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "v601: the driver reads gpuss-0..7 (tsens1 sensors 5..12) and its governor runs the GPU at 576 to 753 MHz instead of a fixed 576. Film in full screen with an environment: 35 instead of 29 new window pictures a second, 17 instead of 38 ms old; six windows with an environment: 20 instead of 16. GPU at 65 C, no hang." },
 ]
 
 [[area]]

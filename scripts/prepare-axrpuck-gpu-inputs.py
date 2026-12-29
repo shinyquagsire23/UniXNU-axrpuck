@@ -11,9 +11,8 @@ carries are constants of this file, each with its source:
   SMMU_ACTLR   0x303       the subset of the DT value (0x32b) that stuck under the 13T's hypervisor; re-measure here
   SPEEDBIN_*   from the gpu_speed_bin cell, including its first bit (bits <2 9>), which the 13T's cell did not have
 
-Left out on purpose (zero windows, the driver leaves the feature off): TSENS (Sm8750Tsens reads sensors 1..8 of one
-controller, niobe's GPU zones are sensors 5..12 of tsens1) and LLCC (llcc-v50: one base plus one broadcast window, not the
-SM8750 layout).
+Left out on purpose (zero windows, the driver leaves the feature off): LLCC (llcc-v50: one base plus one broadcast window, not
+the SM8750 layout). The GPU's temperature sensors (5..12 of tsens1) are set in AxrpuckGpuBoard.cpp.
 
 The output is generated; --check regenerates and compares.
 """

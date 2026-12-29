@@ -99,8 +99,11 @@ void fillBoard(Adreno830Board *b)
     b->cmd_db=AXRPUCK_GPU_WINDOW_CMD_DB;b->smem=AXRPUCK_GPU_WINDOW_SMEM;b->zap=AXRPUCK_GPU_WINDOW_ZAP;
     b->qfprom=AXRPUCK_GPU_WINDOW_QFPROM;b->rsc_drv2=AXRPUCK_GPU_WINDOW_RSC_DRV2;
     b->aoss_msgram=AXRPUCK_GPU_WINDOW_AOSS_MSGRAM;b->ipcc=AXRPUCK_GPU_WINDOW_IPCC;
-    // tsens_tm and llcc stay empty (see scripts/prepare-axrpuck-gpu-inputs.py): no thermal readout (the driver's unreadable-
-    // sensor cap applies), and the driver's own LLCC code is for another version. AxrpuckLlcc.cpp has niobe's.
+    // gpuss-0..7 are sensors 5 to 12 of tsens1 (Android's device tree). Read only, as AxrpuckThermal.cpp does. Without readings the
+    // driver stays at 607 MHz or less; with them its thermal loop decides.
+    b->tsens_tm={0xc229000,0x1ff};b->tsens_first=5;
+    b->dcvs_window_ms=100;    // longer than the 83 ms between two pictures at rest, or each of them takes the clock up again
+    // llcc stays empty: the driver's own LLCC code is for another version. AxrpuckLlcc.cpp has niobe's.
     b->activate_cache=axrpuck_llcc_gpu;
     b->chip_id=AXRPUCK_GPU_CHIP_ID;
     b->soc_id=AXRPUCK_GPU_SOC_ID;   // S0 compares it with the SMEM socinfo of the running SoC
@@ -160,14 +163,18 @@ void parseKnobs(Adreno830Board *b)
     if(!(b->flags&(1u<<Adreno830KnobDdrFloor)))b->knobs.ddr_floor=b->knobs.ddr_boot;
     // The annibale profile narrows the GPU table to the K90's boot speeds 160/222/342 MHz (A830Votes.cpp AnnibaleLevels), none
     // of which niobe's table has (318..753 MHz): S0 refused the votes (step 0x65, error 3/1, 160000 kHz) on the device.
-    // pagani-gpu-maxlevel keeps the board's whole table instead; unless given, cap it at GMU level 1, niobe's lowest point.
-    // gpu-level=N gives another fixed level: 2 = 366, 3 = 415, 4 = 495, 5 = 576 MHz. The driver has no temperature readings here and
-    // holds itself at 607 MHz or less.
-    uint32_t level=1;
+    // pagani-gpu-maxlevel keeps the board's whole table instead.
+    // By default the driver's governor picks the clock: 576 MHz at least, which every long run up to v600 had all the time, and this speed
+    // bin's top of 753 MHz under load (over 607 MHz: user, 2026-12-28). Android throttles from 95 C; the puck is held in a hand, so the
+    // driver's thermal loop aims at 80. Without temperatures it stays at 607 MHz or less.
+    // gpu-level=N gives a fixed clock instead: 1 = 318, 2 = 366, 3 = 415, 4 = 495, 5 = 576, 6 = 633, 7 = 690, 8 = 723, 9 = 753 MHz.
+    uint32_t level=0;
     PE_parse_boot_argn("gpu-level",&level,sizeof level);
-    if(level<1)level=1;
-    if(!(b->flags&(1u<<Adreno830KnobMaxLevel)))b->knobs.maxlevel=level;
-    if(!(b->flags&(1u<<Adreno830KnobPerf)))b->knobs.perf=level;
+    if(!(b->flags&(1u<<Adreno830KnobMaxLevel)))b->knobs.maxlevel=level?level:9;
+    if(!(b->flags&(1u<<Adreno830KnobPerf)))b->knobs.perf=level?level:5;
+    if(!(b->flags&(1u<<Adreno830KnobDcvs)))b->knobs.dcvs=level?0:1;
+    if(!(b->flags&(1u<<Adreno830KnobDcvsMin)))b->knobs.dcvs_min_mhz=576;
+    if(!(b->flags&(1u<<Adreno830KnobTtarget)))b->knobs.ttarget=80;
     // The compositor's jobs have a ring of their own and interrupt everybody else's (A830Preempt): with a film in full screen and an
     // environment 72 of 72 pictures a second instead of 57. gpu-preempt=0: one ring for all. 1: only between two command buffers (slower
     // than one ring). 2: also within one, for which NativeMetal has to forbid it in tiled passes. +4: with the markers Linux puts around
@@ -177,8 +184,7 @@ void parseKnobs(Adreno830Board *b)
     if(preempt&3)b->knobs.kopt|=NativeAdrenoKoptPreempt|((preempt&3)>1?uint32_t(NativeAdrenoKoptPreemptFine):0u)|
         (preempt&4?uint32_t(NativeAdrenoKoptPreemptMarks):0u)|(preempt&8?uint32_t(NativeAdrenoKoptPreemptNoGmem):0u)|
         (preempt&16?uint32_t(NativeAdrenoKoptPreemptFullSave):0u);
-    // A fixed level, adaptive clock distribution and fence interrupts are what every long run used (v117 to v245).
-    if(!(b->flags&(1u<<Adreno830KnobDcvs)))b->knobs.dcvs=0;
+    // Adaptive clock distribution and fence interrupts are what every long run used (since v117).
     if(!(b->flags&(1u<<Adreno830KnobAcd)))b->knobs.acd=1;
     if(!(b->flags&(1u<<Adreno830KnobIrq)))b->knobs.irq=1;
     // The design profile (Linux/KGSL bring-up) unless pagani-gpu-profile is given. Under the annibale default the Adreno 831 hung
