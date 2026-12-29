@@ -538,12 +538,19 @@ static NSString *abortProgram(NSString *name) {
 }
 
 // For development: from now on all of a program's log lines go to the Mac, not only its errors (userspace/logconsole reads its rules at its start).
+// NAME.debug: its debug lines too; NAME.off: only its errors again.
 static NSString *passLogs(NSString *name) {
-    NSString *path = @"/private/var/puck/logconsole.txt", *rule = [name stringByAppendingString:@" i\n"];
+    NSString *path = @"/private/var/puck/logconsole.txt", *level = name.pathExtension;
+    const BOOL debug = [level isEqualToString:@"debug"], off = [level isEqualToString:@"off"];
+    if (debug || off) name = name.stringByDeletingPathExtension;
     NSString *rules = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     if (!rules) return [@"cannot read " stringByAppendingString:path];
-    if (![[@"\n" stringByAppendingString:rules] containsString:[@"\n" stringByAppendingString:rule]] &&
-        ![[rule stringByAppendingString:rules] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) return [@"cannot write " stringByAppendingString:path];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *line in [rules componentsSeparatedByString:@"\n"])
+        if (![line hasPrefix:[name stringByAppendingString:@" "]]) [lines addObject:line];
+    if (!off) [lines insertObject:[name stringByAppendingString:debug ? @" d" : @" i"] atIndex:0];
+    NSString *now = [lines componentsJoinedByString:@"\n"];
+    if (![now isEqualToString:rules] && ![now writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) return [@"cannot write " stringByAppendingString:path];
     return abortProgram(@"DumpPanic");
 }
 
@@ -598,7 +605,7 @@ static void handle(const struct Waiting *waiting) {
         if (!wrong) report(waiting->id, kDone, [identifier stringByAppendingString:@" aborted, its stacks are in the log"]);
     } else if (!wrong && head.action == 11) {
         wrong = passLogs(identifier);
-        if (!wrong) report(waiting->id, kDone, [@"with the log on, it has all lines of " stringByAppendingString:identifier]);
+        if (!wrong) report(waiting->id, kDone, [identifier hasSuffix:@".off"] ? @"only errors again" : [@"with the log on, it has all lines of " stringByAppendingString:identifier]);
     } else if (!wrong && head.action == 12) {      // userspace/glassesd/roomfeed.mm looks for this file
         NSString *const off = @"/private/var/puck/noroom";
         const bool show = [identifier isEqualToString:@"on"];

@@ -2,6 +2,7 @@
 // second in every five. It comes 45 seconds after the start: time to open a window first. With MENU the hand is held up before the face instead,
 // open for eight seconds and turned over for eight, and pinches once in each: that is how visionOS's hand menu is used.
 #include "../hands_core.h"
+#include <cmath>
 struct HandFinder {};
 HandFinder *hands_open(const std::string &, int, std::string &) {return new HandFinder;}
 void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, HandsResult &out) {
@@ -16,6 +17,11 @@ void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, Han
     const bool pinch = ms % 8000 > 6000 && ms % 8000 < 6250;
     const float side = ms < 8000 ? -0.70710678f : 0.70710678f;      // a quarter turn about x: the palm (-Y) towards the head, or away from it
     const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.02f + (ms < 8000 ? -x : x), -0.14f + up, -0.42f}, {side, 0, 0, 0.70710678f}, 0.008f};};
+#elif defined DRAW                      // DRAW=300: pinches for three seconds in every six, waits 300 ms and goes 12 cm to the right and back meanwhile
+    const uint64_t ms = ns / 1000000 % 6000;
+    const bool pinch = ms < 3000;
+    const float along = pinch && ms > DRAW_AFTER ? 0.12f * std::sin(float(ms - DRAW_AFTER) / float(3000 - DRAW_AFTER) * 3.14159265f) : 0;
+    const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.05f + along + x, -0.20f + up, -0.40f - up / 2}, {0, 0, 0, 1}, 0.008f};};
 #else
     const bool pinch = ns / 1000000 % 5000 < 200;
     const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.10f + x, -0.20f + up, -0.40f - up / 2}, {0, 0, 0, 1}, 0.008f};};

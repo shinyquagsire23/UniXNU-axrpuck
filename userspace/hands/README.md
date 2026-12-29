@@ -9,7 +9,7 @@ so that a new version or another model needs no new image and no restart.
 - `hands_shared.h`: the memory between glassesd and the program. Two pictures in, 26 joints for each hand out, OpenXR's order and axes, seen from the head.
 - `hands_core.h`: the two calls a model has to offer. `hands_quest3.cpp` does it with UmeFrame's tracker (MIT, taken from the monado-aura checkout) and
   the Quest 3 models. `tests/hands_madeup.cpp` does it without a model (`build.sh madeup`): a hand that pinches every five seconds, and so
-  taps whatever the head looks at (`STILL=1`: it never does).
+  taps whatever the head looks at (`STILL=1`: it never does; `DRAW=300`: it holds each pinch for three seconds and moves 12 cm after 300 ms).
 - `../glassesd/handfeed.c` starts the program (it looks for the app every five seconds), gives it every second picture, or all 30 a second while a hand is in view, and puts index
   finger, thumb and palm where the stereo library takes visionOS's simulated hands from. `handworld.h`: the turn into the world and the pinch.
   A pinching hand stands still for visionOS until it moved 5 mm (`HAND_PINCH_HOLD`), or taps would scroll: visionOS follows the index finger's tip.

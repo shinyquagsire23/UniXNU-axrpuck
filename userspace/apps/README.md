@@ -12,7 +12,7 @@ More over the same cable:
     ./puck.sh key tab down space           # keys; also shift+tab, text:hello, hold:500:down, wait:200
     ./puck.sh tool FILE                    # swaps one of the image's own programs until the next start, for tests
     ./puck.sh stacks PROGRAM               # ends a program (abort) and logs its stacks
-    ./puck.sh logs PROGRAM                 # from now on all of its log lines, not only errors
+    ./puck.sh logs PROGRAM                 # from now on all of its log lines, not only errors. PROGRAM.debug: debug lines too; PROGRAM.off: undo
     ./puck.sh shot                         # takes a screenshot and copies it to tmp/shots
     ./puck.sh shot last                    # copies the newest picture or film there is
     ./puck.sh record, ./puck.sh record stop  # a screen recording with sound; the second copies it to tmp/shots

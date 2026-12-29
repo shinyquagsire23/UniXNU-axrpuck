@@ -325,6 +325,7 @@ evidence = [
   { kind = "source", reference = "userspace/hands/main.cpp", result = "The four threads of the hand tracker have a fixed priority above ordinary programs, and a hand that is missed for up to 150 ms stays (handworld.h, tests/handworld_test.c). The log says 4 of 4 threads; the rate under load is not measured yet." },
   { kind = "source", reference = "userspace/apps/keys.py", result = "Sends to the newest control socket: the bridge starts a new folder each time it finds the puck again (2026-12-28)." },
   { kind = "source", reference = "userspace/glassesd/headfeed.c", result = "The poses come from a thread with a time constraint since 2026-12-28: on a busy processor they were over 0.1 s late, and windows stuck to the head for that long (xr/AxrpuckPlaces.h)." },
+  { kind = "source", reference = "userspace/hands/tests/hands_madeup.cpp", result = "DRAW=300 sh build.sh madeup: a made-up hand that pinches and moves; with it Freeform drew a marker stroke on v600 and moved the canvas on v599. logs PROGRAM.debug passes debug lines on, PROGRAM.off undoes it." },
 ]
 
 [[area]]

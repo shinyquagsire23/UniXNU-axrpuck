@@ -14,7 +14,7 @@
   install.py --pull NAME... [--into DIR]   fetch files from there; --files [FOLDER] lists it
                                    With --app BUNDLE_ID all three mean the app's own Documents folder in place of Downloads
   install.py --stacks PROGRAM      for development: abort a program of the system, its threads' stacks go to the log
-  install.py --logs PROGRAM        for development: with the log on, pass on all lines of a program, not only its errors
+  install.py --logs PROGRAM        for development: with the log on, pass on all lines of a program, not only its errors; PROGRAM.debug: its debug lines too, PROGRAM.off: no more
 
 The app has to be built for a visionOS device (Xcode: destination "Any visionOS Device"; signing may be off). It gets an ad-hoc
 signature with the entitlements it has, or with --entitlements FILE; the puck's kernel then trusts exactly these code hashes. Apps from the App
