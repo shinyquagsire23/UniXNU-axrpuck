@@ -43,7 +43,6 @@ int axrpuck_place_test(void);                          /* boot-arg place-test=1,
 void axrpuck_glasses_usb_start(void);         /* called once the USB host runs */
 /* AxrpuckDpIn.cpp: the DisplayPort input of the data port. want: any thread. report: from the DSP thread, 1 when it will answer itself. */
 void axrpuck_dpin_start(void);
-void axrpuck_dpin_want(int on);
 int axrpuck_dpin_report(uint8_t dp, uint8_t orientation, uint8_t mux);
 void axrpuck_altmode_dpin(uint32_t command, uint32_t port);
 void axrpuck_altmode_dpin_offer(int on);

@@ -23,7 +23,7 @@
 #define NIOBE_CCI0_SDA 82u
 #define NIOBE_CCI0_SCL 83u
 
-enum {NIOBE_CAM_GCC, NIOBE_CAM_CC, NIOBE_CAM_CCI};
+enum {NIOBE_CAM_GCC, NIOBE_CAM_CC, NIOBE_CAM_CCI, NIOBE_CAM_PHY, NIOBE_CAM_LITE};     /* the last two: NiobeCameraReceiver.h */
 enum {
     /* gcc: the first and the last are the two its probe leaves on for good */
     NC_GCC_AHB = 0x26004, NC_GCC_HF_AXI = 0x26010, NC_GCC_SF_AXI = 0x26014, NC_GCC_XO = 0x26020,
@@ -295,5 +295,12 @@ static inline void lt7911_parse(const uint8_t info[LT7911_INFO_BYTES], const uin
     p->audio = format[2];
     const uint64_t total = (uint64_t)p->htotal * p->vtotal;
     p->fps100 = total ? (uint32_t)((uint64_t)p->clock * 100000 / total) : 0;
+}
+static inline bool lt7911_shows(const struct lt7911_picture *p) {return p->width && p->height && p->clock && p->htotal >= p->width && p->vtotal >= p->height;}
+/* The same picture, whatever the sound does. The measured clock moves by a few kHz from one report to the next. */
+static inline bool lt7911_same(const struct lt7911_picture *a, const struct lt7911_picture *b)
+{
+    const uint32_t apart = a->clock > b->clock ? a->clock - b->clock : b->clock - a->clock;
+    return a->width == b->width && a->height == b->height && a->htotal == b->htotal && a->vtotal == b->vtotal && a->format == b->format && apart < 1000;
 }
 #endif

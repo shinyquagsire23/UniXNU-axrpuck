@@ -171,6 +171,8 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckCursor.h", result = "The gaze's marks are always in the middle of the display. Where there is nothing to point at visionOS shows a disc: it is not drawn any more (v617, 2026-12-29: a black picture and an environment without it). The ring is a faint grey." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "DisplayPort input, first half (v618 to v620, switched on by the test argument dpin-test only): a Mac on the data port trains two lanes at 5.4 Gbit/s and lists the puck as a display, twice in a row; off again, it is gone. The attention message must name port 1, not port 1 with bit 7 as the acknowledgements do. The debug link survives at USB 2." },
   { kind = "source", reference = "package/NiobeCamera.h", result = "The camera block's domain, PLLs, clocks and CCI0 came up at the first try (v620), and the LT7911UXC reported 1920x1080 of 2200x1125 at 178200 kHz, 72.00 Hz, YCbCr 4:2:2 with 8 bits." },
+  { kind = "source", reference = "package/NiobeCameraReceiver.h", result = "v622 on 2026-12-29: the bridge's four lanes into CSIPHY0 and CSID lite 9, 1920x1080 at 72 Hz, 1607 pictures in a row into a private ring without a fault of the SMMU. The write engine takes addresses in bytes; v621 shifted them by 8 as boards with expanded memory do, and the SMMU stopped every write at 0x100000." },
+  { kind = "source", reference = "package/AxrpuckDpInView.h", result = "kern.axrpuck_dpin: an app with the entitlement com.unixnu.puck.dpin maps the ring for reading, and the input is on for as long as it asks: opening the app made the puck a display of the Mac (v621, v622)." },
 ]
 
 [[area]]
@@ -319,7 +321,7 @@ evidence = [
 id = "userspace"
 status = "implemented"
 components = []
-paths = ["userspace/README.md", "userspace/glassesd/**", "userspace/slam/**", "userspace/hands/**", "userspace/arkit/**", "userspace/apps/**", "userspace/logconsole/**"]
+paths = ["userspace/README.md", "userspace/glassesd/**", "userspace/slam/**", "userspace/hands/**", "userspace/arkit/**", "userspace/dpin/**", "userspace/apps/**", "userspace/logconsole/**"]
 inputs = ["Xcode with the visionOS SDK; installd from the 24N124 system volume.", "Not here: a Basalt fork (BASALT_SRC), UmeFrame's hand tracker (HANDS_SOURCE) and the Quest 3 hand models (HANDS_MODELS), which hold Meta's weights."]
 configuration = ["The add-on image lays the programs over /usr/libexec under the names of launchd jobs that visionOS has and the puck does not need. apps=1 lets apps in, over the USB cable only; view-hands=0 leaves the hand models out."]
 procedure = ["userspace/README.md: the build.sh of each folder, which runs its tests on the Mac first."]

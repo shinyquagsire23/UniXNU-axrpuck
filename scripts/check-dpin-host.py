@@ -12,14 +12,19 @@ TEST = r'''
 #include <string.h>
 #include "AxrpuckDpInLink.h"
 #include "NiobeCamera.h"
+#include "NiobeCameraReceiver.h"
 /* The model: a clock controller that answers only with its bus clocks on, roots that need their source running, branches that need the power
  * domain, and an I2C bus with one bridge at 0x43. */
 static uint32_t gcc[0x30000 / 4], cc[0x20000 / 4], cci[0x1000 / 4];
 static unsigned bad, writes, loaded[2]; static uint32_t queue[2][8];
 static uint8_t regs[256], pointer, answer[16]; static unsigned have, at; static int absent, dead_pll;
 static int pll(uint32_t base) {return cc[base / 4] >> 31 && cc[base / 4] & 1;}
+static uint32_t phy[0x2000 / 4], lite[0x4000 / 4]; static int stuck;
 static uint32_t rd(void *x, unsigned w, uint32_t o) {
     (void)x;
+    if (w >= NIOBE_CAM_PHY && !(cc[NC_CSIPHY0 / 4] & cc[NC_LITE_AHB / 4] & 1)) {bad++; return 0;}
+    if (w == NIOBE_CAM_PHY) return phy[o / 4];
+    if (w == NIOBE_CAM_LITE) return lite[o / 4];
     if (w == NIOBE_CAM_GCC) return gcc[o / 4];
     if (!(gcc[NC_GCC_AHB / 4] & gcc[NC_GCC_XO / 4] & 1)) {bad++; return 0;}
     if (w == NIOBE_CAM_CC) return cc[o / 4];
@@ -47,6 +52,13 @@ static void run(unsigned q) {
 }
 static void wr(void *x, unsigned w, uint32_t o, uint32_t v) {
     (void)x; writes++;
+    if (w >= NIOBE_CAM_PHY && !(cc[NC_CSIPHY0 / 4] & cc[NC_LITE_AHB / 4] & 1)) {bad++; return;}
+    if (w == NIOBE_CAM_PHY) {if (o < 0x1000 && phy[NR_PHY_RESET / 4] != 1) bad++; phy[o / 4] = v; return;}      /* lanes only in reset */
+    if (w == NIOBE_CAM_LITE) {
+        if (o == NR_CSID_RST && !stuck) lite[NR_CSID_TOP / 4] |= 1;
+        for (uint32_t g = 0; g < 4; ++g) {static const uint32_t s[] = {NR_CSID_TOP, NR_CSID_DONE, NR_CSID_RX, NR_CSID_RDI0}; if (o == s[g] + 8) {lite[s[g] / 4] &= ~v; return;}}
+        lite[o / 4] = v; return;
+    }
     if (w == NIOBE_CAM_GCC) {gcc[o / 4] = v; return;}
     if (!(gcc[NC_GCC_AHB / 4] & gcc[NC_GCC_XO / 4] & 1)) {bad++; return;}
     if (w == NIOBE_CAM_CC) {
@@ -98,8 +110,25 @@ static void camera(void) {
     assert(niobe_cci_read(&c, 0x43, 0, got, 13) == NC_CCI_LENGTH);
     assert(niobe_cci_write(&c, 0x44, two, 2) & 1u << 27);              /* nobody there */
     assert(!niobe_cci_read(&c, 0x43, 0xa0, kind, 3) && !bad && !c.refused);
+    struct lt7911_picture q = p; q.clock -= 2; q.audio_khz = 48; q.event = 3; assert(lt7911_shows(&p) && lt7911_same(&p, &q));
+    q.clock += 2000; assert(!lt7911_same(&p, &q)); q = p; q.format = 1; assert(!lt7911_same(&p, &q));
+    q = p; q.width = q.height = 0; assert(!lt7911_shows(&q));
     memset(&p, 0, sizeof p); uint8_t none[17] = {0};
-    lt7911_parse(none, none, &p); assert(!p.fps100);
+    lt7911_parse(none, none, &p); assert(!p.fps100 && !lt7911_shows(&p));
+    /* The receiver: 1920x1080 at 72 Hz, the bridge's 178.2 MHz of 16 bits over four lanes. */
+    assert(niobe_receiver_settle(712800) == 31 && !niobe_receiver_start(&c, 0x10000080, 4147200, 712800) && !niobe_receiver_start(&c, 0x10000000, 0, 1) && !niobe_receiver_start(&c, 0x110000000, 4147200, 712800));
+    assert(niobe_receiver_start(&c, 0x10000000, 4147200, 712800) && !bad && !c.refused);
+    assert(phy[NR_PHY_RESET / 4] == 2 && phy[NR_PHY_LANES / 4] == 0xd5 && phy[0xe00 / 4] == 0x80 && phy[0xc00 / 4] == 0x8e && phy[0x408 / 4] == 31 && !phy[0x40c / 4]);
+    assert(lite[NR_WM / 4] == 0x10001 && lite[NR_WM_ADDRESS / 4] == 0x10000000 && lite[NR_WM_FRAME / 4] == 4147200 && lite[NR_RDI_CFG0 / 4] == 0x801ef000);
+    assert(lite[NR_CSID_RX_CFG0 / 4] == 0x132103 && lite[NR_RDI_CTRL / 4] == 1);
+    lite[NR_CSID_DONE / 4] = 2; lite[NR_CSID_RDI0 / 4] = NR_RDI_UPDATED;
+    struct niobe_receiver_events e = niobe_receiver_poll(&c);
+    assert(e.done == 2 && e.path == NR_RDI_UPDATED && !lite[NR_CSID_DONE / 4]);
+    e = niobe_receiver_poll(&c); assert(!e.done && !e.path && !e.rx);
+    niobe_receiver_target(&c, 0x10400000); assert(lite[NR_WM_ADDRESS / 4] == 0x10400000 && lite[NR_CSID_UPDATE / 4] == 0x100010);
+    niobe_receiver_stop(&c); assert(!lite[NR_WM / 4] && !lite[NR_RDI_CTRL / 4] && phy[NR_PHY_RESET / 4] == 1 && !bad && !c.refused);
+    stuck = 1; lite[NR_CSID_TOP / 4] = 0; assert(!niobe_receiver_start(&c, 0x10000000, 4147200, 712800) && !strcmp(c.step, "receiver reset"));
+    assert(!niobe_receiver_known(NIOBE_CAM_LITE, 0x1738) && !niobe_receiver_known(NIOBE_CAM_PHY, 0x40) && !niobe_receiver_known(NIOBE_CAM_PHY, 0x200) && !niobe_receiver_known(NIOBE_CAM_PHY, 0x1200));
     /* A PLL that does not lock: says which, and touches nothing behind it. */
     memset(gcc, 0, sizeof gcc); memset(cc, 0, sizeof cc); dead_pll = 1;
     struct niobe_camera d = {&io, false, 0, 0, 0};
