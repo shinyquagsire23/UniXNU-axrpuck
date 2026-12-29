@@ -333,6 +333,7 @@ evidence = [
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "RealityKit waits for shaders it has to build (com.apple.re.compilePipelinesSynchronously); before, the first finger near a keyboard made all keys vanish for about 0.1 s after each start" },
   { kind = "source", reference = "userspace/glassesd/headsway.h", result = "Test pattern with the made-up head also 10 cm lower, higher and further back. In place and 10 cm lower, pinch and finger typed the key looked at in the lowest two rows of the keyboard" },
   { kind = "source", reference = "userspace/hands/build.sh", result = "A made-up build sets the real app aside only when it is complete, and puts it back" },
+  { kind = "source", reference = "userspace/hands/pinch.h", result = "Pinches of fingers that stay far apart: how much closer they must come grows with the gap that is left. Replayed on the finger gaps of six real sessions with 753 pinches: 48 that never closed are gone, none of the 610 in which the fingers touched" },
 ]
 
 [[area]]

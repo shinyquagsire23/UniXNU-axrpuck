@@ -46,6 +46,11 @@ int main(void) {
             {"slowly to 24 mm", 14, -1, -1, {50, 48, 46, 44, 42, 40, 38, 36, 34, 32, 30, 28, 26, 24}},
             {"stays open at 43 mm", 12, 3, 5, {60, 45, 28, 28, 30, 43, 43, 42, 43, 42, 43, 43}},
             {"touches", 6, 3, 5, {60, 50, 30, 12, 14, 40}},
+            // from a real session (2026-12-28): a relaxed hand that curls, and one that is taken away; then a pinch held for seconds
+            {"curls to 29 mm", 14, -1, -1, {49, 47, 41, 35, 33, 30, 29, 30, 38, 52, 60, 60, 60, 60}},
+            {"curls and stays curled", 14, -1, -1, {46, 42, 41, 39, 37, 36, 33, 31, 29, 29, 29, 30, 32, 33}},
+            {"seen while it opens", 10, -1, -1, {42, 41, 39, 38, 36, 28, 38, 38, 38, 47}},
+            {"held at 26 mm", 14, 9, 13, {40, 40, 40, 38, 35, 30, 25, 26, 27, 27, 28, 26, 25, 40}},
         };
         for (size_t n = 0; n < sizeof tries / sizeof *tries; ++n) {
             struct HandPinch m = {0};
