@@ -5,7 +5,8 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=$1; shift
 LOG=/tmp/xnu-build-$NAME.log
-P=out/axrpuck/ipados-27.0.1-24A446/axrpuck/payload
+OS=$(sed -n 's/^os_profile = "\(.*\)"$/\1/p' "$ROOT/ports/UniXNU-axrpuck/board.toml")
+P=out/axrpuck/${OS:?no os_profile in board.toml}/axrpuck/payload
 cd "$ROOT/ports/UniXNU"
 rm -f "$P/payload.img" "$P/payload.unxnfat1"
 if ! { { [ "${SKIP_KERNEL:-0}" = 1 ] || ./unixnu build kernel -D ../UniXNU-axrpuck; } && ./unixnu build payload -D ../UniXNU-axrpuck "$@"; } > "$LOG" 2>&1; then
