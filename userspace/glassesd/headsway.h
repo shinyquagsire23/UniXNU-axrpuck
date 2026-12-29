@@ -5,12 +5,12 @@
 #include <math.h>
 #include <stdint.h>
 // head-sway=3: somebody types on the lower rows of a keyboard. 60 seconds straight ahead (time to open one), then four columns of steps of 2.5
-// seconds: in each the head comes down six degrees onto its target, 19.5 degrees down in the first step and half a one more in each, and rests there. The
-// made-up hand of userspace/hands (KEYS=1) pinches once in each step, sooner or later after that. In the last column the head has also moved.
+// seconds: in each the head comes down six degrees onto its target, half a degree further in each step, and rests there. The made-up hand of
+// userspace/hands (KEYS=1) pinches once in each step, sooner or later after that. In three columns the head is somewhere else than at the start.
 enum {SWAY_PHASES = 4, KEYS_LEVEL = 60000, KEYS_STEP = 2500, KEYS_DOWN = 14, KEYS_COLUMNS = 4, KEYS_THERE = 700,
       KEYS_ROUND = KEYS_LEVEL + KEYS_STEP * KEYS_DOWN * KEYS_COLUMNS};
-static const struct {double yaw, move[3]; int pinch;} keys_column[KEYS_COLUMNS] = {     // degrees to the left, metres, ms after it is there
-    {-8.5, {0, 0, 0}, 800}, {-8.5, {0, 0, 0}, 0}, {-8.5, {0, 0, 0}, 200}, {-8.5, {0, 0.06, -0.05}, 800}};
+static const struct {double yaw, down, move[3]; int pinch;} keys_column[KEYS_COLUMNS] = {    // degrees to the left and down (first step), metres, ms after it is there
+    {-8.5, 19.5, {0, 0, 0}, 800}, {-8.5, 12, {0, -0.1, 0}, 800}, {-8.5, 27, {0, 0.1, 0}, 800}, {-8.5, 17, {0, 0, 0.1}, 800}};
 static inline int keys_step(uint64_t ns, int *ms) {     // -1: straight ahead; ms: since the step began
     const int at = (int)(ns / 1000000 % KEYS_ROUND) - KEYS_LEVEL;
     *ms = at % KEYS_STEP;
@@ -26,7 +26,7 @@ static inline void keys_pose(uint64_t ns, double q[4], double p[3]) {
     const int step = keys_step(ns, &ms);
     const double t = ms < 300 ? 0 : ms > KEYS_THERE ? 1 : (ms - 300) / (double)(KEYS_THERE - 300);
     const double yaw = step < 0 ? 0 : keys_column[step / KEYS_DOWN].yaw * M_PI / 360;
-    const double pitch = step < 0 ? 0 : -(13.5 + 0.5 * (step % KEYS_DOWN) + 6 * t * t * (3 - 2 * t)) * M_PI / 360;
+    const double pitch = step < 0 ? 0 : -(keys_column[step / KEYS_DOWN].down - 6 + 0.5 * (step % KEYS_DOWN) + 6 * t * t * (3 - 2 * t)) * M_PI / 360;
     q[0] = cos(yaw) * sin(pitch);
     q[1] = sin(yaw) * cos(pitch);
     q[2] = -sin(yaw) * sin(pitch);

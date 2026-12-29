@@ -595,6 +595,9 @@ void setPreferences() {
     // twice a second it looked anyway, and every picture in a window was gone for that one frame. RealityKit reads this as backboardd starts.
     prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.DepthMitigation.UseUserDefaultTweaking"), 1);
     prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.DepthMitigation.Enabled"), 0);
+    // Apple's shaders come ready made in an archive, ours are built when first needed, and until then RealityKit leaves out what they would draw:
+    // the first finger near a keyboard made all of it vanish. So it waits for them, about 70 ms each, once.
+    prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.compilePipelinesSynchronously"), 1);
 }
 // Does the keychain keep an item over a restart? wifid keeps the networks' passwords there, some of them in the system keychain. A made-up
 // item is looked for, then stored if it is missing.
