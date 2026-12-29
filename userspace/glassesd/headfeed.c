@@ -92,7 +92,8 @@ static void *feed(void *unused) {
     char args[1024] = "";
     size_t length = sizeof args - 1;
     const int told = !sysctlbyname("kern.bootargs", args, &length, NULL, 0);
-    const int sway = told && strstr(args, "head-sway=1") != NULL, made = told && strstr(args, "head-sway=2") != NULL;
+    const int sway = told && strstr(args, "head-sway=1") != NULL, keys = told && strstr(args, "head-sway=3") != NULL,
+              made = keys || (told && strstr(args, "head-sway=2") != NULL);
     // head-flat=1 (a comparison for the wearer): 15 seconds with the head's place, 15 without, the tracker working all the time.
     const int flat = told && strstr(args, "head-flat=1") != NULL;
     double share = 1;
@@ -107,7 +108,7 @@ static void *feed(void *unused) {
         atomic_thread_fence(memory_order_seq_cst);
         places->magic = AXRPUCK_PLACES_MAGIC;
     }
-    if (sway || made) say(made ? "the head is made up (test 2)" : "the head sways (test)");
+    if (sway || made) say(made ? "the head is made up (test 2 or 3)" : "the head sways (test)");
     int active = 0, own = 0;
     for (unsigned round = 0;; ++round) {
         if (!own && round % 64 == 0) own = eyesOf(&packet, 0);          // the glasses say it a moment after the start
@@ -124,8 +125,8 @@ static void *feed(void *unused) {
             }
             if (made) {
                 double q[4], later[3];
-                sway_pose(head.ns, head.q, head.now);
-                sway_pose(head.ns + 1000000, q, later);
+                (keys ? keys_pose : sway_pose)(head.ns, head.q, head.now);
+                (keys ? keys_pose : sway_pose)(head.ns + 1000000, q, later);
                 for (int i = 0; i < 3; ++i) {
                     head.speed[i] = (later[i] - head.now[i]) * 1e3;
                     head.p[i] = head.now[i];

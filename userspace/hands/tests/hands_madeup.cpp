@@ -3,6 +3,10 @@
 // open for eight seconds and turned over for eight, and pinches once in each: that is how visionOS's hand menu is used.
 #include "../hands_core.h"
 #include <cmath>
+#ifdef KEYS                             // KEYS=1, with the head of head-sway=3: one pinch in each of its steps
+                                        // KEYS=2: no pinch, the index finger goes out along the line of sight instead, through the keyboard and back
+#include "../../glassesd/headsway.h"
+#endif
 struct HandFinder {};
 HandFinder *hands_open(const std::string &, int, std::string &) {return new HandFinder;}
 void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, HandsResult &out) {
@@ -23,13 +27,26 @@ void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, Han
     const float along = pinch && ms > DRAW_AFTER ? 0.12f * std::sin(float(ms - DRAW_AFTER) / float(3000 - DRAW_AFTER) * 3.14159265f) : 0;
     const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.05f + along + x, -0.20f + up, -0.40f - up / 2}, {0, 0, 0, 1}, 0.008f};};
 #else
+#ifdef KEYS
+    const bool pinch = KEYS == 1 && keys_pinch(ns);
+#else
     const bool pinch = ns / 1000000 % 5000 < 200;
+#endif
     const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.10f + x, -0.20f + up, -0.40f - up / 2}, {0, 0, 0, 1}, 0.008f};};
 #endif
     put(HANDS_PALM, 0, 0.05f);
     put(HANDS_WRIST, 0, 0);
     for (int k = 0; k < 4; ++k) put(2 + k, -0.03f - 0.012f * float(k), 0.02f + 0.022f * float(k));
     for (int f = 0; f < 4; ++f) for (int k = 0; k < 5; ++k) put(6 + 5 * f + k, (-0.03f + 0.02f * float(f)) * (0.5f + 0.2f * float(k)), 0.03f + 0.035f * float(k));
+#if defined KEYS && KEYS == 2
+    int ms;
+    if (keys_step(ns, &ms) >= 0) {      // out for 600 ms, back for 600, from 25 cm to a metre
+        const float t = ms < KEYS_THERE + 200 || ms > KEYS_THERE + 1400 ? 0 : 1 - std::fabs(float(ms - KEYS_THERE - 800)) / 600, out = 0.25f + 0.75f * t;
+        const auto from = h.joint[HANDS_INDEX_TIP].p;
+        const float by[3] = {-from[0], -from[1], -out - from[2]};
+        for (auto &j : h.joint) for (int i = 0; i < 3; ++i) j.p[i] += by[i];
+    }
+#endif
 #ifndef STILL
     if (pinch) h.joint[HANDS_THUMB_TIP].p[0] = h.joint[HANDS_INDEX_TIP].p[0] + 0.01f, h.joint[HANDS_THUMB_TIP].p[1] = h.joint[HANDS_INDEX_TIP].p[1], h.joint[HANDS_THUMB_TIP].p[2] = h.joint[HANDS_INDEX_TIP].p[2];
 #else

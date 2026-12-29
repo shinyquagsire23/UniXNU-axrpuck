@@ -4,7 +4,35 @@
 #pragma once
 #include <math.h>
 #include <stdint.h>
-enum {SWAY_PHASES = 4};
+// head-sway=3: somebody types on the lower rows of a keyboard. 60 seconds straight ahead (time to open one), then four columns of steps of 2.5
+// seconds: in each the head comes down six degrees onto its target, 19.5 degrees down in the first step and half a one more in each, and rests there. The
+// made-up hand of userspace/hands (KEYS=1) pinches once in each step, sooner or later after that. In the last column the head has also moved.
+enum {SWAY_PHASES = 4, KEYS_LEVEL = 60000, KEYS_STEP = 2500, KEYS_DOWN = 14, KEYS_COLUMNS = 4, KEYS_THERE = 700,
+      KEYS_ROUND = KEYS_LEVEL + KEYS_STEP * KEYS_DOWN * KEYS_COLUMNS};
+static const struct {double yaw, move[3]; int pinch;} keys_column[KEYS_COLUMNS] = {     // degrees to the left, metres, ms after it is there
+    {-8.5, {0, 0, 0}, 800}, {-8.5, {0, 0, 0}, 0}, {-8.5, {0, 0, 0}, 200}, {-8.5, {0, 0.06, -0.05}, 800}};
+static inline int keys_step(uint64_t ns, int *ms) {     // -1: straight ahead; ms: since the step began
+    const int at = (int)(ns / 1000000 % KEYS_ROUND) - KEYS_LEVEL;
+    *ms = at % KEYS_STEP;
+    return at < 0 ? -1 : at / KEYS_STEP;
+}
+static inline int keys_pinch(uint64_t ns) {
+    int ms;
+    const int step = keys_step(ns, &ms), from = step < 0 ? 0 : KEYS_THERE + keys_column[step / KEYS_DOWN].pinch;
+    return step >= 0 && ms >= from && ms < from + 150;
+}
+static inline void keys_pose(uint64_t ns, double q[4], double p[3]) {
+    int ms;
+    const int step = keys_step(ns, &ms);
+    const double t = ms < 300 ? 0 : ms > KEYS_THERE ? 1 : (ms - 300) / (double)(KEYS_THERE - 300);
+    const double yaw = step < 0 ? 0 : keys_column[step / KEYS_DOWN].yaw * M_PI / 360;
+    const double pitch = step < 0 ? 0 : -(13.5 + 0.5 * (step % KEYS_DOWN) + 6 * t * t * (3 - 2 * t)) * M_PI / 360;
+    q[0] = cos(yaw) * sin(pitch);
+    q[1] = sin(yaw) * cos(pitch);
+    q[2] = -sin(yaw) * sin(pitch);
+    q[3] = cos(yaw) * cos(pitch);
+    for (int i = 0; i < 3; ++i) p[i] = step < 0 ? 0 : keys_column[step / KEYS_DOWN].move[i];
+}
 #define SWAY_TURN 0.2       // radians either way
 #define SWAY_SIDE 0.05      // metres either way
 #define SWAY_HZ 1.5
