@@ -34,6 +34,7 @@
 	<key>com.apple.security.exception.files.absolute-path.read-only</key>
 	<array>
 		<string>/private/var/mobile/Library/Caches/puck-hands.shm</string>
+		<string>/private/var/mobile/Library/Caches/puck-head.shm</string>
 	</array>
 	<key>com.apple.security.exception.files.absolute-path.read-write</key>
 	<array>

@@ -149,7 +149,7 @@ void finish(const char *why) {
     say("connection over after %llu s: %s", (now() - gSession->began) / 1000000000, why);
     pressButtons(0);
     if (gSession->connection) nw_connection_cancel(gSession->connection);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), gQueue, ^{exit(1);});  // a new process starts clean
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), gQueue, ^{_exit(1);});     // a new process starts clean. exit() once took a minute, with the trackers' threads still running
 }
 void send(const wire::Bytes &data) {
     if (data.empty() || gSession->over) return;
@@ -576,6 +576,9 @@ void prefer(CFStringRef domain, CFStringRef key, int number) {
     id value = CFBridgingRelease(CFPreferencesCopyValue(key, domain, user, kCFPreferencesAnyHost));
     say("preference %s: %s, %s", ((__bridge NSString *)key).UTF8String, kept ? "set" : "refused", [value description].UTF8String ?: "none");
 }
+#ifndef LATE_SHADERS                     // LATE=1 sh build.sh: a comparison, never for the default image
+#define LATE_SHADERS 0
+#endif
 void setPreferences() {
     // The volume buttons turn visionOS's Crown (AxrpuckButtonSteps.h). Its dial display ignores the first 70 steps of a turn, or its first
     // second, in case the Crown was only brushed; a press is meant, and has 27. RealityNotifications reads this at every turn.
@@ -597,7 +600,7 @@ void setPreferences() {
     prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.DepthMitigation.Enabled"), 0);
     // Apple's shaders come ready made in an archive, ours are built when first needed, and until then RealityKit leaves out what they would draw:
     // the first finger near a keyboard made all of it vanish. So it waits for them, about 70 ms each, once.
-    prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.compilePipelinesSynchronously"), 1);
+    prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.compilePipelinesSynchronously"), LATE_SHADERS ? 0 : 1);
 }
 // Does the keychain keep an item over a restart? wifid keeps the networks' passwords there, some of them in the system keychain. A made-up
 // item is looked for, then stored if it is missing.

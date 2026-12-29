@@ -1,5 +1,7 @@
-// What an app gets from ARKit on the puck: support, permission, session, hands. Shown in its window, so that a picture of the screen tells.
+// What an app gets from ARKit on the puck: support, permission, session, hands, the head. Shown in its window, so that a picture of the screen
+// tells, and in the log (./puck.sh logs Probe).
 import ARKit
+import os
 import RealityKit
 import SwiftUI
 
@@ -13,7 +15,41 @@ import SwiftUI
     @ObservationIgnored let hand = HandTrackingProvider()
     @ObservationIgnored let world = WorldTrackingProvider()
     @ObservationIgnored var updates = 0
-    func say(_ text: String) {lines.append(text)}
+    @ObservationIgnored let log = Logger(subsystem: "org.unixnu.puck.probe", category: "probe")
+    func say(_ text: String) {
+        lines.append(text)
+        log.error("probe: \(text, privacy: .public)")
+    }
+
+    // As an app with its own drawing asks: for the moment its picture will be lit, 72 times a second. The place should be the head's height
+    // above the floor and near 0 in x and z after opening; looking left turns +, up nods +.
+    func watchHead() async {
+        var asked = 0, known = 0, last = CACurrentMediaTime(), slowest = 0.0, spent = 0.0, first: SIMD4<Float>?
+        while true {
+            let now = CACurrentMediaTime()
+            let pose = world.queryDeviceAnchor(atTimestamp: now + 0.03)
+            let took = CACurrentMediaTime() - now
+            asked += 1
+            spent += took
+            slowest = max(slowest, took)
+            if let pose, pose.isTracked {
+                known += 1
+                let m = pose.originFromAnchorTransform, at = m.columns.3, back = m.columns.2
+                if first == nil {
+                    first = at
+                    say("head: first at " + String(format: "%.2f %.2f %.2f", at.x, at.y, at.z))
+                }
+                if now - last > 0.5 || known == 1 {
+                    head = String(format: "at %.2f %.2f %.2f, turned %.0f, nods %.0f", at.x, at.y, at.z, atan2(back.x, back.z) * 57.29578, -asin(max(-1, min(1, back.y))) * 57.29578)
+                }
+            } else {head = "unknown, provider \(world.state)"}
+            if now - last > 2 {
+                log.error("probe: head \(self.head, privacy: .public); \(known) of \(asked) known, \(spent / Double(asked) * 1e6, format: .fixed(precision: 0)) us each, slowest \(slowest * 1e6, format: .fixed(precision: 0))")
+                (asked, known, last, slowest, spent) = (0, 0, now, 0, 0)
+            }
+            try? await Task.sleep(for: .milliseconds(14))
+        }
+    }
 
     func run() async {
         say("hands supported \(HandTrackingProvider.isSupported), world \(WorldTrackingProvider.isSupported)")
@@ -41,13 +77,7 @@ import SwiftUI
                 say("\(name): running, state \(provider.state)")
             } catch {say("\(name): \(error)")}
         }
-        while true {
-            if let pose = world.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) {
-                let at = pose.originFromAnchorTransform.columns.3
-                head = "tracked \(pose.isTracked) at " + String(format: "%.2f %.2f %.2f", at.x, at.y, at.z)
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        await watchHead()
     }
 }
 struct Panel: View {

@@ -51,3 +51,20 @@ static inline void sway_pose(uint64_t ns, double q[4], double p[3]) {
     }
     if (phase == 2) p[0] = SWAY_SIDE * wave;
 }
+// head-sway=4: somebody looks down into the lap and up again, every five seconds, further each time: 25, 40, 55 and 70 degrees, the eyes round the
+// neck. Nothing that hangs before the wearer may be seen while the head is down.
+enum {NOD_ROUND = 5000, NOD_ANGLES = 4};
+static inline double nod_down(uint64_t ns) {     // degrees
+    const int at = (int)(ns / 1000000 % NOD_ROUND), step = (int)(ns / 1000000 / NOD_ROUND % NOD_ANGLES);
+    const double t = at < 1500 ? 0 : at < 2000 ? (at - 1500) / 500.0 : at < 4000 ? 1 : at < 4500 ? (4500 - at) / 500.0 : 0;
+    return (25 + 15 * step) * t * t * (3 - 2 * t);
+}
+static inline void nod_pose(uint64_t ns, double q[4], double p[3]) {
+    const double pitch = -nod_down(ns) * M_PI / 180;
+    q[0] = sin(pitch / 2);
+    q[1] = q[2] = 0;
+    q[3] = cos(pitch / 2);
+    p[0] = 0;
+    p[1] = 0.1 * sin(pitch);                // the eyes 10 cm before the joint
+    p[2] = 0.1 * (1 - cos(pitch));
+}

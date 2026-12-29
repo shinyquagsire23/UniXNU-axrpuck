@@ -1,6 +1,6 @@
-// Stands in for Apple's arkitd, which needs a camera processor this board lacks: gives apps the hands glassesd found (handspace.h). Apple's
-// own ARKitDaemon.framework does the talking (connections, permission, the shared-memory channel); this is its owner and the source of its
-// data. For every other ARKit service there is a Nobody, who takes the connection and knows nothing: a client whose connection is refused
+// Stands in for Apple's arkitd, which needs a camera processor this board lacks: gives apps the hands glassesd found (handspace.h) and
+// the place of the head (headspace.h). Apple's own ARKitDaemon.framework does the talking (connections, permission, the shared-memory channel);
+// this is its owner and the source of its data. For every other ARKit service there is a Nobody, who takes the connection and knows nothing: a client whose connection is refused
 // takes that for a restart of arkitd and tries again at once, forever, and one left without an answer waits.
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
@@ -8,11 +8,13 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "answer.h"
 #include "arhand.h"
 #include "handspace.h"
+#include "headspace.h"
 
 extern id objc_loadWeakRetained(void *place) __attribute__((ns_returns_retained));
 
@@ -33,6 +35,7 @@ static void (*setArm)(void *hand, int joint, const simd_float4x4 *parentFromJoin
 static void (*setJointSure)(void *finger, int joint, float sure);
 static void *(*reserve)(id channel, uint32_t type, size_t size, size_t align);
 static void (*commit)(id channel, void *message);
+static bool (*closed)(id channel), (*receive)(id channel, uint32_t patience, void **message, size_t *size, uint32_t *type);
 
 static bool findFunctions(void) {
     const struct {void *place; const char *name;} all[] = {
@@ -43,6 +46,7 @@ static bool findFunctions(void) {
         {&setWristSure, "ARHandSetWristConfidence"}, {&setHealth, "ARHandSetTrackingHealthScore"}, {&setArmSure, "ARHandSetForearmConfidenceByType"},
         {&setArm, "ARHandSetForearmJointTransformByType"}, {&setJoint, "ARFingerSetJointTransformByIndex"}, {&setJointSure, "ARFingerSetJointConfidenceByIndex"},
         {&reserve, "channel_reserve_aligned_message"}, {&commit, "channel_commit_message"},
+        {&closed, "channel_rt_poll_closed"}, {&receive, "channel_rt_receive_message"},
     };
     bool good = true;
     for (size_t i = 0; i < sizeof all / sizeof *all; ++i) {
@@ -143,16 +147,23 @@ static void fillMessage(void *message, const struct HandSpaceData *data, uint64_
 // Between a connection and Apple's service: tells once what is asked of it.
 @interface Watch : NSProxy
 @end
-@implementation Watch {id _service; NSString *_name; NSMutableSet *_told;}
-- (instancetype)initWithService:(id)service name:(NSString *)name {_service = service; _name = name; _told = [NSMutableSet new]; return self;}
+@implementation Watch {id _service; NSString *_name; NSMutableSet *_told; Class _base;}
+// base: the service only does what this class above it can do. What it has of its own needs an algorithm that is not here, and would leave whoever
+// asks without an answer: it is answered like a Nobody does. Nil for a service that can do everything.
+- (instancetype)initWithService:(id)service name:(NSString *)name only:(Class)base {
+    _service = service; _name = name; _told = [NSMutableSet new]; _base = base;
+    return self;
+}
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {return [_service methodSignatureForSelector:selector];}
 - (BOOL)respondsToSelector:(SEL)selector {return [_service respondsToSelector:selector];}
 - (void)forwardInvocation:(NSInvocation *)call {
     NSString *const what = NSStringFromSelector(call.selector);
     bool told;
     @synchronized (_told) {told = [_told containsObject:what]; [_told addObject:what];}
-    if (!told) say([NSString stringWithFormat:@"%@ is asked to %@", _name, what]);
-    [call invokeWithTarget:_service];
+    const bool can = !_base || class_getInstanceMethod(_base, call.selector);
+    if (!told) say([NSString stringWithFormat:@"%@ is asked to %@%s", _name, what, can ? "" : ", which nobody can here"]);
+    if (can) [call invokeWithTarget:_service];
+    else answer(call);
 }
 @end
 
@@ -179,27 +190,93 @@ struct Writer {void *channel, *dispatchChannel; _Atomic bool authorized, dataAll
 enum {kFirstWriter = 24, kMeasured = 0, kMoved = 1, kUpdates = 4};
 static_assert(sizeof(struct Writer) == 40, "ARRTWriter");
 
+// Where the head is. An app's WorldTrackingProvider asks Apple's prediction service, through a channel of its own and waiting for the answer
+// (ARCPredictorGetPoseWithOutputs); the service's thread calls this for each question, and Apple's version asks a predictor that computes in the
+// camera processor. NO ends the thread: the channel is closed. _predictorAuth: permission, in front, data allowed.
+static struct HeadSpace *_Atomic theHead;           // never unmapped: these threads read it at any time
+static _Atomic uint64_t asked, known;
+static Ivar askingChannel, askingRight;
+static BOOL answerWhereTheHeadIs(id self, SEL selector) {
+    (void)selector;
+    id const channel = object_getIvar(self, askingChannel);
+    if (!channel || closed(channel)) return NO;
+    void *question = NULL;
+    size_t size = 0;
+    uint32_t type = 0;
+    if (!receive(channel, UINT32_MAX /* for ever */, &question, &size, &type) || type != HEAD_ASKED || size != sizeof(double)) return YES;
+    double seconds;
+    memcpy(&seconds, question, sizeof seconds);
+    const _Atomic bool *const right = (const _Atomic bool *)((const char *)(__bridge void *)self + ivar_getOffset(askingRight));
+    struct HeadAnswer *const slot = reserve(channel, HEAD_ANSWERED, sizeof *slot, 8);
+    if (!slot) return YES;
+    struct HeadAnswer a;                            // the slot may be aligned to 8 only
+    head_answer(theHead, seconds, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), right[0] && right[1] && right[2], &a);
+    memcpy(slot, &a, sizeof a);
+    commit(channel, slot);
+    ++asked;
+    known += a.status == HEAD_TRACKED;
+    return YES;
+}
+static bool answerForTheHead(void) {
+    const Class c = NSClassFromString(@"ARPredictorDaemonService");
+    const Method m = c ? class_getInstanceMethod(c, NSSelectorFromString(@"_receiveMessage")) : NULL;
+    askingChannel = c ? class_getInstanceVariable(c, "_query_channel") : NULL;
+    askingRight = c ? class_getInstanceVariable(c, "_predictorAuth") : NULL;
+    if (!m || !askingChannel || !askingRight || !reserve || !commit || !closed || !receive || !NSClassFromString(@"ARWorldTrackingDaemonService")) return false;
+    method_setImplementation(m, (IMP)answerWhereTheHeadIs);
+    return true;
+}
+// The newest memory of glassesd's: a glassesd started anew has a new file.
+static void findTheHead(void) {
+    static dispatch_once_t once;
+    static NSObject *lock;
+    dispatch_once(&once, ^{lock = [NSObject new];});
+    @synchronized (lock) {
+        static ino_t have;
+        static uint64_t last;
+        static bool told;
+        const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (last && now - last < NSEC_PER_SEC) return;
+        last = now;
+        const int file = open(HEADSPACE_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        struct stat st;
+        const bool there = file >= 0 && !fstat(file, &st) && st.st_size >= (off_t)sizeof(struct HeadSpace);
+        if (!there && !told) {told = true; say([NSString stringWithFormat:@"no memory of the head's yet: %s", file < 0 ? strerror(errno) : "too small"]);}
+        if (there && (!theHead || st.st_ino != have)) {
+            struct HeadSpace *const memory = mmap(NULL, sizeof *memory, PROT_READ, MAP_SHARED, file, 0);
+            if (memory != MAP_FAILED && memory->magic == HEADSPACE_MAGIC && memory->size == sizeof *memory) {
+                theHead = memory;
+                have = st.st_ino;
+                say(@"the head's memory is there");
+            } else if (memory != MAP_FAILED) munmap(memory, sizeof *memory);
+        }
+        if (file >= 0) close(file);
+    }
+}
+
 @interface Services : NSObject <NSXPCListenerDelegate>
 @end
 static const char kReady;         // set on a service that has its first place
+static const char kSerial;        // the number of the place that it has
 
 @implementation Services {
     NSMutableArray<NSXPCListener *> *_listeners;
     NSMutableDictionary<NSValue *, NSString *> *_names;
     NSMutableSet *_running;                 // every service with a connection
     NSMutableArray *_hands;                 // those that want hands
+    NSMutableArray *_placed;                // those, and the ones that want the head: each app is told where its own space is
     NSMutableDictionary<NSString *, Class> *_kinds;
     unsigned _nobodies;
     ptrdiff_t _writers;
     struct HandSpace *_space;
     uint64_t _number, _sent[2], _last;
     int _quiet;
-    bool _told;
+    bool _told, _head;
     void *_message;
     dispatch_source_t _tick;
 }
 - (void)start {
-    _listeners = [NSMutableArray new]; _names = [NSMutableDictionary new]; _running = [NSMutableSet new]; _hands = [NSMutableArray new]; _kinds = [NSMutableDictionary new];
+    _listeners = [NSMutableArray new]; _names = [NSMutableDictionary new]; _running = [NSMutableSet new]; _hands = [NSMutableArray new]; _placed = [NSMutableArray new]; _kinds = [NSMutableDictionary new];
     const bool framework = dlopen("/System/Library/PrivateFrameworks/ARKitDaemon.framework/ARKitDaemon", RTLD_NOW) != NULL;
     const Class hands = NSClassFromString(@"ARHandTrackingDaemonService");
     const Ivar data = hands ? class_getInstanceVariable(hands, "_data") : NULL;
@@ -208,6 +285,7 @@ static const char kReady;         // set on a service that has its first place
         _writers = ivar_getOffset(data) + kFirstWriter;
         _message = calloc(1, messageSize());
     }
+    _head = framework && answerForTheHead();
     listenToTCC();
     unsigned total = 0;
     Class *const classes = objc_copyClassList(&total);
@@ -228,8 +306,8 @@ static const char kReady;         // set on a service that has its first place
         [_listeners addObject:listener];
     }
     for (NSXPCListener *listener in _listeners) [listener resume];
-    say([NSString stringWithFormat:@"started, built " __TIME__ ", pid %d uid %d, %lu services (%lu known), hands %s", getpid(), getuid(), (unsigned long)_listeners.count, (unsigned long)_kinds.count, _message ? "yes" : "no"]);
-    if (!_message) return;
+    say([NSString stringWithFormat:@"started, built " __TIME__ ", pid %d uid %d, %lu services (%lu known), hands %s, head %s", getpid(), getuid(), (unsigned long)_listeners.count, (unsigned long)_kinds.count, _message ? "yes" : "no", _head ? "yes" : "no"]);
+    if (!_message && !_head) return;
     _tick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
     dispatch_source_set_timer(_tick, DISPATCH_TIME_NOW, NSEC_PER_SEC / 90, NSEC_PER_MSEC);
     dispatch_source_set_event_handler(_tick, ^{@autoreleasepool {[self tick];}});
@@ -238,7 +316,13 @@ static const char kReady;         // set on a service that has its first place
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
     NSString *const name = _names[[NSValue valueWithNonretainedObject:listener]], *const last = name.pathExtension;
     const Class kind = _kinds[name];
-    const bool real = _message && ([last isEqual:@"handTracking"] || [last isEqual:@"authorization"]);
+    uint32_t flags = 0;
+    csops(connection.processIdentifier, 0, &flags, sizeof flags);
+    const bool system = flags & 0x4000000;
+    // The head only for apps. visionOS's own programs know it from the simulated headset and ask this service for other things (backboardd: where
+    // it may put apps' spaces, travel mode), which nobody here can do; to them it stays absent, as before.
+    const bool world = [last isEqual:@"worldTracking"], head = _head && !system && (world || [last isEqual:@"prediction"]);
+    const bool real = head || (_message && ([last isEqual:@"handTracking"] || [last isEqual:@"authorization"]));
     id const service = real ? [[kind alloc] initWithConnection:connection] : nil;
     if (!service) {
         NSXPCInterface *const interface = [kind respondsToSelector:@selector(controlInterface)] ? [kind controlInterface] :
@@ -259,20 +343,38 @@ static const char kReady;         // set on a service that has its first place
     [service setDataSource:self];
     [service setDelegate:self];
     @synchronized (self) {[_running addObject:service];}
-    uint32_t flags = 0;
-    csops(connection.processIdentifier, 0, &flags, sizeof flags);
     say([NSString stringWithFormat:@"%@ for %@ (pid %d%s), permission %llu", last, [service clientProcessName], connection.processIdentifier,
-         flags & 0x4000000 ? ", part of the system" : "", [service respondsToSelector:@selector(authorizationStatus)] ? [service authorizationStatus] : 99]);
-    connection.exportedObject = [[Watch alloc] initWithService:service name:[NSString stringWithFormat:@"%@ %d", last, connection.processIdentifier]];
+         system ? ", part of the system" : "", [service respondsToSelector:@selector(authorizationStatus)] ? [service authorizationStatus] : 99]);
+    connection.exportedObject = [[Watch alloc] initWithService:service name:[NSString stringWithFormat:@"%@ %d", last, connection.processIdentifier]
+                                                              only:world ? NSClassFromString(@"ARDaemonService") : Nil];
     [connection resume];
     return YES;
 }
 - (struct Writer *)writer:(int)index of:(id)service {return (struct Writer *)((char *)(__bridge void *)service + _writers) + index;}
 
+// Where each app's space is, and every 10 s how the questions went.
+- (void)tickHead:(NSArray *)services {
+    findTheHead();
+    const struct HeadSpace *const head = theHead;
+    axrpuck_origin_t origin[AXRPUCK_ORIGINS];
+    if (head && axrpuck_origins_read(&head->origins, origin)) [self placeAll:services from:origin];
+    static uint64_t last;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - last < 10 * NSEC_PER_SEC || !asked) return;
+    last = now;
+    struct HeadSample h;
+    const bool there = head && headspace_at(head, now, now, &h);
+    const uint64_t all = atomic_exchange(&asked, 0), good = atomic_exchange(&known, 0);
+    say([NSString stringWithFormat:@"the head was asked for %llu times, known %llu times; %@", all, good,
+         there ? [NSString stringWithFormat:@"now at %.2f %.2f %.2f", h.p[0], h.p[1], h.p[2]] : @"now unknown"]);
+}
+
 // Ninety times a second, as on Apple's hardware: glassesd has moved the hands on to this moment.
 - (void)tick {
-    NSArray *services;
-    @synchronized (self) {services = _hands.count ? _hands.copy : nil;}
+    NSArray *services, *placed;
+    @synchronized (self) {services = _hands.count ? _hands.copy : nil; placed = _placed.count ? _placed.copy : nil;}
+    if (!placed) return;
+    if (_head) [self tickHead:placed];
     if (!services) return;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!_space && now - _last > NSEC_PER_SEC) {
@@ -296,7 +398,7 @@ static const char kReady;         // set on a service that has its first place
         _last = 0;
         return;
     }
-    [self placeAll:services from:data.origin];
+    if (!theHead) [self placeAll:services from:data.origin];        // a glassesd from before it told the head's place
     if ((int64_t)(now - data.ns) > 100 * (int64_t)NSEC_PER_MSEC) {data.ns = now; data.hand[0].tracked = data.hand[1].tracked = 0;}
     _quiet = data.hand[0].tracked || data.hand[1].tracked ? 0 : _quiet + 1;
     if (_quiet > 10 && _quiet % 90) return;                 // "no hands" now and then, for whoever comes later
@@ -329,9 +431,22 @@ static const float kStanding = 1.6f;
     [service setDaemonWorldOrigin:[[NSClassFromString(@"ARWorldOrigin") alloc] initWithAnchorID:nil anchorTransform:place] completion:^{}];
     if (origin) say([NSString stringWithFormat:@"the space of %@ is at %.2f %.2f %.2f", [service clientProcessName], place.columns[3].x, place.columns[3].y, place.columns[3].z]);
 }
+// The first one: where backboardd has already put the app's space, or a guess. An app may put things down where its first answer says it is.
+- (void)placeFirst:(id)service {
+    findTheHead();
+    const struct HeadSpace *const head = theHead;
+    axrpuck_origin_t origin[AXRPUCK_ORIGINS];
+    const int pid = [service clientProcessIdentifier];
+    if (head && axrpuck_origins_read(&head->origins, origin)) for (int i = 0; i < AXRPUCK_ORIGINS; ++i) {
+        if (!origin[i].serial || origin[i].pid != pid) continue;
+        objc_setAssociatedObject(service, &kSerial, @(origin[i].serial), OBJC_ASSOCIATION_RETAIN);
+        [self place:service from:&origin[i]];
+        return;
+    }
+    [self place:service from:NULL];
+}
 // The newest place for each service, when there is a new one.
 - (void)placeAll:(NSArray *)services from:(const axrpuck_origin_t *)origins {
-    static const char kSerial;
     for (id service in services) {
         const int pid = [service clientProcessIdentifier];
         for (int i = 0; i < AXRPUCK_ORIGINS; ++i) {
@@ -356,7 +471,12 @@ static const float kStanding = 1.6f;
 // ARDaemonServiceDelegate
 - (void)serviceDidStart:(id)service {
     const bool hands = [service class] == NSClassFromString(@"ARHandTrackingDaemonService");
-    @synchronized (self) {if (hands && ![_hands containsObject:service]) [_hands addObject:service];}
+    // Only the ones for apps get here for the other two.
+    const bool head = [service class] == NSClassFromString(@"ARPredictorDaemonService") || [service class] == NSClassFromString(@"ARWorldTrackingDaemonService");
+    @synchronized (self) {
+        if (hands && ![_hands containsObject:service]) [_hands addObject:service];
+        if ((hands || head) && ![_placed containsObject:service]) [_placed addObject:service];
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [[service clientService] serviceConfiguredWithError:nil];   // only now is it running for the app
         if ([service requiresChannelSetup]) [service beginRTChannelCreation];
@@ -364,17 +484,18 @@ static const float kStanding = 1.6f;
         // Apple's daemon withdraws the data from apps in the background; here an app has it while it runs.
         // An app gets data when it runs in front (state 3; 4 is the background), we allow it, and it knows where its origin is in the room. In this order: to an app that
         // is not allowed data the origin is not even sent (ARDaemonService sendMessageToClient:droppedMessage:).
-        if (hands) {
+        // The prediction service opens its channel at the second of these.
+        if (hands || head) {
             [service setClientProcessForTaskState:[[NSClassFromString(@"ARProcessMonitorStateUpdate") alloc] initWithARProcessTaskState:3]
                             withCompletionHandler:^{}];
             [service setDataAccessAllowed:YES];
-            [self place:service from:NULL];
+            [self placeFirst:service];
             objc_setAssociatedObject(service, &kReady, @YES, OBJC_ASSOCIATION_RETAIN);
         }
-        if (hands) say([NSString stringWithFormat:@"%@ started, permission %llu", [service clientProcessName], [service authorizationStatus]]);
+        if (hands || head) say([NSString stringWithFormat:@"%@ started %@, permission %llu", [service clientProcessName], [[service class] serviceName].pathExtension, [service authorizationStatus]]);
     });
 }
-- (void)ended:(id)service {@synchronized (self) {[_running removeObject:service]; [_hands removeObject:service];}}
+- (void)ended:(id)service {@synchronized (self) {[_running removeObject:service]; [_hands removeObject:service]; [_placed removeObject:service];}}
 - (void)serviceDidInvalidate:(id)service {[self ended:service];}
 - (void)serviceDidInterrupt:(id)service {[self ended:service];}
 - (void)serviceNeedsAlgorithmUpdate:(id)service withCompletionHandler:(void (^)(id))done {(void)service; if (done) done(nil);}

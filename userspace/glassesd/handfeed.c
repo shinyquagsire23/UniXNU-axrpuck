@@ -148,7 +148,7 @@ static struct HandSpace *makeSpace(void) {
     return s;
 }
 // backboardd writes it with the first app that has a space of its own; it is made anew with each backboardd.
-static void readOrigins(uint64_t now, axrpuck_origin_t out[AXRPUCK_ORIGINS]) {
+void handFeedOrigins(uint64_t now, axrpuck_origin_t out[AXRPUCK_ORIGINS]) {
     static const axrpuck_origins_t *from;
     static uint64_t looked;
     static ino_t file;
@@ -244,7 +244,7 @@ void handFeedHead(uint64_t ns, const double q[4], const double p[3], vphone_open
     }
     if (space && now - given >= 7000000) {              // apps look 90 times a second
         hand_space(&world, &r, now, &room);
-        readOrigins(now, room.origin);
+        handFeedOrigins(now, room.origin);
         if (page) {
             axrpuck_knuckles_hand_t knuckles[2];
             hand_knuckles(&room, knuckles);

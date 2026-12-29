@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include "../../xr/VPhoneVisionOSXRPacket.h"
 #include "../../xr/AxrpuckPlaces.h"
+#include "../arkit/headspace.h"
 #include "calibration.h"
 #include "handfeed.h"
 #include "headfeed.h"
@@ -37,6 +38,36 @@ static vphone_openxr_shm_t *openMemory(void) {
     return map == MAP_FAILED ? NULL : map;
 }
 
+// For apps that ask ARKit where the head is (../arkit): where it was at each moment, and where their own spaces are.
+static void tellApps(uint64_t ns, const double q[4], const double place[3], const double speed[3]) {
+    static struct HeadSpace *space;
+    static bool made;
+    static uint64_t looked;
+    static axrpuck_origin_t origin[AXRPUCK_ORIGINS];
+    if (!made) {
+        made = true;
+        unlink(HEADSPACE_PATH);                         // the last run's
+        const int fd = open(HEADSPACE_PATH, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        void *const map = fd < 0 || fchmod(fd, 0644) || ftruncate(fd, sizeof *space) ? MAP_FAILED : mmap(NULL, sizeof *space, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (fd >= 0) close(fd);
+        if (map == MAP_FAILED) say("no memory for the head's place in apps");
+        else {
+            space = map;
+            space->size = sizeof *space;
+            atomic_thread_fence(memory_order_seq_cst);
+            space->magic = HEADSPACE_MAGIC;
+        }
+    }
+    if (!space) return;
+    struct HeadSample s = {.ns = ns};
+    for (int i = 0; i < 4; ++i) s.q[i] = (float)q[i];
+    for (int i = 0; i < 3; ++i) {s.p[i] = (float)place[i]; s.speed[i] = (float)speed[i];}
+    headspace_write(space, &s);
+    if (ns - looked < 10000000) return;
+    looked = ns;
+    handFeedOrigins(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), origin);
+    headspace_origins(space, origin);
+}
 static void bringLog(void) {
     const int fd = open(VPHONE_OPENXR_HOOK_LOG_PATH, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return;
@@ -93,7 +124,8 @@ static void *feed(void *unused) {
     size_t length = sizeof args - 1;
     const int told = !sysctlbyname("kern.bootargs", args, &length, NULL, 0);
     const int sway = told && strstr(args, "head-sway=1") != NULL, keys = told && strstr(args, "head-sway=3") != NULL,
-              made = keys || (told && strstr(args, "head-sway=2") != NULL);
+              nods = told && strstr(args, "head-sway=4") != NULL, made = keys || nods || (told && strstr(args, "head-sway=2") != NULL);
+    void (*const pose)(uint64_t, double[4], double[3]) = nods ? nod_pose : keys ? keys_pose : sway_pose;
     // head-flat=1 (a comparison for the wearer): 15 seconds with the head's place, 15 without, the tracker working all the time.
     const int flat = told && strstr(args, "head-flat=1") != NULL;
     double share = 1;
@@ -108,8 +140,9 @@ static void *feed(void *unused) {
         atomic_thread_fence(memory_order_seq_cst);
         places->magic = AXRPUCK_PLACES_MAGIC;
     }
-    if (sway || made) say(made ? "the head is made up (test 2 or 3)" : "the head sways (test)");
+    if (sway || made) say(made ? "the head is made up (test 2 to 4)" : "the head sways (test)");
     int active = 0, own = 0;
+    uint64_t lastGood = 0;
     for (unsigned round = 0;; ++round) {
         if (!own && round % 64 == 0) own = eyesOf(&packet, 0);          // the glasses say it a moment after the start
         struct {double q[4]; uint64_t ns; double p[3], now[3], speed[3];} head;   // p: the place when a picture drawn now is lit
@@ -125,8 +158,8 @@ static void *feed(void *unused) {
             }
             if (made) {
                 double q[4], later[3];
-                (keys ? keys_pose : sway_pose)(head.ns, head.q, head.now);
-                (keys ? keys_pose : sway_pose)(head.ns + 1000000, q, later);
+                pose(head.ns, head.q, head.now);
+                pose(head.ns + 1000000, q, later);
                 for (int i = 0; i < 3; ++i) {
                     head.speed[i] = (later[i] - head.now[i]) * 1e3;
                     head.p[i] = head.now[i];
@@ -150,15 +183,18 @@ static void *feed(void *unused) {
             for (int i = 0; i < 3; ++i) packet.head_pos[i] = (float)head.p[i];   // zero until the cameras track
             if (places) axrpuck_places_write(places, head.ns, packet.head_pos, head.now, head.speed);    // first: a picture for this pose asks for it
             handFeedHead(head.ns, head.q, head.now, &packet, memory);
+            tellApps(head.ns, head.q, head.now, head.speed);
             vphone_openxr_shm_write(memory, &packet);
         }
-        if (good != active) {
+        // Without a pose visionOS's head looks straight ahead, and what hangs there jumps into view: not for one failed question.
+        if (good) lastGood = now;
+        if (good != active && (good || now - lastGood > 500000000)) {
             active = good;
             if (memory && !good) vphone_openxr_shm_clear_active(memory);
             say(good ? "the head's pose reaches visionOS" : "no head pose");
         }
         if (round % 512 == 0) bringLog();
-        usleep(good ? 2000 : 20000);
+        usleep(good || active ? 2000 : 20000);
     }
 }
 

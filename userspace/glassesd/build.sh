@@ -30,7 +30,7 @@ if [ -f ../../out/slam/out/xros/libslam.a ]; then
   xcrun clang -target arm64-apple-xros27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -std=gnu11 -c slamfeed.c -o out/slamfeed.o
   SLAM="out/slamfeed.o ../../out/slam/out/xros/libslam.a -Wl,-dead_strip"
 else echo "no camera tracker: built without 6DoF" >&2; fi
-xcrun clang++ -target arm64-apple-xros27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -std=c++17 ${SLAM:+-DWITH_SLAM} -x objective-c++ -fobjc-arc glassesd.mm roomfeed.mm \
+xcrun clang++ -target arm64-apple-xros27.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -std=c++17 ${SLAM:+-DWITH_SLAM} ${LATE:+-DLATE_SHADERS=1} -x objective-c++ -fobjc-arc glassesd.mm roomfeed.mm \
   -x c++ -fno-objc-arc calibration.cpp -x none out/headfeed.o out/camcheck.o out/handfeed.o out/roompage.o $SLAM \
   -framework Foundation -framework Network -framework Security -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework IOSurface -o out/tools/mtmergeprops
 cat > out/entitlements.plist <<'PL'
