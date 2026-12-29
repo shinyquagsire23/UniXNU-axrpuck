@@ -285,6 +285,7 @@ next_action = ["Play media in an app; report the output latency."]
 evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
   { kind = "source", reference = "package/AxrpuckDpAudio.cpp", result = "DisplayPort playback through the ADSP: 48000 frames/s for nine minutes, no stall; the test tone was heard on the monitor and visionOS's own sound was recorded from the port." },
+  { kind = "source", reference = "hal/AxrpuckAudio/AxrpuckAudioPlugin.m", result = "12 dB of make-up gain instead of 18, which was a little loud in the glasses (the user's wish)" },
 ]
 
 [[area]]
