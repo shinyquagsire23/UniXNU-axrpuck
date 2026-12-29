@@ -101,7 +101,9 @@ AxrpuckHeadTrack gHead;
 // The factory's values for these glasses: gCalibration is the completions' own, gNewCalibration waits for them like gResult below.
 AxrpuckCalibration gCalibration = AXRPUCK_CALIBRATION_DEFAULT, gNewCalibration;
 uint32_t gCalibrationCount, gCalibrationTaken;
-struct Published {double q[4]; uint64_t ns; double p[3], v[3], ahead[3];} gPublished;   // ahead: the place for visionOS
+// ahead: the place for visionOS. The newest is number gPublishCount, and three older ones stay as they are: a reader never waits for the writer. One
+// that gave up after a few tries left visionOS without a head for a picture, about once a minute.
+struct Published {double q[4]; uint64_t ns; double p[3], v[3], ahead[3];} gPublished[4];
 uint32_t gLagUs;                    // from a picture's pose to its light, averaged
 // Its place (AxrpuckHeadPlace.h). The newest result waits in gResult for the next sample; its count is odd while it is written.
 AxrpuckPlace gPlace;
@@ -146,15 +148,14 @@ void track(const uint8_t *sample) {
     for (unsigned i = 0; i < 4; ++i) m.q[i] = float(gHead.q[i]);
     for (unsigned i = 0; i < 3; ++i) m.p[i] = float(ahead[i]);
     __atomic_store_n(&gMomentCount, gMomentCount + 1, __ATOMIC_RELEASE);
-    const uint32_t count = gPublishCount;
-    __atomic_store_n(&gPublishCount, count + 1, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    memcpy(gPublished.q, gHead.q, sizeof gPublished.q);
-    gPublished.ns = le64(sample);
-    memcpy(gPublished.p, p, sizeof p);
-    memcpy(gPublished.v, v, sizeof v);
-    memcpy(gPublished.ahead, ahead, sizeof ahead);
-    __atomic_store_n(&gPublishCount, count + 2, __ATOMIC_RELEASE);
+    const uint32_t count = gPublishCount + 1 ? gPublishCount + 1 : 4;       // 0: nothing yet
+    Published &head = gPublished[count % 4];
+    memcpy(head.q, gHead.q, sizeof head.q);
+    head.ns = le64(sample);
+    memcpy(head.p, p, sizeof p);
+    memcpy(head.v, v, sizeof v);
+    memcpy(head.ahead, ahead, sizeof ahead);
+    __atomic_store_n(&gPublishCount, count, __ATOMIC_RELEASE);
 }
 
 // The last samples for the tracking program; written by the IMU completions alone.
@@ -745,10 +746,9 @@ static int glassesHeadNow(double q[4], uint64_t *ns, double p[3], double v[3], d
     for (unsigned i = 0; i < 8; ++i) {
         const uint32_t count = __atomic_load_n(&gPublishCount, __ATOMIC_ACQUIRE);
         if (!count) return false;
-        if (count & 1) continue;
-        const Published head = gPublished;
+        const Published head = gPublished[count % 4];
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&gPublishCount, __ATOMIC_RELAXED) != count) continue;
+        if (__atomic_load_n(&gPublishCount, __ATOMIC_RELAXED) - count > 2) continue;    // 3 ms passed while it was copied
         memcpy(q, head.q, sizeof head.q);
         *ns = head.ns;
         if (p) memcpy(p, head.p, sizeof head.p);
