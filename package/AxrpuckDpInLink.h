@@ -49,7 +49,7 @@ static inline unsigned dpin_source(unsigned source, uint32_t port, uint32_t ms) 
 #define DPIN_LOG_READ 0x18u
 #define DPIN_LOG_BYTES 0x2000u
 static inline uint32_t dpin_log_line(const char **at, const char *end, uint64_t *last, const char **text) {
-    static const char tag[] = "[DPFIX]";
+    static const char tags[3][8] = {"[DPFIX]", "VDM:", "PAN "};
     while (*at < end && **at) {
         const char *p = *at, *found = 0;
         uint64_t time = 0;
@@ -62,19 +62,24 @@ static inline uint32_t dpin_log_line(const char **at, const char *end, uint64_t 
                 time = time << 4 | digit;
             }
         for (; p < end && *p && *p != '\n' && *p != '\r'; ++p) {
-            uint32_t i = 0;
-            while (!found && i < sizeof tag - 1 && p + i < end && p[i] == tag[i]) ++i;
-            if (!found && i == sizeof tag - 1) found = p + i;
+            for (uint32_t t = 0; t < 3 && !found; ++t) {
+                uint32_t i = 0;
+                while (tags[t][i] && p + i < end && p[i] == tags[t][i]) ++i;
+                if (!tags[t][i]) found = p;
+            }
         }
         *at = p < end && *p ? p + 1 : p;
-        if (!found || found == p || (time && time <= *last)) continue;
+        if (!found || (time && time <= *last)) continue;
         if (time) *last = time;
         *text = found;
         return (uint32_t)(p - found);
     }
     return 0;
 }
-/* What the port's alternate mode owner is told: an idle report is acknowledged for port | 0x80, everything else is about port 1 itself. */
+/* What the port's alternate mode owner is told, each with the port's number. The DSP sends no further report until the last one is acknowledged
+ * or about 30 s have passed, and refuses a number over 3: port | 0x80, sent up to v631, is only Linux's own name for the client. With it the
+ * second choice of a Switch 2, two lanes, was reported when the console had long given up. */
+#define DPIN_PORT 1u
 #define DPIN_PAN_ACK 0x11u
 #define DPIN_ATTENTION 0x13u
 

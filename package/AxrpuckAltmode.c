@@ -310,14 +310,14 @@ static void log_receive(void *context, const uint8_t *data, uint32_t length)
         uint32_t i = 0;
         for (; i < n && i + 1 < sizeof line; ++i) line[i] = text[i] >= ' ' && text[i] < 127 ? text[i] : '.';
         line[i] = 0;
-        printf("axrpuck port log: %llu%s\n", gLogLast, line);
+        printf("axrpuck port log: %llu %s\n", gLogLast, line);
     }
 }
 void axrpuck_altmode_dpin_look(void)
 {
     static uint32_t calls;
-    if (++calls % 4 == 0) __atomic_store_n(&gUcLook, 1u, __ATOMIC_RELEASE);
-    if (!gLogUp || (gLogAsked && ++gLogAsked < 20)) return;
+    if (++calls % 10 == 0) __atomic_store_n(&gUcLook, 1u, __ATOMIC_RELEASE);
+    if (!gLogUp || (gLogAsked && ++gLogAsked < 50)) return;
     uint8_t m[16] = {0};
     put32(m + 0, DPIN_LOG_OWNER);
     put32(m + 4, TYPE_REQ_RESP);

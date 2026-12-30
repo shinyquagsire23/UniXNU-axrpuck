@@ -165,13 +165,16 @@ int main(void) {
     assert(dpin_source(DPIN_SWITCH2, console, 99999) == DPIN_SWITCH2 && dpin_source(DPIN_SWITCH2, known, 4000) == DPIN_SWITCH2);
     assert(dpin_source(DPIN_SWITCH2, known, 5000) == DPIN_COMPUTER && dpin_source(DPIN_SWITCH2, 0, 99999) == DPIN_SWITCH2);
     /* The port manager's log: only lines about the input, each once. */
-    static const char text[] = "0x0000000000000010:Info: f: battery 5\n0x00000000000000A1:Info: pe_x: [DPFIX] one=1\r\n0xa0:[DPFIX] old\nplain [DPFIX]\n0xb2:[DPFIX] cut";
+    static const char text[] = "0x0000000000000010:Info: f: battery 5\n0x00000000000000A1:Info: pe_x: [DPFIX] one=1\r\n0xa0:[DPFIX] old\n0xb0:Info: g: VDM:DP: x\n0xb2:PAN cut";
     const char *at = text, *line = 0; uint64_t last = 0;
-    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 6 && !memcmp(line, " one=1", 6) && last == 0xa1);
-    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 4 && !memcmp(line, " cut", 4) && last == 0xb2);
+    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 13 && !memcmp(line, "[DPFIX] one=1", 13) && last == 0xa1);
+    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 9 && !memcmp(line, "VDM:DP: x", 9) && last == 0xb0);
+    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 7 && !memcmp(line, "PAN cut", 7) && last == 0xb2);
     assert(!dpin_log_line(&at, text + sizeof text, &last, &line));
     at = text;
     assert(!dpin_log_line(&at, text + sizeof text, &last, &line));
+    /* What the DSP takes: a port's number, no flag. */
+    assert(DPIN_PORT == 1 && DPIN_PAN_ACK == 0x11 && DPIN_ATTENTION == 0x13);
     camera();
     puts("check-dpin-host: ok");
     return 0;

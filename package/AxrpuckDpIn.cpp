@@ -126,7 +126,7 @@ void detach(bool acknowledge) {
     gLast = {};
     muxWrite(DPIN_MUX_MODE, dpin_mux_mode(0, gFlip));
     hotPlug(false);
-    if (acknowledge) axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81);
+    if (acknowledge) axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT);
     gLanes = 0;
     power(false);
 }
@@ -136,20 +136,20 @@ void report(uint32_t value) {
     printf("axrpuck dpin: the port says dp %#x orientation %u mux %u: %u lanes\n", value & 0xff, (value >> 8) & 0xff, value >> 16, lanes);
     if (!lanes) {
         if (gLanes) detach(true);
-        else axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81);
+        else axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT);
         return;
     }
     // A Switch 2 takes four lanes first and two later. As in Android's driver the first choice stands, and the rest is only acknowledged: the two are
     // among the four, and a multiplexer turned under a source that is starting, with a second hot plug, left the console without a picture (v629).
-    if (gLanes) {axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81); return;}
+    if (gLanes) {axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT); return;}
     power(true);
     muxWrite(DPIN_MUX_MODE, dpin_mux_mode(lanes, gFlip));
     gLanes = lanes;
-    axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81);
+    axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT);
     IOSleep(kAttentionMs);
     if (!dpin_lanes(gReport)) return;                  // gone meanwhile; another choice of lanes changes nothing, see above
     hotPlug(true);
-    axrpuck_altmode_dpin(DPIN_ATTENTION, 1);
+    axrpuck_altmode_dpin(DPIN_ATTENTION, DPIN_PORT);
     printf("axrpuck dpin: hot plug raised\n");
 }
 [[noreturn]] void worker(void *, wait_result_t) {
@@ -198,7 +198,7 @@ void report(uint32_t value) {
             axrpuck_altmode_dpin_offer(on, source, was);
         }
         if (on && !gLast.width && ms >= nextAsk) {
-            nextAsk = ms + 250;
+            nextAsk = ms + 100;
             axrpuck_altmode_dpin_look();
         }
         if (on) {
