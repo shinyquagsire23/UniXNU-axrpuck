@@ -14,6 +14,8 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
 @MainActor @Observable final class Feed: NSObject {
     enum State: Equatable {case unavailable(Int32), waiting, connected, runs, unfit(Int, Int)}
     private(set) var state = State.waiting
+    private(set) var takes = false                        // the computer has taken our mouse and keyboard
+    @ObservationIgnored let remote = Remote()
     @ObservationIgnored let texture: LowLevelTexture?
     @ObservationIgnored private let queue: MTLCommandQueue?
     @ObservationIgnored private let unpack: MTLRenderPipelineState?
@@ -65,11 +67,15 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
             link = nil
             last = 0
             state = .waiting
+            take(false)
             sound?.stop()
             sound = nil
         }
     }
 
+    private func take(_ on: Bool) {
+        if on != takes {takes = on; remote.takes = on; say(on ? "the computer takes the mouse and keyboard" : "no mouse and keyboard")}
+    }
     private func set(_ new: State) {
         if new != state {state = new; say("\(new)")}
     }
@@ -77,13 +83,15 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
     @objc private func tick() {
         var view = AxrpuckDpInView(), size = MemoryLayout<AxrpuckDpInView>.size
         if sysctlbyname("kern.axrpuck_dpin", &view, &size, nil, 0) != 0 {return set(.unavailable(errno))}
-        guard view.magic == UInt32(AXRPUCK_DPIN_MAGIC), Int(view.bytes) == size, Int(view.row_bytes) == rowBytes else {return set(.unavailable(0))}
+        guard view.magic == UInt32(AXRPUCK_DPIN_MAGIC), Int(view.bytes) == size, size >= Int(AXRPUCK_DPIN_VIEW_OLD), Int(view.row_bytes) == rowBytes else {return set(.unavailable(0))}
         switch Int(view.state) {
         case Int(AXRPUCK_DPIN_RUNS): set(.runs)
         case Int(AXRPUCK_DPIN_UNFIT): set(.unfit(Int(view.width), Int(view.height)))
         case Int(AXRPUCK_DPIN_CONNECTED): set(.connected)
         default: set(.waiting)
         }
+        take(view.takes != 0)
+        remote.flush()
         let number = view.latest >> 2
         if view.latest != 0, view.address != 0, view.latest != last {
             if last != 0, number > last >> 2 {count.missed += Int(number - (last >> 2)) - 1}
@@ -197,6 +205,9 @@ struct ContentView: View {
     @AppStorage("curved") private var curved = false
     @Environment(\.scenePhase) private var phase
     @State private var controls = true            // the button and the window's bar; a tap on the screen shows and hides them, as with a film
+    @AppStorage("control") private var control = false     // the hands and keyboards are the computer's; then the buttons stay
+    @State private var typing = false
+    private var controlling: Bool {control && feed.takes && feed.state == .runs}
 
     private var words: (String, String, String)? {
         switch feed.state {
@@ -211,7 +222,9 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             ScreenView(feed: feed, curved: curved).opacity(feed.state == .runs ? 1 : 0)
-            if feed.state == .runs {
+            if controlling {
+                Pad(remote: feed.remote, curved: curved, typing: $typing).offset(z: 6)
+            } else if feed.state == .runs {
                 // Takes the taps and carries the pointer, which visionOS draws neither over an entity nor over a clear view.
                 Rectangle().fill(.black.opacity(0.01)).contentShape(.rect).onTapGesture {withAnimation {controls.toggle()}}.offset(z: 6)
             }
@@ -222,13 +235,23 @@ struct ContentView: View {
             }
         }
         .ornament(visibility: controls || feed.state != .runs ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
-            Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}
+            HStack(spacing: 10) {
+                Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}
+                if feed.takes, feed.state == .runs {
+                    Toggle(isOn: $control) {Label("Control the Computer", systemImage: "cursorarrow.rays")}
+                    if control {
+                        Toggle(isOn: $typing) {Label("Keyboard", systemImage: "keyboard")}
+                        Button {feed.remote.tap(0x29)} label: {Label("Escape", systemImage: "escape")}
+                    }
+                }
+            }
                 .toggleStyle(.button).labelStyle(.iconOnly)
                 .padding(10).glassBackgroundEffect().padding(.top, 12)
         }
+        .onChange(of: controlling) {_, now in if now {controls = true} else {typing = false}}
         .persistentSystemOverlays(controls || feed.state != .runs ? .automatic : .hidden)
-        .task(id: [controls, feed.state == .runs, curved]) {
-            guard controls, feed.state == .runs, (try? await Task.sleep(for: .seconds(8))) != nil else {return}
+        .task(id: [controls, feed.state == .runs, curved, controlling]) {
+            guard controls, !controlling, feed.state == .runs, (try? await Task.sleep(for: .seconds(8))) != nil else {return}
             withAnimation {controls = false}
         }
         .onChange(of: phase, initial: true) {_, now in feed.run(now != .background)}

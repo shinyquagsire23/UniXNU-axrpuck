@@ -14,6 +14,9 @@ visionOS has nothing of the kind, so the app is our own.
 - A tap on the screen shows and hides the button for the curved screen and the window's bar.
 - A Switch 2 wants its own dock. The kernel tells it from a computer by who feeds whom (`dpin_source`, `package/AxrpuckDpInLink.h`): a host that takes its power
   from the puck gets the port as a dock, for as long as it is plugged in. It is fed from the puck's battery.
-- Sound: 48 kHz stereo, played as the app's own (since v637; choose "AXR Puck" as the computer's sound output). Nothing goes back to the computer: its own
-  keyboard and mouse control it.
+- Sound: 48 kHz stereo, played as the app's own (since v637; choose "AXR Puck" as the computer's sound output).
+- Mouse and keyboard (`app/remote.swift`, from v640; not tried on the puck yet): while the input is on, the port's USB 2 side is also a mouse and a keyboard, and the button
+  with the arrow hands them to the hands. A short pinch clicks, a pinch held still and let go is a right click, one that moves at once scrolls, one held still and then
+  moved drags. The trackpad's pointer moves the computer's. A keyboard's keys go on as they are; the letters of visionOS's own keyboard are typed as on a US keyboard.
+  Only a program with this app's entitlement can send. `defaults`' "natural" (on) is for a computer that turns the wheel round, as a Mac does.
 - The program is on NativeMetal's list of the image (`puck_dpin NATIVE_METAL_WAIT_SHARED=1`).

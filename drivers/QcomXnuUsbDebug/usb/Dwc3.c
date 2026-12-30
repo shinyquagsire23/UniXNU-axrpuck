@@ -5,7 +5,8 @@
 #include "Dwc3.h"
 #include "Dwc3Regs.h"
 
-#define EP_COUNT 8u
+#define EP_COUNT 10u
+#define EP_VENDOR_COUNT 8u
 #define EP_LEGACY_COUNT 6u
 #define EP_NOTIFY 3u
 #define EP_OUT 4u
@@ -13,6 +14,9 @@
 /* Vendor bulk pair of the optional UXBK function: physical endpoint 6 = EP3 OUT, 7 = EP3 IN (FIFO 3). */
 #define EP_VOUT 6u
 #define EP_VIN 7u
+/* The optional mouse and keyboard: physical endpoint 9 = EP4 IN (FIFO 4). Its reports lie behind the TRBs. */
+#define EP_HID 9u
+#define HID_OFFSET (TRB_OFFSET + 2048u)
 #define EVENT_BYTES 4096u
 #define TRB_OFFSET 4096u
 #define BUFFER_OFFSET 8192u
@@ -58,6 +62,7 @@ struct dwc3 {
     uint8_t device_descriptor[18], super_descriptor[18], manufacturer[64], product[64], serial[64];
     /* Optional vendor function. ep_limit is 6 without it, so the CDC-only device never touches EP 6/7. */
     uint8_t vendor, ep_limit, interfaces;
+    uint8_t hid_able, hid_wanted, hid; /* the controller can; asked for; part of the present connection */
     uint32_t vendor_state, vendor_generation, vendor_fifo;
     struct vendor_xfer {
         uint8_t *cpu;
@@ -92,8 +97,8 @@ static const uint8_t other_hs[] = {CONFIG_BYTES(0, 2, 7)};
 static const uint8_t other_fs[] = {CONFIG_BYTES(64, 0, 7)};
 /* Composite form, only with DWC3_FEATURE_VENDOR_BULK: an IAD groups the unchanged CDC-ACM pair (interfaces 0-1)
  * and interface 2 is the vendor bulk function. 98 = 67 + IAD 8 + interface 9 + two endpoints 14. */
-#define VENDOR_CONFIG_BYTES(mpslo, mpshi, dtype) \
-    9, dtype, 98, 0, 3, 1, 0, 0x80, 50, \
+#define VENDOR_CONFIG_BYTES(mpslo, mpshi, dtype, total, count) \
+    9, dtype, total, 0, count, 1, 0, 0x80, 50, \
     8, 0x0b, 0, 2, 2, 2, 1, 0, \
     9, 4, 0, 0, 1, 2, 2, 1, 0, \
     5, 0x24, 0, 0x10, 1, \
@@ -107,12 +112,35 @@ static const uint8_t other_fs[] = {CONFIG_BYTES(64, 0, 7)};
     9, 4, 2, 0, 2, 0xff, 0x55, 0x42, 0, \
     7, 5, 0x03, 2, mpslo, mpshi, 0, \
     7, 5, 0x83, 2, mpslo, mpshi, 0
-static const uint8_t vconfig_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 2)};
-static const uint8_t vconfig_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 2)};
-static const uint8_t vother_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 7)};
-static const uint8_t vother_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 7)};
+static const uint8_t vconfig_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 2, 98, 3)};
+static const uint8_t vconfig_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 2, 98, 3)};
+static const uint8_t vother_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 7, 98, 3)};
+static const uint8_t vother_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 7, 98, 3)};
 static const uint8_t vqualifier[] = {10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0};
 _Static_assert(sizeof(vconfig_hs) == 98 && sizeof(config_hs) == 67, "configuration descriptor lengths");
+/* The optional mouse and keyboard: 98 + 25 bytes. */
+#define HID_REPORT_BYTES 166
+#define HID_FUNCTION \
+    9, 4, 3, 0, 1, 3, 0, 0, 0, \
+    9, 0x21, 0x11, 1, 33, 1, 0x22, HID_REPORT_BYTES, 0, \
+    7, 5, 0x84, 3, 16, 0, 4
+static const uint8_t hid_report[] = {
+    5, 1, 9, 2, 0xa1, 1, 0x85, 1, 9, 1, 0xa1, 0,                                          /* 1: mouse, absolute */
+    5, 9, 0x19, 1, 0x29, 3, 0x15, 0, 0x25, 1, 0x95, 3, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 5, 0x81, 3,
+    5, 1, 9, 0x30, 9, 0x31, 0x26, 0xff, 0x7f, 0x75, 16, 0x95, 2, 0x81, 2,
+    9, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 1, 0x81, 6, 5, 12, 10, 0x38, 2, 0x81, 6, 0xc0, 0xc0,
+    5, 1, 9, 6, 0xa1, 1, 0x85, 2, 5, 7,                                                   /* 2: keyboard */
+    0x19, 0xe0, 0x29, 0xe7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2, 0x95, 1, 0x75, 8, 0x81, 3,
+    0x19, 0, 0x29, 0xe7, 0x26, 0xe7, 0, 0x95, 6, 0x81, 0, 0xc0,
+    5, 1, 9, 2, 0xa1, 1, 0x85, 3, 9, 1, 0xa1, 0,                                          /* 3: mouse, relative */
+    5, 9, 0x19, 1, 0x29, 3, 0x15, 0, 0x25, 1, 0x95, 3, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 5, 0x81, 3,
+    5, 1, 9, 0x30, 9, 0x31, 0x16, 1, 0x80, 0x26, 0xff, 0x7f, 0x75, 16, 0x95, 2, 0x81, 6, 0xc0, 0xc0};
+_Static_assert(sizeof(hid_report) == HID_REPORT_BYTES, "report descriptor length");
+static const uint8_t hid_config_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 2, 123, 4), HID_FUNCTION};
+static const uint8_t hid_config_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 2, 123, 4), HID_FUNCTION};
+static const uint8_t hid_other_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 7, 123, 4), HID_FUNCTION};
+static const uint8_t hid_other_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 7, 123, 4), HID_FUNCTION};
+_Static_assert(sizeof(hid_config_hs) == 123, "configuration descriptor length");
 /* SuperSpeed: 1024-byte packets, a companion after every endpoint, power in units of 8 mA. */
 #define COMPANION(burst, interval) 6, 0x30, burst, 0, interval, 0
 #define SUPER_CDC_BYTES \
@@ -307,30 +335,34 @@ static int configure_ep(struct dwc3 *d, unsigned ep, unsigned type,
                   DWC3_DEPCFG_EP_NUMBER(ep);
     /* FIFO number is the USB IN endpoint number, not physical endpoint index. */
     if (ep & 1u) p0 |= DWC3_DEPCFG_FIFO_NUMBER(ep >> 1);
-    if (d->super_speed && ep >= EP_VOUT) p0 |= DWC3_DEPCFG_BURST_M1(SUPER_BURST - 1u);
-    if (type == DWC3_DEPCMD_TYPE_INTR) p1 |= DWC3_DEPCFG_BINTERVAL_M1(9);
+    if (d->super_speed && (ep == EP_VOUT || ep == EP_VIN)) p0 |= DWC3_DEPCFG_BURST_M1(SUPER_BURST - 1u);
+    if (type == DWC3_DEPCMD_TYPE_INTR) p1 |= DWC3_DEPCFG_BINTERVAL_M1(ep == EP_HID ? 3 : 9);
     if (how == CONFIGURE_MODIFY) p0 |= CONFIG_ACTION_MODIFY;
     if (ep_command(d, ep, DWC3_DEPCMD_SETEPCONFIG, p0, p1, 0)) return -4;
     if (how == CONFIGURE_FIRST && ep_command(d, ep, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) return -4;
     return 0;
 }
-static int transfer(struct dwc3 *d, unsigned ep, uint32_t type, unsigned bytes)
+/* One TRB for a buffer that is clean in memory. The TRB is cleaned last, then the command orders after both. */
+static int arm(struct dwc3 *d, unsigned ep, uint32_t type, uint64_t data_dma, uint32_t bytes)
 {
     struct dwc3_trb *t = trb(d, ep);
-    uint64_t data_dma = d->dma_device + BUFFER_OFFSET + ep * EP_BUFFER_BYTES;
     uint64_t trb_dma = d->dma_device + TRB_OFFSET + ep * 64u;
-    if (d->active[ep] || bytes > EP_BUFFER_BYTES) return -5;
     t->bpl = (uint32_t)data_dma;
     t->bph = (uint32_t)(data_dma >> 32);
     t->size = bytes;
     t->ctrl = type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST |
               DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC;
-    sync(d, buffer(d, ep), EP_BUFFER_BYTES, DWC3_TO_DEVICE);
     sync(d, t, 64, DWC3_TO_DEVICE);
     if (ep_command(d, ep, DWC3_DEPCMD_STARTTRANSFER,
                    (uint32_t)(trb_dma >> 32), (uint32_t)trb_dma, 0)) return -4;
     d->active[ep] = 1;
     return 0;
+}
+static int transfer(struct dwc3 *d, unsigned ep, uint32_t type, unsigned bytes)
+{
+    if (d->active[ep] || bytes > EP_BUFFER_BYTES) return -5;
+    sync(d, buffer(d, ep), EP_BUFFER_BYTES, DWC3_TO_DEVICE);
+    return arm(d, ep, type, d->dma_device + BUFFER_OFFSET + ep * EP_BUFFER_BYTES, bytes);
 }
 static int setup_phase(struct dwc3 *d)
 {
@@ -357,7 +389,8 @@ const void *dwc3_descriptor(const struct dwc3 *d, unsigned type, unsigned index,
                 p = d->vendor ? vconfig_ss : config_ss; n = d->vendor ? sizeof(vconfig_ss) : sizeof(config_ss);
                 break;
             }
-            if (d->vendor) { p = fs ? vconfig_fs : vconfig_hs; n = sizeof(vconfig_hs); }
+            if (d->hid) { p = fs ? hid_config_fs : hid_config_hs; n = sizeof(hid_config_hs); }
+            else if (d->vendor) { p = fs ? vconfig_fs : vconfig_hs; n = sizeof(vconfig_hs); }
             else { p = fs ? config_fs : config_hs; n = sizeof(config_hs); }
             break;
         case 6:
@@ -367,7 +400,8 @@ const void *dwc3_descriptor(const struct dwc3 *d, unsigned type, unsigned index,
             break;
         case 7:
             if (fs == 2) break;
-            if (d->vendor) { p = fs ? vother_hs : vother_fs; n = sizeof(vother_hs); }
+            if (d->hid) { p = fs ? hid_other_hs : hid_other_fs; n = sizeof(hid_other_hs); }
+            else if (d->vendor) { p = fs ? vother_hs : vother_fs; n = sizeof(vother_hs); }
             else { p = fs ? other_hs : other_fs; n = sizeof(other_hs); }
             break;
         case 15:
@@ -404,7 +438,7 @@ static int ep_known(const struct dwc3 *d, unsigned index)
 {
     /* USB endpoint addresses of this configuration (CLEAR_FEATURE / GET_STATUS). */
     return index == 0 || index == 0x81 || index == 2 || index == 0x82 ||
-           (d->vendor && (index == 3 || index == 0x83));
+           (d->vendor && (index == 3 || index == 0x83)) || (d->hid && index == 0x84);
 }
 static int set_configuration(struct dwc3 *d, unsigned value)
 {
@@ -418,9 +452,10 @@ static int set_configuration(struct dwc3 *d, unsigned value)
                   configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_AGAIN) ||
                   configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_AGAIN) ||
                   (d->vendor && (configure_ep(d, EP_VOUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_AGAIN) ||
-                                 configure_ep(d, EP_VIN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_AGAIN))))) return -4;
+                                 configure_ep(d, EP_VIN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_AGAIN))) ||
+                  (d->hid && configure_ep(d, EP_HID, DWC3_DEPCMD_TYPE_INTR, 16, CONFIGURE_AGAIN)))) return -4;
     wr(d, DWC3_DALEPENA, 3u | (value ? ((1u << EP_NOTIFY) | (1u << EP_OUT) | (1u << EP_IN) |
-                                       (d->vendor ? (1u << EP_VOUT) | (1u << EP_VIN) : 0u)) : 0u));
+                                       (d->vendor ? (1u << EP_VOUT) | (1u << EP_VIN) : 0u) | (d->hid ? 1u << EP_HID : 0u)) : 0u));
     return 0;
 }
 static int setup_request(struct dwc3 *d)
@@ -437,6 +472,13 @@ static int setup_request(struct dwc3 *d)
     if (s[0] == 0x80 && s[1] == 6) {
         reply = dwc3_descriptor(d, value >> 8, value & 255, d->super_speed ? 2 : d->full_speed, &n);
         ok = reply != 0;
+    } else if (d->hid && index == 3 && s[0] == 0x81 && s[1] == 6 && (value == 0x2100 || value == 0x2200)) {
+        reply = value == 0x2200 ? hid_report : hid_config_hs + 107; n = value == 0x2200 ? sizeof(hid_report) : 9; ok = 1;
+    } else if (d->hid && index == 3 && s[0] == 0x21 && s[1] == 10 && length == 0) {
+        ok = 1; /* SET_IDLE: a report comes when something changed, whatever the host asks for */
+    } else if (d->hid && index == 3 && s[0] == 0xa1 && s[1] == 1 && value >= 0x101 && value <= 0x103) {
+        zero(d->control_reply, 9); d->control_reply[0] = (uint8_t)value; /* GET_REPORT: nothing pressed */
+        reply = d->control_reply; n = value == 0x101 ? 8 : value == 0x102 ? 9 : 6; ok = 1;
     } else if ((s[0] == 0x80 || s[0] == 0x81 || s[0] == 0x82) && s[1] == 0 &&
                value == 0 && length == 2 && ((s[0] == 0x80 && index == 0) ||
                (s[0] == 0x81 && index < d->interfaces) ||
@@ -591,6 +633,8 @@ static int device_event(struct dwc3 *d, unsigned event)
         d->packet_size = d->super_speed ? 1024 : d->full_speed ? 64 : 512;
         d->control_packet = d->super_speed ? 512 : 64;
         d->data_transfers = 0;
+        d->hid = d->hid_able && d->hid_wanted && !d->super_speed;
+        if (d->vendor) d->interfaces = d->hid ? 4 : 3;
         if (configure_ep(d, 0, DWC3_DEPCMD_TYPE_CONTROL, d->control_packet, CONFIGURE_MODIFY) ||
             configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, d->control_packet, CONFIGURE_MODIFY) ||
             configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_MODIFY) ||
@@ -631,7 +675,7 @@ static int handle_event(struct dwc3 *d, uint32_t event)
     ep = (event >> 1) & 31u;
     type = (event >> 6) & 15u;
     status = (event >> 12) & 15u;
-    if (ep >= d->ep_limit || ep == 2) {
+    if (ep >= d->ep_limit || ep == 2 || ep == EP_VENDOR_COUNT) {
         trace(d, DWC3_TRACE_BAD_EVENT, event, 1); return 0;
     }
     if (ep < 2) {
@@ -639,11 +683,12 @@ static int handle_event(struct dwc3 *d, uint32_t event)
         if (type == DWC3_DEPEVT_XFERNOTREADY) d->ep0_not_ready++;
     }
     if (type == DWC3_DEPEVT_XFERCOMPLETE) {
-        if (ep >= (d->vendor ? EP_VOUT : EP_OUT)) d->data_transfers++;
+        if (ep >= (d->vendor ? EP_VOUT : EP_OUT) && ep != EP_HID) d->data_transfers++;
         if (!d->active[ep]) return 0;
         sync(d, trb(d, ep), 64, DWC3_FROM_DEVICE);
         residual = trb(d, ep)->size & DWC3_TRB_SIZE_MASK;
         d->active[ep] = 0;
+        if (ep == EP_HID) return 0; /* a report that failed is followed by the next one */
         if (ep >= EP_VOUT) return vendor_complete(d, ep, status, residual);
         if (status & DEPEVT_STATUS_BUSERR) return -8;
         if (ep < 2 && DWC3_TRB_SIZE_TRBSTS(trb(d, ep)->size) == DWC3_TRBSTS_SETUP_PENDING)
@@ -715,10 +760,10 @@ static int program(struct dwc3 *d, unsigned interrupts)
          DWC3_DEVTEN_CONNECTDONEEN | DWC3_DEVTEN_EVNTOVERFLOWEN | DWC3_DEVTEN_ERRTICERREN);
     if (ep_command(d, 0, DWC3_DEPCMD_DEPSTARTCFG, 0, 0, 0)) goto fail;
     for (ep = 0; ep < d->ep_limit; ep++) {
-        if (ep == 2) continue;
+        if (ep == 2 || ep == EP_VENDOR_COUNT) continue;
         unsigned type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
-                        ep == EP_NOTIFY ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-        unsigned mps = ep < 2 ? 64 : ep == EP_NOTIFY ? 16 : 512;
+                        ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
+        unsigned mps = ep < 2 ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : 512;
         if (configure_ep(d, ep, type, mps, CONFIGURE_FIRST)) goto fail;
     }
     wr(d, DWC3_DALEPENA, 3);
@@ -781,13 +826,15 @@ int dwc3_init_ex(void *context, size_t context_bytes,
          * Anything less keeps the exact CDC-only device rather than advertising endpoints that cannot move data. */
         fifo = DWC3_GTXFIFOSIZ_TXFDEF(rd(d, DWC3_GTXFIFOSIZ(3)));
         d->vendor_fifo = fifo;
-        if (total_eps < EP_COUNT || in_eps < 4 || total_eps - in_eps < 4)
+        if (total_eps < EP_VENDOR_COUNT || in_eps < 4 || total_eps - in_eps < 4)
             d->vendor_state = DWC3_VENDOR_NO_ENDPOINTS;
         else if (!fifo)
             d->vendor_state = DWC3_VENDOR_NO_FIFO;
         else {
             d->vendor_state = DWC3_VENDOR_ON;
-            d->vendor = 1; d->ep_limit = EP_COUNT; d->interfaces = 3;
+            d->vendor = 1; d->interfaces = 3;
+            d->hid_able = total_eps >= EP_COUNT && in_eps >= 5 && fifo_holds(d, 4, 16, 1);
+            d->ep_limit = d->hid_able ? EP_COUNT : EP_VENDOR_COUNT;
             /* Composite device class (IAD), bcdDevice 1.01 so a host never confuses it with the CDC-only device. */
             d->device_descriptor[4] = 0xef; d->device_descriptor[5] = 2; d->device_descriptor[6] = 1;
             d->device_descriptor[12] = 1;
@@ -872,15 +919,15 @@ int dwc3_recover(struct dwc3 *d)
     (void)ep_command(d, 0, DWC3_DEPCMD_DEPSTARTCFG, 0, 0, 0);
     /* The reconfiguration below abandons whatever a vendor transfer had armed. */
     if (d->vendor) {
-        d->active[EP_VOUT] = d->active[EP_VIN] = 0;
+        d->active[EP_VOUT] = d->active[EP_VIN] = d->active[EP_HID] = 0;
         vendor_reset(d);
     }
     for (ep = 0; ep < d->ep_limit; ep++) {
         unsigned type, mps;
-        if (ep == 2) continue;
+        if (ep == 2 || ep == EP_VENDOR_COUNT) continue;
         type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
-               ep == EP_NOTIFY ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-        mps = ep < 2 ? d->control_packet : ep == EP_NOTIFY ? 16 : d->super_speed ? 1024 : 512;
+               ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
+        mps = ep < 2 ? d->control_packet : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
         (void)configure_ep(d, ep, type, mps, CONFIGURE_FIRST);
     }
     wr(d, DWC3_DALEPENA, 3);
@@ -1020,8 +1067,6 @@ int dwc3_vendor_submit(struct dwc3 *d, unsigned in, void *cpu, uint64_t dma, uin
 {
     unsigned ep = in ? EP_VIN : EP_VOUT;
     struct vendor_xfer *x;
-    struct dwc3_trb *t;
-    uint64_t trb_dma;
     if (!d || !d->initialized || !d->running || d->failed || !d->vendor || !d->configured || !cpu ||
         d->active[ep] || !bytes || bytes > DWC3_VENDOR_MAX_BYTES || (dma & 3u) || ((uintptr_t)cpu & 3u) ||
         dma > UINT64_MAX - bytes) return -1;
@@ -1030,22 +1075,12 @@ int dwc3_vendor_submit(struct dwc3 *d, unsigned in, void *cpu, uint64_t dma, uin
     if (in ? (bytes % d->packet_size) == 0 : (bytes % d->packet_size) != 0) return -1;
     x = &d->vx[in ? 1 : 0];
     x->cpu = cpu; x->length = bytes; x->actual = 0; x->result = 0; x->done = 0;
-    t = trb(d, ep);
-    trb_dma = d->dma_device + TRB_OFFSET + ep * 64u;
-    t->bpl = (uint32_t)dma;
-    t->bph = (uint32_t)(dma >> 32);
-    t->size = bytes;
-    t->ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST |
-              DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC;
     /* Clean the whole buffer in both directions: an OUT buffer must hold no dirty line that a later eviction could
-     * write over the controller's data. The TRB is cleaned last, then the command orders after both. */
+     * write over the controller's data. */
     sync(d, cpu, bytes, DWC3_TO_DEVICE);
-    sync(d, t, 64, DWC3_TO_DEVICE);
-    if (ep_command(d, ep, DWC3_DEPCMD_STARTTRANSFER,
-                   (uint32_t)(trb_dma >> 32), (uint32_t)trb_dma, 0)) {
+    if (arm(d, ep, DWC3_TRBCTL_NORMAL, dma, bytes)) {
         x->cpu = 0; x->length = 0; return -4;
     }
-    d->active[ep] = 1;
     return 0;
 }
 int dwc3_vendor_cancel(struct dwc3 *d, unsigned in)
@@ -1069,4 +1104,18 @@ void dwc3_vendor_status(const struct dwc3 *d, struct dwc3_vendor_status *s)
     s->out_done = d->vx[0].done; s->in_done = d->vx[1].done;
     s->out_actual = d->vx[0].actual; s->in_actual = d->vx[1].actual;
     s->out_result = d->vx[0].result; s->in_result = d->vx[1].result;
+}
+
+/* The mouse and keyboard. The caller serializes these with dwc3_poll as well. */
+void dwc3_hid_offer(struct dwc3 *d, int on) { if (d && d->initialized) d->hid_wanted = on != 0; }
+int dwc3_hid_state(const struct dwc3 *d)
+{
+    return dwc3_configured(d) && d->hid ? d->active[EP_HID] ? 1 : 2 : 0;
+}
+int dwc3_hid_send(struct dwc3 *d, const void *report, size_t bytes)
+{
+    if (dwc3_hid_state(d) != 2 || !report || !bytes || bytes > DWC3_HID_MAX_BYTES) return -1;
+    copy(d->dma_cpu + HID_OFFSET, report, bytes);
+    sync(d, d->dma_cpu + HID_OFFSET, 64, DWC3_TO_DEVICE);
+    return arm(d, EP_HID, DWC3_TRBCTL_NORMAL, d->dma_device + HID_OFFSET, (uint32_t)bytes);
 }

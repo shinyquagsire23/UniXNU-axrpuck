@@ -56,6 +56,10 @@
  * Only the control opt-in may atomically install into this NULL global. */
 extern int (*PE_halt_restart)(unsigned int);
 
+#ifdef QUD_SMALL_CODE
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
+
 static uint8_t usb_dma[DWC3_DMA_BYTES] __attribute__((aligned(DWC3_DMA_ALIGNMENT)));
 static uint8_t usb_tables[QUSB_DOMAIN_PT_BYTES] __attribute__((aligned(PAGE_BYTES)));
 static uint8_t usb_context[NATIVE_CONTEXT_BYTES] __attribute__((aligned(DWC3_CONTEXT_ALIGNMENT)));
@@ -1138,7 +1142,36 @@ static int poll_owned_budget(unsigned int budget)
     }
     return 1;
 }
-static int poll_owned(void) { return poll_owned_budget(1); }
+/* The mouse and keyboard's reports, from one caller to the poll. */
+enum { HID_QUEUE = 32 };
+static struct { uint8_t bytes, report[DWC3_HID_MAX_BYTES - 1u]; } hid_queue[HID_QUEUE];
+static volatile uint32_t hid_head, hid_tail, hid_offered, hid_state;
+void qcom_usb_debug_hid_offer(int on) { __atomic_store_n(&hid_offered, on != 0, __ATOMIC_RELEASE); }
+int qcom_usb_debug_hid_ready(void) { return __atomic_load_n(&hid_state, __ATOMIC_ACQUIRE) != 0; }
+int qcom_usb_debug_hid_send(const void *report, size_t bytes)
+{
+    const uint32_t head = hid_head;
+    if (!report || !bytes || bytes > sizeof(hid_queue[0].report) || !qcom_usb_debug_hid_ready()) return -1;
+    if (head - __atomic_load_n(&hid_tail, __ATOMIC_ACQUIRE) >= HID_QUEUE) return 0;
+    bytes_copy(hid_queue[head % HID_QUEUE].report, report, bytes);
+    hid_queue[head % HID_QUEUE].bytes = (uint8_t)bytes;
+    __atomic_store_n(&hid_head, head + 1u, __ATOMIC_RELEASE);
+    return 1;
+}
+static void hid_owned(void)
+{
+    const uint32_t head = __atomic_load_n(&hid_head, __ATOMIC_ACQUIRE), tail = hid_tail, at = tail % HID_QUEUE;
+    int state;
+    dwc3_hid_offer(native.core, (int)__atomic_load_n(&hid_offered, __ATOMIC_ACQUIRE));
+    state = dwc3_hid_state(native.core);
+    __atomic_store_n(&hid_state, (uint32_t)state, __ATOMIC_RELEASE);
+    if (!state) __atomic_store_n(&hid_tail, head, __ATOMIC_RELEASE);
+    else if (state == 2 && head != tail) {
+        (void)dwc3_hid_send(native.core, hid_queue[at].report, hid_queue[at].bytes);
+        __atomic_store_n(&hid_tail, tail + 1u, __ATOMIC_RELEASE);
+    }
+}
+static int poll_owned(void) { return poll_owned_budget(hid_state ? 8u : 1u); }
 /* Link watchdog. After any physical re-attach of the data port (a cable replug, or the audio DSP's USB-C stack restarting
  * the port when UniXNU-axrpuck adsp=2 starts it) the host sees the device connect but no packet gets through (lab log 54).
  * Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops, for
@@ -1983,6 +2016,7 @@ void qcom_usb_debug_poll(void)
     int observed = 0;
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
     (void)poll_owned();
+    hid_owned();
     link_watch_owned();
     if (__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) &&
         native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
@@ -2206,3 +2240,6 @@ int qcom_usb_block_cancel(void)
     release(flags);
     return ret;
 }
+#ifdef QUD_SMALL_CODE
+#pragma clang attribute pop
+#endif

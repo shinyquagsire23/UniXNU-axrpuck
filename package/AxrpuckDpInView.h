@@ -1,11 +1,20 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* kern.axrpuck_dpin: what the DisplayPort input's app (userspace/dpin) reads for every picture. The input is on while somebody asks, and goes off
  * three seconds after the last question: an app that is closed, stopped or crashed needs to do nothing. The caller needs the entitlement
- * com.unixnu.puck.dpin: the pictures are another computer's screen. Shared with Swift; plain C. */
+ * com.unixnu.puck.dpin: the pictures are another computer's screen. Shared with Swift; plain C.
+ *
+ * Writing to it is the way back: one report of a mouse or keyboard (AXRPUCK_DPIN_…, below), which the machine at the other end of the cable gets
+ * over the same port's USB 2 lines. ENOTCONN: it has not taken them; ENOBUFS: too many at once, try again with the next picture. */
 #ifndef AXRPUCK_DPIN_VIEW_H
 #define AXRPUCK_DPIN_VIEW_H
 #include <stdint.h>
 enum {AXRPUCK_DPIN_MAGIC = 0x32495044};                /* "DPI2" */
+/* A report's first byte and its length. 1: buttons (1 left, 2 right, 4 middle), x and y from 0 to 32767 (16 bits each), wheel, sideways wheel
+ * (signed bytes). 2: modifiers, 0, up to six keys, as USB counts them. 3: buttons, x and y, signed 16 bits, relative. */
+enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2, AXRPUCK_DPIN_MOVE = 3};
+static inline uint32_t axrpuck_dpin_report_bytes(uint32_t report) {
+    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : report == AXRPUCK_DPIN_MOVE ? 6 : 0;
+}
 enum {
     AXRPUCK_DPIN_OFFERED = 1,                          /* the port offers the input; nobody sends */
     AXRPUCK_DPIN_CONNECTED = 2,                        /* a source has DisplayPort lanes, but there is no picture yet */
@@ -20,5 +29,7 @@ struct AxrpuckDpInView {
     uint32_t slot_bytes, slots, row_bytes;             /* the ring: U Y V Y, video range or full as the source sends it */
     uint64_t address;                                  /* of the ring in the caller's memory, for reading; 0: none yet */
     uint64_t sound;                                    /* the same for its sound (AxrpuckAudioRing.h); 0: none, or none yet */
+    uint32_t takes, unused;                            /* takes 1: the source has taken the mouse and the keyboard. Not there up to v639 */
 };
+enum {AXRPUCK_DPIN_VIEW_OLD = 56};                     /* bytes, up to v639 */
 #endif

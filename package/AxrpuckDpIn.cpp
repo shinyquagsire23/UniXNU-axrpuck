@@ -26,6 +26,9 @@
 
 extern "C" boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
 extern "C" void qcom_usb_debug_lanes_back(void) __attribute__((weak_import));
+extern "C" void qcom_usb_debug_hid_offer(int on) __attribute__((weak_import));
+extern "C" int qcom_usb_debug_hid_ready(void) __attribute__((weak_import));
+extern "C" int qcom_usb_debug_hid_send(const void *report, size_t bytes) __attribute__((weak_import));
 
 namespace {
 // TLMM pins of the device tree's lt7911uxc node.
@@ -208,6 +211,7 @@ void report(uint32_t value) {
                    axrpuck_pin_level(kReset), axrpuck_pin_level(kInterrupt), axrpuck_pin_level(k1v1), axrpuck_pin_level(k3v3));
             if (on) gFlip = (mode >> 5) & 1;           // as the boot firmware left it for USB
             else if (gLanes) detach(false);
+            if (qcom_usb_debug_hid_offer) qcom_usb_debug_hid_offer(int(on));     // with the reconnect that follows
             axrpuck_altmode_dpin_offer(on, source, was);
             offered = ms;
         }
@@ -278,6 +282,17 @@ static int dpinView SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!IOTaskHasEntitlement(current_task(), "com.unixnu.puck.dpin")) return EPERM;
     if (!gViewLock) return ENXIO;
+    if (req->newptr) {
+        uint8_t b[16];
+        if (!req->newlen || req->newlen > sizeof b) return EINVAL;
+        if (const int error = SYSCTL_IN(req, b, req->newlen)) return error;
+        if (axrpuck_dpin_report_bytes(b[0]) != req->newlen) return EINVAL;
+        if (!qcom_usb_debug_hid_send || !__atomic_load_n(&gWanted, __ATOMIC_ACQUIRE)) return ENOTCONN;
+        IOLockLock(gViewLock);
+        const int sent = qcom_usb_debug_hid_send(b, req->newlen);
+        IOLockUnlock(gViewLock);
+        return sent > 0 ? 0 : sent ? ENOTCONN : ENOBUFS;
+    }
     if (!req->oldptr) return SYSCTL_OUT(req, nullptr, sizeof(AxrpuckDpInView));
     __atomic_store_n(&gAskedNs, nowNs(), __ATOMIC_RELAXED);
     AxrpuckDpInView v = {};
@@ -289,6 +304,7 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     v.width = gLast.width;
     v.height = gLast.height;
     v.fps100 = gLast.fps100;
+    v.takes = qcom_usb_debug_hid_ready && qcom_usb_debug_hid_ready();
     v.slot_bytes = AXRPUCK_DPIN_SLOT;
     v.slots = AXRPUCK_DPIN_SLOTS;
     v.row_bytes = AXRPUCK_DPIN_WIDTH * 2;
@@ -307,7 +323,7 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     IOLockUnlock(gViewLock);
     return SYSCTL_OUT(req, &v, sizeof v);
 }
-SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, dpinView, "S", "");
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, dpinView, "S", "");
 
 extern "C" void axrpuck_dpin_start(void) {
     gViewLock = IOLockAlloc();

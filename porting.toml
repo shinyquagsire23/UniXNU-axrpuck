@@ -128,6 +128,7 @@ evidence = [
   { kind = "source", reference = "scripts/storage/grow.py", result = "Data made larger, 16 to 64 GiB (2026-12-28): resized in a copy on a Mac by macOS itself, the 932 changed blocks written from Android with area grow and read back. v587 starts from it, 5760 MiB written and read by a program without a wrong word, where 3.2 GB were free before; the partition table and the blocks beside the area unchanged." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "qcom_usb_debug_lanes_back: after the DisplayPort input gave the fast lanes back, the link was reconnected once and ran at 10 Gbit/s again 8 s after the app had closed (v624). A boot that fell back to high speed by itself, about one in ten, stays there." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/tests/test_superspeed.c", result = "The controller halts only when every event is acknowledged; the register model does so now, too, and the old stop routine fails in it as on the puck: in four of the last 40 logs before v628 the first plain reconnect of a boot was followed by off -3 at every attempt, down to USB 2." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The block bridge's descriptors and transfers are unchanged by the optional mouse and keyboard: tests/test_block.c passes as before." },
 ]
 
 [[area]]
@@ -180,6 +181,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDpInCamera.cpp", result = "A fault in the picture ring's IOMMU bank is cleared before each start and every 100 ms: with HUPCF off the bank refuses all later writes, which left four old pictures in turn on v637 after a cable was pulled. v639: a pulled Switch 2 left the same fault, it was cleared, and the Mac's receiver started after it." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "The DSP's choice of lanes is acknowledged at once on its own thread: with a Switch 2 9 and 13 ms gave a picture, 120 to 230 ms did not (six tries). v638 works with a Mac; not tried with the console yet." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "No question to the bridge for 5 s after the hot plug unless its interrupt pin moves: a question holds its processor for 0.2 s while a Switch 2 trains the link, and of five tries with a finished handshake (v637, v638) the three with a question gave no picture, the two without did. The late acknowledgement named above was not the cause. A pulled cable makes the port a computer's display again. v639, 2026-12-29: a Switch 2 on the first try, and a Steam Deck at once (user)." },
+  { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "Writing kern.axrpuck_dpin sends a report of a mouse or keyboard to the machine whose screen is shown, over the same port's USB 2 lines; offered with the reconnect that switches the input on. Host checks pass; built for v640, not run yet." },
 ]
 
 [[area]]
@@ -356,6 +358,7 @@ evidence = [
   { kind = "source", reference = "userspace/hands/pinch.h", result = "Pinches of fingers that stay far apart: how much closer they must come grows with the gap that is left. Replayed on the finger gaps of six real sessions with 753 pinches: 48 that never closed are gone, none of the 610 in which the fingers touched" },
   { kind = "source", reference = "userspace/arkit/headspace.h", result = "ARKit's world tracking for installed apps: WorldTrackingProvider runs and queryDeviceAnchor answers from glassesd's head pose. On 2026-12-29 the probe app read the head 1.60 m above its floor with 657 of 657 questions answered, and Dusklight's portal 525 of 525. Anchors, planes and maps are still missing." },
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input on 2026-12-29 (v624): a Mac's desktop in a window at 71.6 of 72 pictures a second, 0.6 ms of CPU time each; flat and curved; a tap shows and hides the controls. The pointer and taps need a layer in front that is drawn, if faintly." },
+  { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "Display Input turns pinches, the pointer, the wheel and keyboards into HID reports. Builds; not tried yet." },
 ]
 
 [[area]]
@@ -406,4 +409,5 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDpInLink.h", result = "The firmware recognises a Switch 2 by itself on the first plug (log of v632: NS auto-switch, NS2 UVDM done, lane choice 0xFF01A111); our own SET_SOURCEONLY with its reconnect interrupted that, so since v633 it is sent only after 8 s without a picture. Checked by scripts/check-dpin-host.py; the console has not been tried on v633 or later yet." },
   { kind = "source", reference = "package/AxrpuckDpInSound.cpp", result = "Sound of the DisplayPort input (v637, 2026-12-29): the bridge drives I2S clocks and data on lpi_i2s1 (audio pins 6 to 8; clock and word select high in half of all looks, data in a quarter during a tone: 16 bits in words of 32). The DSP records it as slave from interface type 3 (VA), number 0, line SD0, with clock 0x109, 100 periods of 10 ms a second without errors. A tone of -20 dBFS from a Mac arrived with peak 3277 of 32768, and a visionOS recording of the app has 500 Hz mostly left and 1 kHz right." },
   { kind = "source", reference = "package/AxrpuckAudioReach.h", result = "v634 to v636 recorded nothing because the driver cut the DSP's 80 byte answer to a read at 64 bytes and dropped it; package/tests/dpaudio_host.c now parses one of full length." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "A fourth interface, mouse and keyboard, is part of the gadget while the DisplayPort input is on (tests/test_hid.c). The adapter is built for size on this board (QUD_SMALL_CODE): room for kernel code went from 1148 to 30008 bytes with it." },
 ]

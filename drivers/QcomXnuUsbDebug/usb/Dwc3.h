@@ -153,6 +153,21 @@ int dwc3_vendor_submit(struct dwc3 *dev, unsigned int direction_in, void *cpu, u
 int dwc3_vendor_cancel(struct dwc3 *dev, unsigned int direction_in);
 void dwc3_vendor_status(const struct dwc3 *dev, struct dwc3_vendor_status *status);
 
+/* Optional mouse and keyboard (HID, interface 3, interrupt EP 0x84), for a host whose screen this device shows.
+ *
+ * Only next to the vendor function, at high or full speed, and with a fifth IN endpoint and its TX FIFO. dwc3_hid_offer takes effect with the
+ * next connection (CONNECTDONE), before the host reads any descriptor; without it nothing on the bus differs. There is no output or feature
+ * report. The reports, little endian, each with its number first:
+ *   1, 8 bytes: buttons, x and y (absolute, 0..32767), wheel, sideways wheel (signed, relative)
+ *   2, 9 bytes: modifiers, 0, six key usages
+ *   3, 6 bytes: buttons, x and y (signed, relative) */
+#define DWC3_HID_MAX_BYTES 16u
+void dwc3_hid_offer(struct dwc3 *dev, int on);
+/* 0: no host has taken it; 1: a report is on its way; 2: ready for one. */
+int dwc3_hid_state(const struct dwc3 *dev);
+/* Copies the report. Returns 0, -1 not ready or a bad length, -4 controller command failure. */
+int dwc3_hid_send(struct dwc3 *dev, const void *report, size_t bytes);
+
 /* Descriptor view for host conformance tests and the firmware USB backend.
  * type uses USB descriptor IDs; full_speed 0 is high speed, 1 full speed (bulk wMaxPacketSize 64), 2 SuperSpeed (1024). */
 const void *dwc3_descriptor(const struct dwc3 *dev, unsigned int type, unsigned int index,

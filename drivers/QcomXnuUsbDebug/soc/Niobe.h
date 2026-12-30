@@ -81,6 +81,9 @@
  * "super-speed-plus" and U1/U2 entry off (snps,dis-u1-entry-quirk, snps,dis-u2-entry-quirk) are the device tree's. */
 #define QUD_SUPERSPEED 1
 
+/* The kernel's code has about 1 KiB to spare on this board: the adapter is built for size. */
+#define QUD_SMALL_CODE 1
+
 /* PSCI SYSTEM_RESET (0x84000009) through SMC to Gunyah is qualified on this board: the axrpuck panic path
  * (niobe-panic-psci-reset.patch) issued it in xnu11b and xnu13-15 and ABL booted its default (Android) each time.
  * DRAM is not retained. No IMEM reason cell is written (the board hooks are compiled out on arm64e), so the

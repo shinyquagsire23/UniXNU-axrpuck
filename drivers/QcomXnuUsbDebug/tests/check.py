@@ -45,6 +45,10 @@ def main():
     exe = out / 'generic-block'
     run([host, *base, ROOT / 'tests/test_block.c', ROOT / 'usb/Dwc3.c', '-o', exe])
     checks['generic-block'] = run([exe])
+    # The optional mouse and keyboard: descriptors, class requests, reports, and nothing on the bus without the offer.
+    exe = out / 'generic-hid'
+    run([host, *base, ROOT / 'tests/test_hid.c', ROOT / 'usb/Dwc3.c', '-o', exe])
+    checks['generic-hid'] = run([exe])
     # The protocol header is shared with the C++ IOKit adapter: it must compile freestanding as C++ too.
     probe_cpp = out / 'uxbk-probe.cpp'
     probe_cpp.write_text('#include "include/UxbkProtocol.h"\nint f(unsigned char *b) { return (int)uxbk_request_encode(b, 2, 1, 0, 0, 1); }\n')

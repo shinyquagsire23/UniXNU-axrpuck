@@ -124,6 +124,12 @@ typedef int (*qcom_usb_pointer_handler)(uint64_t argument);
 /* The data port's fast lanes were lent out and are back: a link at high speed is reconnected once, at SuperSpeed. */
 void qcom_usb_debug_lanes_back(void);
 int qcom_usb_debug_register_pointer(qcom_usb_pointer_handler handler);
+/* A mouse and keyboard for the host (dwc3_hid_offer in usb/Dwc3.h has the reports). offer: part of the device from the next connection on, or
+ * no more; any thread. ready: a host has configured it. send: 1 queued, 0 the queue is full, -1 no host or a bad length; the caller serializes
+ * its calls. The queue goes out from the poll, a report each time, and is emptied when the host goes. */
+void qcom_usb_debug_hid_offer(int on);
+int qcom_usb_debug_hid_ready(void);
+int qcom_usb_debug_hid_send(const void *report, size_t bytes);
 /* The FRAME command: pictures of the display over the block bridge. Bits 63..32 the first frame's id, 15..8 how many frames (one after the
  * other), 7..0 the reduction (1: every pixel, 2: every second one, ... 8). Same rules and results as the pointer handler. */
 typedef int (*qcom_usb_frame_handler)(uint64_t argument);

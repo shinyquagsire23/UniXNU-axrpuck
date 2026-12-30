@@ -60,6 +60,12 @@ Pieces:
 * `iokit/QcomUsbBlock.cpp` is the IOBlockStorageDevice. It is built by the board's archive step together with a
   late-registered source `IOBlockStorageDevice`.
 
+## Mouse and keyboard (optional)
+
+`dwc3_hid_offer` adds interface 3 (HID, interrupt EP 0x84, FIFO 4) with an absolute mouse, a keyboard and a relative mouse, next to the block bridge
+and at high or full speed only. It takes effect with the next connection and is off until the board asks (`qcom_usb_debug_hid_offer`); nothing on the
+bus differs before. `tests/test_hid.c` covers descriptors, requests, reports and refusals. No host has seen it yet.
+
 The Mac side lives in the bring-up workspace at `tools/puck_usbdisk/`, together with the protocol description, run
 procedure and risks. `tests/test_block.c` covers the descriptors, the endpoints and the codec, and `tests/check.py`
 also runs the host self-test when that tool is present.
