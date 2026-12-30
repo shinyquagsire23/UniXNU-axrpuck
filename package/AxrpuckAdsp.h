@@ -47,6 +47,7 @@ int axrpuck_dpin_report(uint8_t dp, uint8_t orientation, uint8_t mux);
 void axrpuck_altmode_dpin(uint32_t command, uint32_t port);
 void axrpuck_altmode_dpin_offer(int on, unsigned source, unsigned last);
 uint32_t axrpuck_altmode_dpin_port(void);
+void axrpuck_altmode_dpin_look(void);                  /* reads the port's status and the port manager's log; may be called every 250 ms */
 void axrpuck_port0_reset(void);               /* AxrpuckAltmode.c: a hard reset of the display port's connector, like a replug (ucsi=1) */
 int axrpuck_dp_posing(void);                   /* AxrpuckDp.cpp: every frame carries a pose header */
 /* AxrpuckDp.cpp: when the glasses' last refresh started, how long one is in 1/65536, and how long before the next one the compositor's

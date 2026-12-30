@@ -156,7 +156,7 @@ void report(uint32_t value) {
     unsigned test = 0;
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
     uint32_t seen = 0, on = 0, again = 0, source = DPIN_COMPUTER, port = 0;
-    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0;
+    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0, nextAsk = 0;
     for (uint64_t ms = 0;; ms += 20) {
         if (test) {
             const uint64_t s = ms / 1000;
@@ -173,7 +173,11 @@ void report(uint32_t value) {
         if (on && wanted && sureBy && ms >= sureBy && again < 3) {
             printf("axrpuck dpin: lanes without a picture; again, %u\n", ++again);
             sureBy = 0;
-            wanted = 0;
+            if (!source) wanted = 0;
+            else {                                     // still a dock: only the reconnect
+                axrpuck_altmode_dpin_offer(true, source, source);
+                port = 0;
+            }
         }
         if (!on && wanted && offAt && ms < offAt + kPauseMs) wanted = 0;
         if (wanted != on) {
@@ -192,6 +196,10 @@ void report(uint32_t value) {
             if (on) gFlip = (mode >> 5) & 1;           // as the boot firmware left it for USB
             else if (gLanes) detach(false);
             axrpuck_altmode_dpin_offer(on, source, was);
+        }
+        if (on && !gLast.width && ms >= nextAsk) {
+            nextAsk = ms + 250;
+            axrpuck_altmode_dpin_look();
         }
         if (on) {
             const uint32_t now = axrpuck_altmode_dpin_port();

@@ -61,6 +61,7 @@ enum {UC_OFF, UC_COMMAND, UC_ACK, UC_IDLE};
 static int gUcsi, gUcState, gUcStep, gUcReads;
 static uint8_t gUcCommand, gUcArg;
 /* The DisplayPort input (AxrpuckDpIn.cpp) on connector 2: dpin_commands(). */
+static volatile uint32_t gUcLook;                                       /* that port's status is wanted, change or not */
 static volatile uint32_t gUcDpIn, gUcPort;                               /* and that port's status: dpin_source() */
 static uint32_t gUcPending, gUcNotifies, gUcChanged;                     /* connectors: status to read; change not acknowledged */
 static volatile uint32_t gUcResetPort0;                                 /* axrpuck_port0_reset asked for it */
@@ -156,6 +157,7 @@ static void ucsi_next(void)
             return;
         }
     }
+    if (gUcStep >= 3 && __atomic_exchange_n(&gUcLook, 0u, __ATOMIC_ACQ_REL)) gUcPending |= 1u << DPIN_CONNECTOR;
     switch (gUcStep++) {
     case 0: ucsi_issue(UCSI_SET_NOTIFICATION_ENABLE, 0); return;
     case 1: ucsi_issue(UCSI_GET_CAPABILITY, 0); return;
@@ -187,8 +189,13 @@ static void ucsi_cci(uint32_t cci, const uint8_t *structure)
             const uint8_t *in = structure + 16;
             const unsigned flags = (unsigned)(in[2] | in[3] << 8);
             __atomic_store_n(&gUcPort, flags | DPIN_PORT_KNOWN, __ATOMIC_RELEASE);
-            printf("axrpuck ucsi: data port: change %#x, %s, power %s mode %u, partner flags %#x type %u, request %#x\n", (unsigned)(in[0] | in[1] << 8),
-                   flags & 8 ? "connected" : "free", flags & 16 ? "out" : "in", flags & 7, (flags >> 5) & 0xff, flags >> 13, le32(in + 4));
+            static uint32_t shown[2];
+            const uint32_t change = (uint32_t)(in[0] | in[1] << 8), request = le32(in + 4);
+            if (change || shown[0] != flags || shown[1] != request)
+                printf("axrpuck ucsi: data port: change %#x, %s, power %s mode %u, partner flags %#x type %u, request %#x\n", (unsigned)change,
+                       flags & 8 ? "connected" : "free", flags & 16 ? "out" : "in", flags & 7, (flags >> 5) & 0xff, flags >> 13, request);
+            shown[0] = flags;
+            shown[1] = request;
         }
         if (structure) {
             for (unsigned i = 0; i < 16; ++i) {
@@ -285,6 +292,40 @@ void axrpuck_altmode_dpin_offer(int on, unsigned source, unsigned last) {
 }
 uint32_t axrpuck_altmode_dpin_port(void) {return __atomic_load_n(&gUcPort, __ATOMIC_ACQUIRE);}
 
+/* The port manager's log, only read and only while the input waits for a picture. */
+static AxrpuckAdspChannel *gLogChannel;
+static volatile uint32_t gLogUp, gLogAsked;
+static uint64_t gLogLast;
+static uint32_t gLogReplies;
+static void log_state(void *context, int up) {(void)context; gLogAsked = 0; gLogUp = (uint32_t)up; printf("axrpuck port log: channel %s\n", up ? "up" : "down");}
+static void log_receive(void *context, const uint8_t *data, uint32_t length)
+{
+    (void)context;
+    gLogAsked = 0;
+    if (length <= 12 || le32(data) != DPIN_LOG_OWNER || le32(data + 8) != DPIN_LOG_READ) return;
+    const char *at = (const char *)data + 12, *const end = (const char *)data + length, *text = NULL;
+    if (gLogReplies++ == 0) printf("axrpuck port log: first reply, %u bytes, %s\n", length, *at ? "with text" : "empty");
+    for (uint32_t n; (n = dpin_log_line(&at, end, &gLogLast, &text));) {
+        char line[128];
+        uint32_t i = 0;
+        for (; i < n && i + 1 < sizeof line; ++i) line[i] = text[i] >= ' ' && text[i] < 127 ? text[i] : '.';
+        line[i] = 0;
+        printf("axrpuck port log: %llu%s\n", gLogLast, line);
+    }
+}
+void axrpuck_altmode_dpin_look(void)
+{
+    static uint32_t calls;
+    if (++calls % 4 == 0) __atomic_store_n(&gUcLook, 1u, __ATOMIC_RELEASE);
+    if (!gLogUp || (gLogAsked && ++gLogAsked < 20)) return;
+    uint8_t m[16] = {0};
+    put32(m + 0, DPIN_LOG_OWNER);
+    put32(m + 4, TYPE_REQ_RESP);
+    put32(m + 8, DPIN_LOG_READ);
+    put32(m + 12, DPIN_LOG_BYTES);
+    gLogAsked = !axrpuck_adsp_send(gLogChannel, m, sizeof m);
+}
+
 void axrpuck_port0_reset(void) {__atomic_store_n(&gUcResetPort0, 1u, __ATOMIC_RELEASE);}
 
 volatile int32_t axrpuck_dp_state = -1;
@@ -364,6 +405,8 @@ void axrpuck_altmode_start(void)
     if (!PE_parse_boot_argn("ucsi", &gUcsi, sizeof gUcsi)) gUcsi = 0;
     if (gDelaySeconds) printf("axrpuck altmode: PAN_EN %s%d s after channel up\n", gDelaySeconds < 0 ? "never; " : "", gDelaySeconds);
     gChannel = axrpuck_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, NULL);
+    static const AxrpuckAdspClient logs = {log_state, log_receive};
+    if (gUcsi) gLogChannel = axrpuck_adsp_channel("PMIC_LOGS_ADSP_APPS", 12 + DPIN_LOG_BYTES + 52, 2, 0, &logs, NULL);
     axrpuck_battery_start();
     printf("axrpuck altmode: channel %s\n", gChannel ? "registered" : "refused");
 }
@@ -377,7 +420,7 @@ void axrpuck_altmode_report(void)
     }
     /* A connector change reported while idle: its status is read and acknowledged here, at most once a second (the PPM reports nothing
      * more about a change nobody acknowledged). A reset of the display port goes the same way. */
-    if (gUp && gUcsi && gUcState == UC_IDLE && gUcStep >= 2 && (gUcPending || __atomic_load_n(&gUcResetPort0, __ATOMIC_ACQUIRE) ||
+    if (gUp && gUcsi && gUcState == UC_IDLE && gUcStep >= 2 && (gUcPending || gUcLook || __atomic_load_n(&gUcResetPort0, __ATOMIC_ACQUIRE) ||
         (__atomic_load_n(&gUcDpIn, __ATOMIC_ACQUIRE) & DPIN_SEND_ANY))) {
         static uint64_t last;
         uint64_t since = 0;

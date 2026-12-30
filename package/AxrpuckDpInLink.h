@@ -42,6 +42,38 @@ static inline unsigned dpin_source(unsigned source, uint32_t port, uint32_t ms) 
     const int fed = (port & 7u) == 3 && port & 16u && ((port >> 13) & 7u) == 1;
     return source == DPIN_COMPUTER && fed && ms >= 700 ? DPIN_SWITCH2 : source;
 }
+/* The port manager's own log (its channel PMIC_LOGS_ADSP_APPS, owner 32778): request 0x18 hands over its newest text, lines of "0x<time>:<text>".
+ * The same channel also takes requests that set what is logged (0x19) and that read and write the PMICs' registers (owner 32783): never sent.
+ * This takes the next line about the input out of a reply: its text and length, or 0 at the end. A line that is not newer than *last is old. */
+#define DPIN_LOG_OWNER 32778u
+#define DPIN_LOG_READ 0x18u
+#define DPIN_LOG_BYTES 0x2000u
+static inline uint32_t dpin_log_line(const char **at, const char *end, uint64_t *last, const char **text) {
+    static const char tag[] = "[DPFIX]";
+    while (*at < end && **at) {
+        const char *p = *at, *found = 0;
+        uint64_t time = 0;
+        if (end - p > 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+            for (p += 2; p < end; ++p) {
+                const char c = *p;
+                const uint32_t digit = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a') + 10u :
+                                       c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A') + 10u : 16u;
+                if (digit > 15) break;
+                time = time << 4 | digit;
+            }
+        for (; p < end && *p && *p != '\n' && *p != '\r'; ++p) {
+            uint32_t i = 0;
+            while (!found && i < sizeof tag - 1 && p + i < end && p[i] == tag[i]) ++i;
+            if (!found && i == sizeof tag - 1) found = p + i;
+        }
+        *at = p < end && *p ? p + 1 : p;
+        if (!found || found == p || (time && time <= *last)) continue;
+        if (time) *last = time;
+        *text = found;
+        return (uint32_t)(p - found);
+    }
+    return 0;
+}
 /* What the port's alternate mode owner is told: an idle report is acknowledged for port | 0x80, everything else is about port 1 itself. */
 #define DPIN_PAN_ACK 0x11u
 #define DPIN_ATTENTION 0x13u

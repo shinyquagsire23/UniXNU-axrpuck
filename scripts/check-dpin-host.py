@@ -164,6 +164,14 @@ int main(void) {
     assert(dpin_source(DPIN_COMPUTER, console, 100) == DPIN_COMPUTER && dpin_source(DPIN_COMPUTER, console, 700) == DPIN_SWITCH2);
     assert(dpin_source(DPIN_SWITCH2, console, 99999) == DPIN_SWITCH2 && dpin_source(DPIN_SWITCH2, known, 4000) == DPIN_SWITCH2);
     assert(dpin_source(DPIN_SWITCH2, known, 5000) == DPIN_COMPUTER && dpin_source(DPIN_SWITCH2, 0, 99999) == DPIN_SWITCH2);
+    /* The port manager's log: only lines about the input, each once. */
+    static const char text[] = "0x0000000000000010:Info: f: battery 5\n0x00000000000000A1:Info: pe_x: [DPFIX] one=1\r\n0xa0:[DPFIX] old\nplain [DPFIX]\n0xb2:[DPFIX] cut";
+    const char *at = text, *line = 0; uint64_t last = 0;
+    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 6 && !memcmp(line, " one=1", 6) && last == 0xa1);
+    assert(dpin_log_line(&at, text + sizeof text, &last, &line) == 4 && !memcmp(line, " cut", 4) && last == 0xb2);
+    assert(!dpin_log_line(&at, text + sizeof text, &last, &line));
+    at = text;
+    assert(!dpin_log_line(&at, text + sizeof text, &last, &line));
     camera();
     puts("check-dpin-host: ok");
     return 0;
