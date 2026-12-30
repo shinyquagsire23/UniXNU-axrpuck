@@ -148,14 +148,22 @@ int main(void) {
     assert(dpin_mux_mode(4, 0) == 0x80 && dpin_mux_mode(2, 1) == 0xe0);
     assert(dpin_mux_hpd(0) == 0x80 && dpin_mux_hpd(1) == 0xc0);
     /* The commands: a computer's port is never told about docks, a console's is, first, and is told again when the input goes. */
-    static const struct {int on; unsigned source; uint8_t want[8];} orders[] = {
-        {1, DPIN_COMPUTER, {0xf4, 1, 0xf5, 0}}, {0, DPIN_COMPUTER, {0xf4, 0, 0xf5, 0}}, {1, DPIN_SWITCH2, {0xf3, 5, 0xf4, 1, 0xf5, 0}},
-        {1, DPIN_SWITCH1, {0xf3, 3, 0xf4, 1, 0xf5, 0}}, {0, DPIN_SWITCH2, {0xf3, 0, 0xf4, 0, 0xf5, 0}}};
+    static const struct {int on; unsigned source, last; uint8_t want[8];} orders[] = {
+        {1, DPIN_COMPUTER, DPIN_COMPUTER, {0xf4, 1, 0xf5, 0}}, {0, DPIN_COMPUTER, DPIN_COMPUTER, {0xf4, 0, 0xf5, 0}},
+        {1, DPIN_SWITCH2, DPIN_COMPUTER, {0xf3, 5, 0xf4, 1, 0xf5, 0}}, {1, DPIN_SWITCH1, DPIN_COMPUTER, {0xf3, 3, 0xf4, 1, 0xf5, 0}},
+        {1, DPIN_COMPUTER, DPIN_SWITCH2, {0xf3, 0, 0xf4, 1, 0xf5, 0}}, {0, DPIN_COMPUTER, DPIN_SWITCH2, {0xf3, 0, 0xf4, 0, 0xf5, 0}},
+        {0, DPIN_SWITCH2, DPIN_SWITCH2, {0xf3, 0, 0xf4, 0, 0xf5, 0}}};
     for (unsigned i = 0; i < sizeof orders / sizeof *orders; ++i) {
-        uint32_t word = dpin_commands(orders[i].on, orders[i].source), bit; uint8_t got[8] = {0}; unsigned n = 0;
+        uint32_t word = dpin_commands(orders[i].on, orders[i].source, orders[i].last), bit; uint8_t got[8] = {0}; unsigned n = 0;
         while ((bit = dpin_command(word, got + n, got + n + 1))) {word &= ~bit; n += 2; assert(n <= 6);}
         assert(!memcmp(got, orders[i].want, 8) && !(word & DPIN_SEND_ANY) && (word & DPIN_ON) == (uint32_t)orders[i].on);
     }
+    /* Who it is, by what the port said on 2026-12-29: the Mac feeds the puck, the console lets itself be fed. */
+    const uint32_t known = DPIN_PORT_KNOWN, mac = known | 1u << 13 | 1u << 5 | 8 | 3, console = mac | 16, plain = known | 1u << 5 | 8 | 4;
+    assert(dpin_source(DPIN_COMPUTER, mac, 99999) == DPIN_COMPUTER && dpin_source(DPIN_COMPUTER, plain | 16, 99999) == DPIN_COMPUTER);
+    assert(dpin_source(DPIN_COMPUTER, console, 100) == DPIN_COMPUTER && dpin_source(DPIN_COMPUTER, console, 700) == DPIN_SWITCH2);
+    assert(dpin_source(DPIN_SWITCH2, console, 99999) == DPIN_SWITCH2 && dpin_source(DPIN_SWITCH2, known, 4000) == DPIN_SWITCH2);
+    assert(dpin_source(DPIN_SWITCH2, known, 5000) == DPIN_COMPUTER && dpin_source(DPIN_SWITCH2, 0, 99999) == DPIN_SWITCH2);
     camera();
     puts("check-dpin-host: ok");
     return 0;

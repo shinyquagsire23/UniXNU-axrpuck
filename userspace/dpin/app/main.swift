@@ -14,7 +14,6 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
 @MainActor @Observable final class Feed: NSObject {
     enum State: Equatable {case unavailable(Int32), waiting, connected, runs, unfit(Int, Int)}
     private(set) var state = State.waiting
-    @ObservationIgnored var source: UInt32 = 0          // what the port shall be ready for: Source
     @ObservationIgnored let texture: LowLevelTexture?
     @ObservationIgnored private let queue: MTLCommandQueue?
     @ObservationIgnored private let unpack: MTLRenderPipelineState?
@@ -73,7 +72,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
 
     @objc private func tick() {
         var view = AxrpuckDpInView(), size = MemoryLayout<AxrpuckDpInView>.size
-        if sysctlbyname("kern.axrpuck_dpin", &view, &size, &source, MemoryLayout<UInt32>.size) != 0 {return set(.unavailable(errno))}
+        if sysctlbyname("kern.axrpuck_dpin", &view, &size, nil, 0) != 0 {return set(.unavailable(errno))}
         guard view.magic == UInt32(AXRPUCK_DPIN_MAGIC), Int(view.bytes) == size, Int(view.row_bytes) == rowBytes else {return set(.unavailable(0))}
         switch Int(view.state) {
         case Int(AXRPUCK_DPIN_RUNS): set(.runs)
@@ -184,16 +183,8 @@ struct ScreenView: View {
     }
 }
 
-enum Source: Int, CaseIterable, Identifiable {
-    case computer = 0, switch2 = 2
-    var id: Int {rawValue}
-    var name: String {self == .computer ? "Computer" : "Switch 2"}
-    var symbol: String {self == .computer ? "laptopcomputer" : "gamecontroller"}
-}
-
 struct ContentView: View {
     @State private var feed = Feed()
-    @AppStorage("source") private var source = Source.computer
     @AppStorage("curved") private var curved = false
     @Environment(\.scenePhase) private var phase
     @State private var controls = true            // the button and the window's bar; a tap on the screen shows and hides them, as with a film
@@ -201,9 +192,7 @@ struct ContentView: View {
     private var words: (String, String, String)? {
         switch feed.state {
         case .runs: nil
-        case .waiting where source == .switch2:
-            ("gamecontroller", "Waiting for a Switch 2", "Plug it into the puck's data port. The puck acts as its dock and powers it from the battery.")
-        case .waiting: ("cable.connector", "Waiting for a Computer", "Plug it into the puck's data port. It sees a display named AXR Puck.")
+        case .waiting: ("cable.connector", "Waiting for a Picture", "Plug a computer or a Switch 2 into the puck's data port. A console is powered from the puck's battery.")
         case .connected: ("display", "Connected", "Waiting for the first picture.")
         case .unfit(let w, let h): ("aspectratio", "This Picture Does Not Fit", "The computer sends \(w) by \(h). Set the display to 1920 by 1080.")
         case .unavailable(let error): ("exclamationmark.triangle", "No Display Input", "This system image has no DisplayPort input (\(error)).")
@@ -224,11 +213,8 @@ struct ContentView: View {
             }
         }
         .ornament(visibility: controls || feed.state != .runs ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
-            HStack(spacing: 12) {
-                Picker("Source", selection: $source) {ForEach(Source.allCases) {Label($0.name, systemImage: $0.symbol).tag($0)}}
-                    .pickerStyle(.segmented).frame(width: 260)
-                Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}.toggleStyle(.button).labelStyle(.iconOnly)
-            }
+            Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}
+                .toggleStyle(.button).labelStyle(.iconOnly)
                 .padding(10).glassBackgroundEffect().padding(.top, 12)
         }
         .persistentSystemOverlays(controls || feed.state != .runs ? .automatic : .hidden)
@@ -236,7 +222,6 @@ struct ContentView: View {
             guard controls, feed.state == .runs, (try? await Task.sleep(for: .seconds(8))) != nil else {return}
             withAnimation {controls = false}
         }
-        .onChange(of: source, initial: true) {_, now in feed.source = UInt32(now.rawValue)}
         .onChange(of: phase, initial: true) {_, now in feed.run(now != .background)}
         .onDisappear {feed.run(false)}
     }

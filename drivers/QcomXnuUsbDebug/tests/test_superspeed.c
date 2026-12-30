@@ -240,6 +240,9 @@ int main(void)
     connect(DWC3_DSTS_HIGHSPEED);
     setup(0, 9, 1, 0, 0); accepted(); assert(dwc3_configured(dev));
     dwc3_limit_speed(dev, 5); assert(dwc3_max_speed(dev) == 0);
+    event(1u | (DWC3_DEVT_DISCONN << 8));                                      /* the board has its lanes back: all of it again */
+    dwc3_unlimit_speed(dev); assert(dwc3_max_speed(dev) == DWC3_DCFG_SUPERSPEED_PLUS);
+    assert(!dwc3_reinit(dev, 0) && (regs[DWC3_DCFG / 4] & 7) == DWC3_DCFG_SUPERSPEED_PLUS && !dwc3_start(dev));
     puts("PASS: recovery at SuperSpeed, the same device at high speed, and the fallback");
     return 0;
 }

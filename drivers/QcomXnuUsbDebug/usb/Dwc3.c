@@ -49,7 +49,7 @@ struct dwc3 {
     uint32_t link_events[4]; /* USB reset, connect done, disconnect, last connect speed (dwc3_link_events) */
     uint32_t setups, command_failures; /* SETUP packets received, endpoint commands that failed (dwc3_link_counts) */
     uint32_t ep0_events, ep0_not_ready, first_failure; /* dwc3_link_diag; first_failure clears on dwc3_reinit */
-    uint8_t max_speed, super_speed, sel_request; /* DCFG speed offered; DSTS speed of a SuperSpeed connection; SET_SEL data expected */
+    uint8_t max_speed, offered_speed, super_speed, sel_request; /* DCFG speed offered; DSTS speed of a SuperSpeed connection; SET_SEL data expected */
     uint16_t control_packet;
     uint32_t data_transfers;
     int failed;
@@ -796,6 +796,7 @@ int dwc3_init_ex(void *context, size_t context_bytes,
     if ((features & (DWC3_FEATURE_SUPERSPEED | DWC3_FEATURE_SUPERSPEED_PLUS)) && fifo_holds(d, 0, 512, 1) &&
         fifo_holds(d, 2, 1024, 1) && (!d->vendor || fifo_holds(d, 3, 1024, SUPER_BURST))) {
         d->max_speed = (features & DWC3_FEATURE_SUPERSPEED_PLUS) && d->usb31 ? DWC3_DCFG_SUPERSPEED_PLUS : DWC3_DCFG_SUPERSPEED;
+        d->offered_speed = d->max_speed;
         /* bcdUSB 2.10 tells a high-speed host that there is a BOS; 3.10 or 3.00 with 2^9-byte control packets at SuperSpeed. */
         d->device_descriptor[2] = 0x10;
         copy(d->super_descriptor, d->device_descriptor, sizeof(d->super_descriptor));
@@ -949,6 +950,7 @@ void dwc3_limit_speed(struct dwc3 *d, unsigned speed)
 {
     if (d && d->initialized && speed < d->max_speed) d->max_speed = speed >= DWC3_DCFG_SUPERSPEED ? DWC3_DCFG_SUPERSPEED : 0;
 }
+void dwc3_unlimit_speed(struct dwc3 *d) { if (d && d->initialized) d->max_speed = d->offered_speed; }
 unsigned dwc3_super_speed(const struct dwc3 *d) { return d && d->initialized && d->running ? d->super_speed : 0; }
 uint32_t dwc3_data_transfers(const struct dwc3 *d) { return d && d->initialized ? d->data_transfers : 0; }
 int dwc3_super_link_up(struct dwc3 *d) { return dwc3_super_speed(d) && !DWC3_DSTS_USBLNKST(rd(d, DWC3_DSTS)); }

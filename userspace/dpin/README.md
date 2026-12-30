@@ -12,7 +12,7 @@ visionOS has nothing of the kind, so the app is our own.
 - The picture: 1920x1080 at 72 Hz, YCbCr 4:2:2. Each one is copied out of the kernel's ring (0.6 ms), turned into colours by `app/unpack.metal` and handed to
   RealityKit as a `LowLevelTexture` on a flat or curved screen.
 - A tap on the screen shows and hides the button for the curved screen and the window's bar.
-- Computer or Switch 2: the second makes the port act as that console's dock (`DPIN_SWITCH2`, `package/AxrpuckDpInLink.h`) and feed it from the battery.
-  Not tried with a console yet.
+- A Switch 2 wants its own dock. The kernel tells it from a computer by who feeds whom (`dpin_source`, `package/AxrpuckDpInLink.h`): a host that takes its power
+  from the puck gets the port as a dock, for as long as it is plugged in. It is fed from the puck's battery.
 - There is no sound yet, and nothing goes back to the computer: its own keyboard and mouse control it.
 - The program is on NativeMetal's list of the image (`puck_dpin NATIVE_METAL_WAIT_SHARED=1`).

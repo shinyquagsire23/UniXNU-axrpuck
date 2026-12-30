@@ -34,7 +34,6 @@ constexpr uint8_t kMux = 0x10;                         // PS8822, page 0
 constexpr unsigned kAttentionMs = 400;                 // attention_delay_ms
 
 volatile uint32_t gWanted;
-volatile uint32_t gSource;                             // what is on the other end, as the app says (DPIN_COMPUTER, ...)
 volatile uint64_t gAskedNs;                            // when a program last read the view
 IOLock *gViewLock;
 IOMemoryMap *gMap;                                     // the ring in one program at a time
@@ -85,11 +84,21 @@ void power(bool on) {
     IOSleep(20);
     printf("axrpuck dpin: bridge on, rail %d, interrupt pin %d\n", rc, axrpuck_pin_level(kInterrupt));
 }
+// How far the link came, while there is no picture: the bridge's own DPCD, what Android's driver looks at 5 s after the hot plug.
+void lookAtLink() {
+    static uint8_t last[AXRPUCK_DPIN_LINK];
+    uint8_t now[AXRPUCK_DPIN_LINK] = {};
+    if (axrpuck_dpin_link(now) || !memcmp(now, last, sizeof now)) return;
+    memcpy(last, now, sizeof now);
+    printf("axrpuck dpin: link: rate %#x, lanes %#x, status %#x %#x, aligned %#x\n", now[0], now[1], now[2], now[3], now[4]);
+}
 // What the bridge says about the picture, when it is something new. As in Android's driver: a report of nothing is passed over while a source has
 // the lanes, and a change of the sound alone leaves the picture alone (the bridge fell silent when its output was switched off and on for it).
 void look() {
     lt7911_picture now = {};
-    if (axrpuck_dpin_camera_on() || axrpuck_dpin_look(&now)) return;
+    if (axrpuck_dpin_camera_on()) return;
+    if (!gLast.width) lookAtLink();
+    if (axrpuck_dpin_look(&now)) return;
     if (!lt7911_shows(&now)) return;
     const bool same = lt7911_same(&now, &gLast);
     if (same && gCaptures) {                           // nothing came since the last look: ask the bridge for its output again
@@ -130,14 +139,15 @@ void report(uint32_t value) {
         else axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81);
         return;
     }
-    if (gLanes == lanes) {axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81); return;}
+    // A Switch 2 takes four lanes first and two later. As in Android's driver the first choice stands, and the rest is only acknowledged: the two are
+    // among the four, and a multiplexer turned under a source that is starting, with a second hot plug, left the console without a picture (v629).
+    if (gLanes) {axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81); return;}
     power(true);
     muxWrite(DPIN_MUX_MODE, dpin_mux_mode(lanes, gFlip));
     gLanes = lanes;
     axrpuck_altmode_dpin(DPIN_PAN_ACK, 0x81);
-    const uint32_t before = gReports;
     IOSleep(kAttentionMs);
-    if (gReports != before) return;                    // something new meanwhile: that decides
+    if (!dpin_lanes(gReport)) return;                  // gone meanwhile; another choice of lanes changes nothing, see above
     hotPlug(true);
     axrpuck_altmode_dpin(DPIN_ATTENTION, 1);
     printf("axrpuck dpin: hot plug raised\n");
@@ -145,8 +155,8 @@ void report(uint32_t value) {
 [[noreturn]] void worker(void *, wait_result_t) {
     unsigned test = 0;
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
-    uint32_t seen = 0, on = 0, again = 0, source = DPIN_COMPUTER;
-    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0;
+    uint32_t seen = 0, on = 0, again = 0, source = DPIN_COMPUTER, port = 0;
+    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0;
     for (uint64_t ms = 0;; ms += 20) {
         if (test) {
             const uint64_t s = ms / 1000;
@@ -165,12 +175,12 @@ void report(uint32_t value) {
             sureBy = 0;
             wanted = 0;
         }
-        const uint32_t asks = __atomic_load_n(&gSource, __ATOMIC_RELAXED);
-        if (on && asks != source) wanted = again = 0;  // the other kind of source: off, and on again as that
         if (!on && wanted && offAt && ms < offAt + kPauseMs) wanted = 0;
         if (wanted != on) {
             on = wanted;
-            if (on) source = asks;
+            const uint32_t was = source;
+            source = DPIN_COMPUTER;                    // until the port's status says otherwise
+            port = 0;
             __atomic_store_n(&gWanted, on, __ATOMIC_RELEASE);          // from here on the port's reports are ours, or not
             if (!on) offAt = ms;
             lanesBack = on ? 0 : ms + 5000;            // once the port has settled as plain USB
@@ -181,7 +191,19 @@ void report(uint32_t value) {
                    axrpuck_pin_level(kReset), axrpuck_pin_level(kInterrupt), axrpuck_pin_level(k1v1), axrpuck_pin_level(k3v3));
             if (on) gFlip = (mode >> 5) & 1;           // as the boot firmware left it for USB
             else if (gLanes) detach(false);
-            axrpuck_altmode_dpin_offer(on, source);
+            axrpuck_altmode_dpin_offer(on, source, was);
+        }
+        if (on) {
+            const uint32_t now = axrpuck_altmode_dpin_port();
+            if (now != port) {port = now; portSince = ms;}
+            const uint32_t next = gLast.width ? source : dpin_source(source, port, (uint32_t)(ms - portSince));
+            if (next != source) {
+                printf("axrpuck dpin: the port is %s\n", next ? "a console's dock now" : "a computer's display again");
+                axrpuck_altmode_dpin_offer(true, next, source);
+                source = next;
+                port = 0;
+                sureBy = 0;
+            }
         }
         const uint32_t reports = __atomic_load_n(&gReports, __ATOMIC_ACQUIRE);
         if (reports != seen) {
@@ -219,13 +241,6 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     if (!IOTaskHasEntitlement(current_task(), "com.unixnu.puck.dpin")) return EPERM;
     if (!gViewLock) return ENXIO;
     if (!req->oldptr) return SYSCTL_OUT(req, nullptr, sizeof(AxrpuckDpInView));
-    if (req->newptr) {
-        uint32_t source = 0;
-        const int rc = SYSCTL_IN(req, &source, sizeof source);
-        if (rc) return rc;
-        if (source > DPIN_SWITCH2) return EINVAL;
-        __atomic_store_n(&gSource, source, __ATOMIC_RELAXED);
-    }
     __atomic_store_n(&gAskedNs, nowNs(), __ATOMIC_RELAXED);
     AxrpuckDpInView v = {};
     v.magic = AXRPUCK_DPIN_MAGIC;
@@ -250,7 +265,7 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     IOLockUnlock(gViewLock);
     return SYSCTL_OUT(req, &v, sizeof v);
 }
-SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, dpinView, "S", "");
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, dpinView, "S", "");
 
 extern "C" void axrpuck_dpin_start(void) {
     gViewLock = IOLockAlloc();

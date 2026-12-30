@@ -20,16 +20,27 @@ enum {DPIN_COMPUTER = 0, DPIN_SWITCH1 = 1, DPIN_SWITCH2 = 2};
 #define DPIN_SEND_OFFER 4u
 #define DPIN_SEND_RECONNECT 8u
 #define DPIN_SEND_ANY (DPIN_SEND_SOURCE | DPIN_SEND_OFFER | DPIN_SEND_RECONNECT)
-static inline uint32_t dpin_commands(int on, unsigned source) {
-    return (on ? DPIN_ON : 0u) | (source ? DPIN_SEND_SOURCE | source << 4 : 0u) | DPIN_SEND_OFFER | DPIN_SEND_RECONNECT;
+static inline uint32_t dpin_commands(int on, unsigned source, unsigned last) {
+    if (!on) source = DPIN_COMPUTER;
+    return (on ? DPIN_ON : 0u) | ((source || last) ? DPIN_SEND_SOURCE : 0u) | source << 4 | DPIN_SEND_OFFER | DPIN_SEND_RECONNECT;
 }
 /* The next one: returns its bit, and the command's bytes 0 and 3. */
 static inline uint32_t dpin_command(uint32_t word, uint8_t *command, uint8_t *argument) {
-    const uint8_t on = word & DPIN_ON;
-    if (word & DPIN_SEND_SOURCE) {*command = DPIN_UCSI_SOURCEONLY; *argument = on ? (uint8_t)(1u | ((word >> 4) & 3u) << 1) : 0; return DPIN_SEND_SOURCE;}
+    const uint8_t on = (uint8_t)(word & DPIN_ON), source = (uint8_t)((word >> 4) & 3u);
+    if (word & DPIN_SEND_SOURCE) {*command = DPIN_UCSI_SOURCEONLY; *argument = source ? (uint8_t)(1u | (unsigned)source << 1) : 0; return DPIN_SEND_SOURCE;}
     if (word & DPIN_SEND_OFFER) {*command = DPIN_UCSI_ENABLE; *argument = on; return DPIN_SEND_OFFER;}
     if (word & DPIN_SEND_RECONNECT) {*command = DPIN_UCSI_RECONNECT; *argument = 0; return DPIN_SEND_RECONNECT;}
     return 0;
+}
+/* Which of the two it is, from the port's status (UCSI connector status, bits 31:16; bit 16 here: known). A computer feeds the puck. A host that
+ * lets the puck feed it is a console or another handheld, and those take a dock for a display as well. `ms`: how long the status has been so.
+ * An empty port is a computer's again; the port is empty for a moment at each reconnect. */
+#define DPIN_PORT_KNOWN 0x10000u
+static inline unsigned dpin_source(unsigned source, uint32_t port, uint32_t ms) {
+    if (!(port & DPIN_PORT_KNOWN)) return source;
+    if (!(port & 8u)) return ms >= 5000 ? DPIN_COMPUTER : source;
+    const int fed = (port & 7u) == 3 && port & 16u && ((port >> 13) & 7u) == 1;
+    return source == DPIN_COMPUTER && fed && ms >= 700 ? DPIN_SWITCH2 : source;
 }
 /* What the port's alternate mode owner is told: an idle report is acknowledged for port | 0x80, everything else is about port 1 itself. */
 #define DPIN_PAN_ACK 0x11u

@@ -142,6 +142,20 @@ int axrpuck_dpin_camera_on(void) {
     return ready ? 0 : failed("I2C");
 }
 
+int axrpuck_dpin_link(uint8_t state[AXRPUCK_DPIN_LINK]) {
+    static const uint16_t where[AXRPUCK_DPIN_LINK] = {0x100, 0x101, 0x202, 0x203, 0x204};
+    if (!gCamera.on) return -ENXIO;
+    uint32_t error = bus(true);
+    if (!error) error = put(LT7911_PAGE, 0xf1);        // the page with a window on the DPCD: address in 3 to 5, byte at 0x54
+    for (unsigned i = 0; i < AXRPUCK_DPIN_LINK && !error; ++i) {
+        error = put(3, 0);
+        if (!error) error = put(4, (uint8_t)(where[i] >> 8));
+        if (!error) error = put(5, (uint8_t)where[i]);
+        if (!error) error = niobe_cci_read(&gCamera, LT7911_ADDRESS, 0x54, state + i, 1);
+    }
+    const uint32_t closed = bus(false);
+    return error || closed ? -EIO : 0;
+}
 int axrpuck_dpin_look(lt7911_picture *picture) {
     uint8_t info[LT7911_INFO_BYTES] = {}, format[3] = {};
     if (!gCamera.on) return -ENXIO;

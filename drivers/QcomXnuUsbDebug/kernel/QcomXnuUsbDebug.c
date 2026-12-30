@@ -1171,7 +1171,7 @@ __attribute__((weak)) void qcom_usb_debug_board_link_note(const char *line, size
 static struct {
     uint64_t stall_since, last_attempt, detached_at, attach_at;
     uint32_t frame;
-    unsigned int seen, attempts, recoveries, detached, speed, data_seen, dataless;
+    unsigned int seen, attempts, recoveries, detached, speed, data_seen, dataless, super_worked;
     uint64_t data_since, test_since;
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
@@ -1410,6 +1410,7 @@ static void link_watch_owned(void)
         if (dwc3_data_transfers(native.core)) {
             link.data_seen = 1;
             link.data_since = 0;
+            if (dwc3_super_speed(native.core)) link.super_worked = 1;
         } else if (link.data_seen && dwc3_super_speed(native.core)) {
             if (!link.data_since) link.data_since = now;
             else if (now - link.data_since > frequency * LINK_DATA_SECONDS) {
@@ -1421,7 +1422,10 @@ static void link_watch_owned(void)
                 link.last_attempt = link.stall_since = counter();
             }
         }
-        if (__atomic_exchange_n(&link_lanes_back, 0u, __ATOMIC_ACQ_REL) && !dwc3_super_speed(native.core) && dwc3_max_speed(native.core)) {
+        if (__atomic_exchange_n(&link_lanes_back, 0u, __ATOMIC_ACQ_REL) && !dwc3_super_speed(native.core) &&
+            (dwc3_max_speed(native.core) || (link.super_worked && link.dataless < 2u))) {
+            /* Losses while the lanes were lent say nothing about SuperSpeed, but enough of them limit the port to high speed (v629). */
+            dwc3_unlimit_speed(native.core);
             link.attempts = 2u;                        /* with the core programmed again: a plain reconnect failed (v627) */
             link_line("has its fast lanes back: reconnecting, attempt", link.attempts, 0);
             link_recover_owned(link.attempts);

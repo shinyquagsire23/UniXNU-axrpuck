@@ -61,7 +61,7 @@ enum {UC_OFF, UC_COMMAND, UC_ACK, UC_IDLE};
 static int gUcsi, gUcState, gUcStep, gUcReads;
 static uint8_t gUcCommand, gUcArg;
 /* The DisplayPort input (AxrpuckDpIn.cpp) on connector 2: dpin_commands(). */
-static volatile uint32_t gUcDpIn;
+static volatile uint32_t gUcDpIn, gUcPort;                               /* and that port's status: dpin_source() */
 static uint32_t gUcPending, gUcNotifies, gUcChanged;                     /* connectors: status to read; change not acknowledged */
 static volatile uint32_t gUcResetPort0;                                 /* axrpuck_port0_reset asked for it */
 static uint64_t gUcReadAt;                                              /* a paced CCI read is due then (0: none) */
@@ -186,6 +186,7 @@ static void ucsi_cci(uint32_t cci, const uint8_t *structure)
         if (port) {
             const uint8_t *in = structure + 16;
             const unsigned flags = (unsigned)(in[2] | in[3] << 8);
+            __atomic_store_n(&gUcPort, flags | DPIN_PORT_KNOWN, __ATOMIC_RELEASE);
             printf("axrpuck ucsi: data port: change %#x, %s, power %s mode %u, partner flags %#x type %u, request %#x\n", (unsigned)(in[0] | in[1] << 8),
                    flags & 8 ? "connected" : "free", flags & 16 ? "out" : "in", flags & 7, (flags >> 5) & 0xff, flags >> 13, le32(in + 4));
         }
@@ -278,7 +279,11 @@ static void state(void *context, int up)
 
 /* Any thread: a message about the input to the port manager (DPIN_PAN_ACK, DPIN_ATTENTION); the offer and the reconnect after it. */
 void axrpuck_altmode_dpin(uint32_t command, uint32_t port) {if (gUp) request(command, port);}
-void axrpuck_altmode_dpin_offer(int on, unsigned source) {__atomic_store_n(&gUcDpIn, dpin_commands(on, source), __ATOMIC_RELEASE);}
+void axrpuck_altmode_dpin_offer(int on, unsigned source, unsigned last) {
+    __atomic_store_n(&gUcPort, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gUcDpIn, dpin_commands(on, source, last), __ATOMIC_RELEASE);
+}
+uint32_t axrpuck_altmode_dpin_port(void) {return __atomic_load_n(&gUcPort, __ATOMIC_ACQUIRE);}
 
 void axrpuck_port0_reset(void) {__atomic_store_n(&gUcResetPort0, 1u, __ATOMIC_RELEASE);}
 

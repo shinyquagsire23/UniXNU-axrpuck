@@ -103,10 +103,12 @@ uint32_t dwc3_frame(struct dwc3 *dev);
 /* SuperSpeed, only with DWC3_FEATURE_SUPERSPEED (5 Gbit/s) or DWC3_FEATURE_SUPERSPEED_PLUS (10 Gbit/s, DWC_usb31 only). The platform
  * hands over a USB3 PHY that already runs; this code never programs it. The controller itself falls back to high speed when the host
  * does not answer at SuperSpeed. U1 and U2 are refused, so a configured link stays in U0.
- * dwc3_max_speed: the highest speed offered, as DCFG counts (0 high speed, 4, 5). dwc3_limit_speed lowers it from the next dwc3_reinit on.
+ * dwc3_max_speed: the highest speed offered, as DCFG counts (0 high speed, 4, 5). dwc3_limit_speed lowers it from the next dwc3_reinit on,
+ * dwc3_unlimit_speed takes that back, also from the next dwc3_reinit on.
  * dwc3_super_speed: 0, or the speed of the present connection (4, 5). dwc3_super_link_up: at SuperSpeed and in U0. */
 unsigned int dwc3_max_speed(const struct dwc3 *dev);
 void dwc3_limit_speed(struct dwc3 *dev, unsigned int speed);
+void dwc3_unlimit_speed(struct dwc3 *dev);
 unsigned int dwc3_super_speed(const struct dwc3 *dev);
 int dwc3_super_link_up(struct dwc3 *dev);
 /* Transfers completed since the present connection began: the vendor function's when there is one, otherwise the console's. */
