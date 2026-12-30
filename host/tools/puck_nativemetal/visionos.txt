@@ -7,3 +7,4 @@ Photos NATIVE_METAL_WAIT_SHARED=1
 replayd
 videocodecd
 DusklightVision
+puck_dpin NATIVE_METAL_WAIT_SHARED=1

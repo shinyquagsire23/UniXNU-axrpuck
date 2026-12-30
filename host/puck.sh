@@ -77,7 +77,7 @@ keepLog() {
     cat $old > "$keep" || die "could not save the last log"
     echo "last log: $keep"
   fi
-  rm -rf tmp/qud-xnu74 tmp/qud-xnu74-r[0-9]
+  rm -rf tmp/qud-xnu74 tmp/qud-xnu74-r[0-9] tmp/qud-xnu74-r[0-9][0-9] tmp/qud-xnu74-r[0-9][0-9][0-9]
 }
 startLog() {
   nohup sh "$ROOT/puck.sh" _collect > /dev/null 2>&1 < /dev/null &
@@ -91,12 +91,14 @@ attach() {
   disk; keepLog; startLog
   echo "attached; ./puck.sh log follows it"
 }
-# Collects until the puck has been away for three minutes; it leaves the bus for a moment during every boot.
+# Collects until the puck has been away for three minutes. It leaves the bus for a moment during every boot, and twice for each use of the
+# DisplayPort input; every time begins a new folder.
 collect() {
   child=
   trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' TERM INT
   out=tmp/qud-xnu74 n=0
-  while [ $n -lt 9 ]; do
+  while [ $n -lt 999 ]; do
+    began=$(date +%s)
     python3 -B "$QUD/collect-xnu-usb.py" --serial QcomXnuUsbDebug --output "$ROOT/$out" --wait 180 --seconds 0 \
       --no-marker --control-socket > "$out.collector.txt" 2>&1 &
     child=$!
@@ -104,6 +106,7 @@ collect() {
     grep -q '"usb-disconnected"\|"capture-failed"' "$out/capture.json" 2>/dev/null || break
     n=$((n+1)) out=tmp/qud-xnu74-r$n
     rm -rf "$out"
+    [ $(($(date +%s) - began)) -ge 3 ] || sleep 2
   done
 }
 boot() {
