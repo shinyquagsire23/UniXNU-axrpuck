@@ -64,6 +64,14 @@ void told(const char *when, const niobe_receiver_events &all, uint32_t pictures,
     printf("axrpuck dpin: receiver %s: %u pictures, %u updates; events top %#x done %#x rx %#x path %#x; faults %#x at %#llx, %#x; refused %u\n", when,
            pictures, updates, all.top, all.done, all.rx, all.path, a.fsr, a.address, b.fsr, gCamera.refused);
 }
+// A picture cut off by a pulled cable can run past the ring's end. The IOMMU stops that, but then refuses every later picture as well until the
+// fault is cleared: the window showed the four old ones in turn (v637, a Mac after a Switch 2).
+void clearFault(const char *when) {
+    AxrpuckSmmuFault f;
+    static unsigned told;
+    if (axrpuck_smmu_fault_clear(&gRing.domain, &f) && told++ < 20)
+        printf("axrpuck dpin: fault %#x at %#llx cleared, %s\n", f.fsr, f.address, when);
+}
 [[noreturn]] void captureThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "dpin");
     uint32_t thumbnails = 0;
@@ -72,6 +80,7 @@ void told(const char *when, const niobe_receiver_events &all, uint32_t pictures,
         while (!__atomic_load_n(&gRun, __ATOMIC_ACQUIRE)) IOSleep(20);
         __atomic_store_n(&gQuiet, 0u, __ATOMIC_RELEASE);
         const auto address = [](unsigned slot) {return uint64_t(kBase) + slot * AXRPUCK_DPIN_SLOT;};
+        clearFault("before the start");
         const bool started = niobe_receiver_start(&gCamera, address(0), AXRPUCK_DPIN_BYTES, gLaneKbps);
         if (!started) failed("receiver");
         printf("axrpuck dpin: receiver on, version %#x, %u Mbit/s a lane, settle %u\n", nr_rd(&gCamera, NIOBE_CAM_LITE, NR_CSID_VERSION),
@@ -94,6 +103,7 @@ void told(const char *when, const niobe_receiver_events &all, uint32_t pictures,
                 queued = (queued + 1) % AXRPUCK_DPIN_SLOTS;
                 niobe_receiver_target(&gCamera, address(queued));
             }
+            if (!(polls % 50)) clearFault("while running");
             if (++polls == 500) {
                 char lanes[11 * 5 + 1];
                 for (unsigned i = 0; i < 11; ++i) snprintf(lanes + 5 * i, 6, " %4x", nr_rd(&gCamera, NIOBE_CAM_PHY, NR_PHY_STATUS + 4 * i) & 0xffff);

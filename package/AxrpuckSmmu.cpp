@@ -207,3 +207,9 @@ AxrpuckSmmuFault axrpuck_smmu_fault(const AxrpuckSmmuDomain *domain) {
     if (!domain->live) return {};
     return {rd(domain->base + 0x58), rd(domain->base + 0x68), rd64(domain->base + 0x60)};
 }
+bool axrpuck_smmu_fault_clear(const AxrpuckSmmuDomain *domain, AxrpuckSmmuFault *fault) {
+    if (!domain->live || !(rd(domain->base + 0x58) & 0xc00001feu)) return false;
+    *fault = axrpuck_smmu_fault(domain);
+    wr(domain->base + 0x58, fault->fsr);                               // FSR: written ones clear, as Linux's arm_smmu_context_fault does
+    return true;
+}

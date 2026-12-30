@@ -13,6 +13,9 @@ struct AxrpuckSmmuDomain {bool live; unsigned slot, cb; uint16_t asid; uint32_t 
 bool axrpuck_smmu_attach(const char *name, uint16_t sid, uint16_t mask, uint64_t ttbr, uint32_t t0sz, bool master_reset, AxrpuckSmmuDomain *domain);
 struct AxrpuckSmmuFault {uint32_t fsr, fsynr; uint64_t address;};
 AxrpuckSmmuFault axrpuck_smmu_fault(const AxrpuckSmmuDomain *domain);
+/* Takes note of a fault and clears it, in the domain's own bank alone. Until then the bank ends every later access of its streams, good ones too
+ * (SCTLR.HUPCF is 0). True when there was one. */
+bool axrpuck_smmu_fault_clear(const AxrpuckSmmuDomain *domain, AxrpuckSmmuFault *fault);
 bool axrpuck_smmu_matched(const char *name, uint16_t sid);   /* read only: whether an entry covers the stream already; prints each */
 
 /* One bank for several streams of one master, over tables that change while it runs (the video processor's): the bank, its ASID and the

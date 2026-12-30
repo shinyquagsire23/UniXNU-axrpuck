@@ -44,7 +44,7 @@ volatile uint32_t gReport, gReports;                   // the DSP's last report 
 bool gPowered;
 unsigned gFlip, gLanes;
 bool gCaptures;
-constexpr uint64_t kPauseMs = 10000, kSureMs = 10000, kSureConsoleMs = 30000;     // a console talks to its dock first
+constexpr uint64_t kPauseMs = 10000, kSureMs = 10000, kSureConsoleMs = 12000;     // a console talks to its dock first: 3 s
 uint32_t gLatestSeen, gStill;
 lt7911_picture gLast;                                  // the bridge's last report
 
@@ -145,11 +145,10 @@ void report(uint32_t value) {
     }
     // A Switch 2 takes four lanes first and two later. As in Android's driver the first choice stands, and the rest is only acknowledged: the two are
     // among the four, and a multiplexer turned under a source that is starting, with a second hot plug, left the console without a picture (v629).
-    if (gLanes) {axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT); return;}
+    if (gLanes) return;
     power(true);
     muxWrite(DPIN_MUX_MODE, dpin_mux_mode(lanes, gFlip));
     gLanes = lanes;
-    axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT);
     IOSleep(kAttentionMs);
     if (!dpin_lanes(gReport)) return;                  // gone meanwhile; another choice of lanes changes nothing, see above
     hotPlug(true);
@@ -244,6 +243,9 @@ void report(uint32_t value) {
 extern "C" int axrpuck_dpin_report(uint8_t dp, uint8_t orientation, uint8_t mux) {
     if (!dpin_is_input(dp) || !__atomic_load_n(&gWanted, __ATOMIC_ACQUIRE)) return 0;
     gReport = dpin_report(dp, orientation, mux);
+    // At once, on the DSP's thread: a Switch 2 whose choice of lanes was acknowledged after 9 and 13 ms sent its picture, and after 120 to 230 ms
+    // never (v632, v637). The bridge and the multiplexer follow, well before the hot plug.
+    if (dpin_lanes(gReport)) axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT);
     __atomic_fetch_add(&gReports, 1u, __ATOMIC_RELEASE);
     return 1;
 }
