@@ -104,6 +104,8 @@ static inline unsigned dpin_flip(uint32_t report, unsigned last) {
     const unsigned o = (report >> 8) & 0xff;
     return o < 2 ? o : last;
 }
+/* A report of an empty plug: no lanes and no orientation. Our own reconnects give the same one, so the caller asks when the last of those was. */
+static inline int dpin_empty(uint32_t report) {return !dpin_lanes(report) && ((report >> 8) & 0xff) > 1;}
 /* PS8822: mode register 0x01 and hot plug register 0x02. */
 #define DPIN_MUX_MODE 0x01u
 #define DPIN_MUX_HPD 0x02u

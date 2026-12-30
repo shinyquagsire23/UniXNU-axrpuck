@@ -140,6 +140,7 @@ int main(void) {
     /* The port's idle report, as logged on this board: 01 00 01 00 00 00 01 ff 20 00. */
     const uint32_t idle = dpin_report(0x20, 0, 1);
     assert(dpin_is_input(0x20) && !dpin_lanes(idle));
+    assert(dpin_empty(dpin_report(0x20, 2, 0)) && !dpin_empty(dpin_report(0x20, 0, 1)) && !dpin_empty(dpin_report(0x23, 2, 2)));   /* v638's log */
     assert(!dpin_is_input(0x44));                                   /* the glasses' port */
     assert(dpin_lanes(dpin_report(0x23, 1, 2)) == 4 && dpin_lanes(dpin_report(0x65, 0, 2)) == 4);   /* C, E */
     assert(dpin_lanes(dpin_report(0x24, 0, 3)) == 2 && dpin_lanes(dpin_report(0xe4, 0, 3)) == 2);   /* D, with and without hot plug bits */

@@ -179,6 +179,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "v626: six openings with 1 to 15 s between them all brought pictures. Before the enforced pause of 10 s, two openings in a row in v624 had lanes and no picture; the cause is not known. The repeat without a picture was not needed yet." },
   { kind = "source", reference = "package/AxrpuckDpInCamera.cpp", result = "A fault in the picture ring's IOMMU bank is cleared before each start and every 100 ms: with HUPCF off the bank refuses all later writes, which left four old pictures in turn on v637 after a cable was pulled. v638 shows a Mac's picture; the case of a pulled cable is not repeated yet." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "The DSP's choice of lanes is acknowledged at once on its own thread: with a Switch 2 9 and 13 ms gave a picture, 120 to 230 ms did not (six tries). v638 works with a Mac; not tried with the console yet." },
+  { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "No question to the bridge for 5 s after the hot plug unless its interrupt pin moves: a question holds its processor for 0.2 s while a Switch 2 trains the link, and of five tries with a finished handshake (v637, v638) the three with a question gave no picture, the two without did. The late acknowledgement named above was not the cause. A pulled cable makes the port a computer's display again. In v639, built, not run yet." },
 ]
 
 [[area]]

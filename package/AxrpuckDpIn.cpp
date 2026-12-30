@@ -34,13 +34,18 @@ constexpr unsigned kMuxHpd = 75;                       // the multiplexer's node
 constexpr uint32_t kOutput = 1u << 9;                  // GPIO function, no pull, 2 mA, output
 constexpr uint8_t kMux = 0x10;                         // PS8822, page 0
 constexpr unsigned kAttentionMs = 400;                 // attention_delay_ms
+// No question to the bridge for this long after the hot plug, unless its interrupt pin moves; Android's driver does the same. A question holds the
+// bridge's processor for 0.2 s, and a Switch 2 trains the link once, 0.25 s after the hot plug: of its five tries with a finished handshake the three
+// with a question then gave no picture, the two without did (v637, v638).
+constexpr uint64_t kTrainMs = 5000, kOursMs = 3000;    // kOursMs: how long an empty plug may be our own reconnect
 
 volatile uint32_t gWanted;
 volatile uint64_t gAskedNs;                            // when a program last read the view
 IOLock *gViewLock;
 IOMemoryMap *gMap, *gSoundMap;                         // the rings in one program at a time
 int gMapPid;
-volatile uint32_t gReport, gReports;                   // the DSP's last report and how many there were
+volatile uint32_t gReport, gReports, gEmpty;           // the DSP's last report, how many there were, and whether one was of an empty plug
+uint64_t gNextLook, gLastPin = 2;                      // the next question to the bridge, the interrupt pin
 bool gPowered;
 unsigned gFlip, gLanes;
 bool gCaptures;
@@ -151,6 +156,9 @@ void report(uint32_t value) {
     gLanes = lanes;
     IOSleep(kAttentionMs);
     if (!dpin_lanes(gReport)) return;                  // gone meanwhile; another choice of lanes changes nothing, see above
+    if (axrpuck_dpin_camera_on()) return;              // before the source starts, not at the first question
+    gLastPin = axrpuck_pin_level(kInterrupt);
+    gNextLook = nowNs() / 1000000 + kTrainMs;
     hotPlug(true);
     axrpuck_altmode_dpin(DPIN_ATTENTION, DPIN_PORT);
     printf("axrpuck dpin: hot plug raised\n");
@@ -159,8 +167,9 @@ void report(uint32_t value) {
     unsigned test = 0;
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
     uint32_t seen = 0, on = 0, again = 0, source = DPIN_COMPUTER, port = 0;
-    uint64_t lastPin = 2, nextLook = 0, lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0, nextAsk = 0;
-    for (uint64_t ms = 0;; ms += 20) {
+    uint64_t lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0, nextAsk = 0, offered = 0;
+    for (;;) {
+        const uint64_t ms = nowNs() / 1000000;
         if (test) {
             const uint64_t s = ms / 1000;
             if ((s >= test && s < test + 60) || (s >= test + 120 && s < test + 180)) __atomic_store_n(&gAskedNs, nowNs(), __ATOMIC_RELAXED);
@@ -168,7 +177,7 @@ void report(uint32_t value) {
         const uint64_t asked = __atomic_load_n(&gAskedNs, __ATOMIC_RELAXED);
         const bool somebody = asked && nowNs() - asked < 3000000000ull;
         uint32_t wanted = somebody;
-        if (!wanted) again = 0;
+        if (!wanted || gLast.width) again = 0;
         // A Mac misses the hot plug when the input comes back seconds after it went off (v624): a pause between the two, and a source that has the
         // lanes but sends nothing for 10 s is taken off and on again, three times at most.
         if (!gLanes || axrpuck_dpin_latest() || gLast.width) sureBy = 0;
@@ -179,6 +188,7 @@ void report(uint32_t value) {
             if (!source) wanted = 0;
             else {                                     // still a dock: only the reconnect
                 axrpuck_altmode_dpin_offer(true, source, source);
+                offered = ms;
                 port = 0;
             }
         }
@@ -199,6 +209,7 @@ void report(uint32_t value) {
             if (on) gFlip = (mode >> 5) & 1;           // as the boot firmware left it for USB
             else if (gLanes) detach(false);
             axrpuck_altmode_dpin_offer(on, source, was);
+            offered = ms;
         }
         if (on && !gLast.width && ms >= nextAsk) {
             nextAsk = ms + 100;
@@ -211,6 +222,7 @@ void report(uint32_t value) {
             if (next != source) {
                 printf("axrpuck dpin: the port is %s\n", next ? "a console's dock now" : "a computer's display again");
                 axrpuck_altmode_dpin_offer(true, next, source);
+                offered = ms;
                 source = next;
                 port = 0;
                 sureBy = 0;
@@ -221,17 +233,29 @@ void report(uint32_t value) {
             seen = reports;
             if (on) report(gReport);
         }
+        // The cable was pulled: whoever comes next starts anew, as a computer. A Mac on a console's dock never gets its hot plug (v638).
+        if (__atomic_exchange_n(&gEmpty, 0u, __ATOMIC_ACQ_REL) && on && ms >= offered + kOursMs) {
+            again = 0;
+            sureBy = 0;
+            if (source) {
+                printf("axrpuck dpin: unplugged; a computer's display again\n");
+                axrpuck_altmode_dpin_offer(true, DPIN_COMPUTER, source);
+                offered = ms;
+                source = DPIN_COMPUTER;
+                port = 0;
+            }
+        }
         if (lanesBack && ms >= lanesBack && !somebody) {
             lanesBack = 0;
             if (qcom_usb_debug_lanes_back) qcom_usb_debug_lanes_back();
         }
         if (gPowered) {
             const uint64_t pin = axrpuck_pin_level(kInterrupt);
-            if (pin != lastPin) {
-                printf("axrpuck dpin: interrupt pin %llu at %llu ms\n", lastPin = pin, ms);
-                nextLook = ms + 200;
+            if (pin != gLastPin) {
+                printf("axrpuck dpin: interrupt pin %llu at %llu ms\n", gLastPin = pin, ms);
+                gNextLook = ms + 200;
             }
-            if (gLanes && ms >= nextLook) {look(); nextLook = ms + 3000;}
+            if (gLanes && ms >= gNextLook) {look(); gNextLook = ms + 3000;}
         }
         IOSleep(20);
     }
@@ -243,8 +267,8 @@ void report(uint32_t value) {
 extern "C" int axrpuck_dpin_report(uint8_t dp, uint8_t orientation, uint8_t mux) {
     if (!dpin_is_input(dp) || !__atomic_load_n(&gWanted, __ATOMIC_ACQUIRE)) return 0;
     gReport = dpin_report(dp, orientation, mux);
-    // At once, on the DSP's thread: a Switch 2 whose choice of lanes was acknowledged after 9 and 13 ms sent its picture, and after 120 to 230 ms
-    // never (v632, v637). The bridge and the multiplexer follow, well before the hot plug.
+    if (dpin_empty(gReport)) __atomic_store_n(&gEmpty, 1u, __ATOMIC_RELEASE);
+    // At once, on the DSP's thread; the bridge and the multiplexer follow, well before the hot plug.
     if (dpin_lanes(gReport)) axrpuck_altmode_dpin(DPIN_PAN_ACK, DPIN_PORT);
     __atomic_fetch_add(&gReports, 1u, __ATOMIC_RELEASE);
     return 1;
