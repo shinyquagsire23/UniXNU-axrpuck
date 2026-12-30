@@ -18,19 +18,23 @@
 #define PROP_CONT_STACK 0x08001013u
 #define PROP_CONT_DOMAIN 0x08001014u
 #define PROP_PORT_INFO 0x08001015u
+#define PARAM_I2S_INTF 0x08001019u
 #define PARAM_HW_EP_MF 0x08001017u
 #define PARAM_FRAME_SIZE_FACTOR 0x08001018u
 #define PARAM_PCM_OUTPUT 0x08001008u
 #define PARAM_MEDIA_FORMAT 0x0800100Cu
 #define PARAM_DP_INTF 0x08001154u          /* channel_allocation, mst_idx, dptx_idx; checked by the sink in adsp.mbn */
 #define PARAM_HW_CORE 0x08001032u
+#define PARAM_HW_CLOCK 0x0800102Cu
 #define CONTAINER_GC 0x0B001001u
 #define MEDIA_PCM 0x09001000u
 #define PERF_LOW_LATENCY 2u
 #define DIR_TX 1u
 #define DIR_RX 2u
 #define SCENARIO_PLAYBACK 1u
+#define SCENARIO_RECORD 2u
 #define POS_STREAM 1u
+#define POS_GLOBAL_DEV 4u
 #define DOMAIN_ADSP 2u
 #define STACK 8192u
 #define OUT_PORT 1u
@@ -133,6 +137,24 @@ uint32_t ar_open_playback_stream(uint8_t *out, uint32_t capacity, uint32_t port,
     return graph_open(out, capacity, port, token, &sg, &c, m, 3, l, 3);
 }
 
+uint32_t ar_open_i2s_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
+{
+    static const Sg sg = {AR_SG_I2S, PERF_LOW_LATENCY, DIR_TX, SCENARIO_RECORD};
+    static const Container c = {AR_SG_I2S, POS_GLOBAL_DEV};
+    static const Module m[] = {{AR_MOD_I2S_SOURCE, AR_IID_I2S_SOURCE, 0, 1}};
+    return graph_open(out, capacity, port, token, &sg, &c, m, 1, 0, 0);
+}
+
+uint32_t ar_open_capture_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
+{
+    static const Sg sg = {AR_SG_CAPTURE, PERF_LOW_LATENCY, DIR_TX, SCENARIO_RECORD};
+    static const Container c = {AR_SG_CAPTURE, POS_GLOBAL_DEV};
+    static const Module m[] = {{AR_MOD_PCM_CNV, AR_IID_CAP_CNV, 1, 1}, {AR_MOD_PCM_ENC, AR_IID_CAP_ENC, 1, 1},
+                               {AR_MOD_RD_SHMEM, AR_IID_CAP_SHMEM, 1, 0}};
+    static const Link l[] = {{AR_IID_I2S_SOURCE, AR_IID_CAP_CNV}, {AR_IID_CAP_CNV, AR_IID_CAP_ENC}, {AR_IID_CAP_ENC, AR_IID_CAP_SHMEM}};
+    return graph_open(out, capacity, port, token, &sg, &c, m, 3, l, 3);
+}
+
 static void hw_ep_mf(W *w, uint32_t iid, const ArFormat *f)
 {
     const uint32_t at = param_begin(w, iid, PARAM_HW_EP_MF);
@@ -161,7 +183,31 @@ uint32_t ar_config_dp_device(uint8_t *out, uint32_t capacity, uint32_t port, uin
     return finish(&w);
 }
 
-/* PCM output format of a decoder or converter. */
+uint32_t ar_config_i2s_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f, uint32_t lpaif, uint32_t index,
+                              uint32_t line, uint32_t own)
+{
+    W w;
+    begin(&w, out, capacity, port, AR_APM_IID, token, AR_OP_SET_CFG);
+    const uint32_t cmd = cmd_payload_start(&w);
+    const uint32_t at = param_begin(&w, AR_IID_I2S_SOURCE, PARAM_I2S_INTF);
+    put32(&w, lpaif); put32(&w, index); put16(&w, line); put16(&w, own);
+    param_end(&w, at);
+    hw_ep_mf(&w, AR_IID_I2S_SOURCE, f);
+    frame_size_factor(&w, AR_IID_I2S_SOURCE);
+    /* What Android's calibration file (QXR_WSA883X_acdb_cal.acdb) sets on this module besides: no names, all zero but the layout of the samples,
+     * 3: one channel after the other, unpacked. */
+    static const struct {uint32_t id, words, value;} more[] = {{0x0800113C, 4, 0}, {0x08001176, 1, 0}, {0x080013D5, 1, 0}, {0x08001A7E, 1, 0},
+                                                              {0x08001A7F, 1, DEINTERLEAVED_UNPACKED}};
+    for (unsigned i = 0; i < sizeof more / sizeof *more; ++i) {
+        const uint32_t m = param_begin(&w, AR_IID_I2S_SOURCE, more[i].id);
+        for (uint32_t k = 0; k < more[i].words; ++k) put32(&w, more[i].value);
+        param_end(&w, m);
+    }
+    cmd_payload_end(&w, cmd);
+    return finish(&w);
+}
+
+/* PCM output format of a decoder, converter or encoder. */
 static void pcm_output(W *w, uint32_t iid, const ArFormat *f, uint32_t interleaving)
 {
     const uint32_t at = param_begin(w, iid, PARAM_PCM_OUTPUT);
@@ -179,6 +225,17 @@ uint32_t ar_config_playback_stream(uint8_t *out, uint32_t capacity, uint32_t por
     const uint32_t cmd = cmd_payload_start(&w);
     pcm_output(&w, AR_IID_PLAY_DEC, f, INTERLEAVED);
     pcm_output(&w, AR_IID_PLAY_CNV, f, DEINTERLEAVED_UNPACKED);
+    cmd_payload_end(&w, cmd);
+    return finish(&w);
+}
+
+uint32_t ar_config_capture_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f)
+{
+    W w;
+    begin(&w, out, capacity, port, AR_APM_IID, token, AR_OP_SET_CFG);
+    const uint32_t cmd = cmd_payload_start(&w);
+    pcm_output(&w, AR_IID_CAP_CNV, f, INTERLEAVED);
+    pcm_output(&w, AR_IID_CAP_ENC, f, INTERLEAVED);
     cmd_payload_end(&w, cmd);
     return finish(&w);
 }
@@ -233,6 +290,28 @@ uint32_t ar_write(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token
     return finish(&w);
 }
 
+uint32_t ar_read(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes)
+{
+    W w;
+    begin(&w, out, capacity, port, AR_IID_CAP_SHMEM, token, AR_OP_READ);
+    put32(&w, (uint32_t)address); put32(&w, (uint32_t)(address >> 32)); put32(&w, handle); put32(&w, bytes);
+    put32(&w, 0); put32(&w, 0); put32(&w, 0); put32(&w, 0);         /* no metadata */
+    return finish(&w);
+}
+
+uint32_t ar_prm_clock(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t clock, uint32_t hz)
+{
+    W w;
+    begin(&w, out, capacity, port, AR_PRM_IID, token, hz ? AR_OP_PRM_REQUEST : AR_OP_PRM_RELEASE);
+    const uint32_t cmd = cmd_payload_start(&w);
+    const uint32_t at = param_begin(&w, AR_PRM_IID, PARAM_HW_CLOCK);
+    put32(&w, 1); put32(&w, clock);
+    if (hz) {put32(&w, hz); put32(&w, 1); put32(&w, 0);}              /* attribute "couple no", default root */
+    set32(&w, at + 8, w.n - at - PARAM_HEADER);
+    cmd_payload_end(&w, cmd);
+    return finish(&w);
+}
+
 uint32_t ar_prm_vote(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint32_t block, int enable)
 {
     W w;
@@ -274,6 +353,10 @@ int ar_parse(const uint8_t *in, uint32_t length, ArAnswer *a)
         if (p.payload_bytes < 16) return ArBad;
         a->address = le32(d) | (uint64_t)le32(d + 4) << 32; a->handle = le32(d + 8); a->status = le32(d + 12);
         return ArWriteDone;
+    case AR_OP_READ_DONE:                                            /* status, address, handle, bytes, offset */
+        if (p.payload_bytes < 20) return ArBad;
+        a->status = le32(d); a->address = le32(d + 4) | (uint64_t)le32(d + 8) << 32; a->handle = le32(d + 12); a->bytes = le32(d + 16);
+        return ArReadDone;
     default:
         return ArUnknown;
     }

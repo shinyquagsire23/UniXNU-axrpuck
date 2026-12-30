@@ -19,7 +19,7 @@ from pathlib import Path
 DEVICE = Path(__file__).resolve().parents[1]
 PACKAGE = DEVICE / 'package'
 C_SOURCES = ('AxrpuckGpr', 'AxrpuckAudioReach', 'AxrpuckDpAudioRegs')
-CXX_SOURCES = ('AxrpuckDpAudio', 'AxrpuckDp', 'AxrpuckAdsp', 'AxrpuckAudio')
+CXX_SOURCES = ('AxrpuckDpAudio', 'AxrpuckDp', 'AxrpuckAdsp', 'AxrpuckAudio', 'AxrpuckDpIn', 'AxrpuckDpInSound')
 
 
 def fail(message):

@@ -198,10 +198,44 @@ static void ring(void)
     CHECK(s[0] == 32767 && s[1] == -32767 && s[2] == 32767 && s[3] == -32767 && s[4] == 0 && s[5] == 16383 && s[7] == -16383 && r->written == 4);
 }
 
+/* The DisplayPort input's sound: the recording graph, its settings, a buffer asked for and one that came back. */
+static void capture(void)
+{
+    uint8_t b[GPR_MAX_PACKET];
+    uint32_t iid[8], id[8], off[8];
+    const ArFormat f = {48000, 16, 2};
+    GprPacket p;
+    ArAnswer a;
+    uint32_t n = ar_open_i2s_device(b, sizeof b, 0x2002, 1);
+    CHECK(n && blocks(b, n, iid, id, off, 8) == 5 && le32(b + off[2] + 16) == 0x0700100B && le32(b + off[2] + 20) == AR_IID_I2S_SOURCE);
+    n = ar_config_i2s_device(b, sizeof b, 0x2002, 2, &f, AR_LPAIF_VA, 0, 2, 0);
+    CHECK(n && blocks(b, n, iid, id, off, 8) == 8 && id[7] == 0x08001A7F && le32(b + off[7]) == 3 && iid[0] == AR_IID_I2S_SOURCE && id[0] == 0x08001019 && id[1] == 0x08001017 && id[2] == 0x08001018);
+    CHECK(le32(b + off[0]) == 3 && le32(b + off[0] + 4) == 0 && le32(b + off[0] + 8) == 2);      /* line 2, word select from outside */
+    n = ar_open_capture_stream(b, sizeof b, 0x2002, 3);
+    CHECK(n && blocks(b, n, iid, id, off, 8) == 5 && le32(b + off[4]) == 3 && le32(b + off[4] + 4) == AR_IID_I2S_SOURCE &&
+          le32(b + off[4] + 12) == AR_IID_CAP_CNV && le32(b + off[4] + 44) == AR_IID_CAP_SHMEM);
+    n = ar_config_capture_stream(b, sizeof b, 0x2002, 4, &f);
+    CHECK(n && blocks(b, n, iid, id, off, 8) == 2 && iid[0] == AR_IID_CAP_CNV && iid[1] == AR_IID_CAP_ENC);
+    n = ar_read(b, sizeof b, 0x2002, 5, 0x110004800ull, 7, 1920);
+    CHECK(n == 56 && gpr_decode(b, n, &p) == GprOk && p.dst_port == AR_IID_CAP_SHMEM && p.opcode == 0x0400100B && le32(b + 24) == 0x10004800 &&
+          le32(b + 28) == 1 && le32(b + 32) == 7 && le32(b + 36) == 1920);
+    n = ar_prm_clock(b, sizeof b, 0x2002, 6, AR_CLK_VA_I2S_OUTSIDE, 1536000);
+    CHECK(n == 76 && le32(b + 44) == 0x0800102C && le32(b + 48) == 20 && le32(b + 56) == 1 && le32(b + 60) == 0x109 && le32(b + 64) == 1536000);
+    n = ar_prm_clock(b, sizeof b, 0x2002, 6, AR_CLK_VA_I2S_OUTSIDE, 0);
+    CHECK(n == 64 && le32(b + 20) == AR_OP_PRM_RELEASE && le32(b + 48) == 8);
+    const uint32_t done[14] = {0, 0x10004800, 1, 7, 1920};            /* as long as the DSP sends it, with time stamp and metadata */
+    const GprPacket q = {.dst_domain = GPR_DOMAIN_APPS, .src_domain = GPR_DOMAIN_ADSP, .src_port = AR_IID_CAP_SHMEM, .dst_port = 0x2002, .token = 5,
+                         .opcode = AR_OP_READ_DONE};
+    n = gpr_encode(b, sizeof b, &q, (const uint8_t *)done, sizeof done);
+    CHECK(n == 80 && n <= AR_ANSWER_BYTES && ar_parse(b, 64, &a) == ArBad && ar_parse(b, n, &a) == ArReadDone && !a.status && a.address == 0x110004800ull && a.bytes == 1920 && a.token == 5);
+    CHECK(ar_open_capture_stream(b, 100, 1, 1) == 0);
+}
+
 int main(void)
 {
     gpr();
     graphs();
+    capture();
     controller();
     ring();
     printf("PASS dpaudio: %u checks\n", checks);

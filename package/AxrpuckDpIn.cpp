@@ -10,6 +10,7 @@
 //
 // Who wants it: kern.axrpuck_dpin (AxrpuckDpInView.h), for as long as somebody reads it, and the tests:
 //   dpin-test=N    N seconds after the start on for 60 s, then off, and all of it once more after a minute
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -19,6 +20,7 @@
 #include "AxrpuckAdsp.h"
 #include "AxrpuckDpInCamera.h"
 #include "AxrpuckDpInLink.h"
+#include "AxrpuckDpInSound.h"
 #include "AxrpuckDpInView.h"
 #include "AxrpuckWireless.h"
 
@@ -36,7 +38,7 @@ constexpr unsigned kAttentionMs = 400;                 // attention_delay_ms
 volatile uint32_t gWanted;
 volatile uint64_t gAskedNs;                            // when a program last read the view
 IOLock *gViewLock;
-IOMemoryMap *gMap;                                     // the ring in one program at a time
+IOMemoryMap *gMap, *gSoundMap;                         // the rings in one program at a time
 int gMapPid;
 volatile uint32_t gReport, gReports;                   // the DSP's last report and how many there were
 bool gPowered;
@@ -111,6 +113,7 @@ void look() {
     gLast = now;
     printf("axrpuck dpin: picture %ux%u of %ux%u at %u kHz, %u.%02u Hz, format %u, event %#x; sound %u kHz, %u channels\n", now.width, now.height,
            now.htotal, now.vtotal, now.clock, now.fps100 / 100, now.fps100 % 100, now.format, now.event, now.audio_khz, now.audio);
+    axrpuck_dpin_sound(now.audio_khz == 48 && now.audio == 2);
     if (same) return;
     gStill = 0;
     gCaptures = false;
@@ -121,6 +124,7 @@ void look() {
     } else axrpuck_dpin_capture_stop();
 }
 void detach(bool acknowledge) {
+    axrpuck_dpin_sound(false);
     axrpuck_dpin_capture_stop();
     gCaptures = false;
     gLast = {};
@@ -266,10 +270,14 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     const int pid = proc_pid(req->p);
     if (!gMap || gMapPid != pid) {                     // the last program's mapping went with it, or goes now
         if (gMap) gMap->release();
+        if (gSoundMap) gSoundMap->release();
         gMap = axrpuck_dpin_map(current_task());
+        IOBufferMemoryDescriptor *const sound = axrpuck_dpin_sound_ring();
+        gSoundMap = sound ? sound->createMappingInTask(current_task(), 0, kIOMapAnywhere | kIOMapReadOnly) : nullptr;
         gMapPid = pid;
     }
     v.address = gMap ? gMap->getVirtualAddress() : 0;
+    v.sound = gSoundMap ? gSoundMap->getVirtualAddress() : 0;
     IOLockUnlock(gViewLock);
     return SYSCTL_OUT(req, &v, sizeof v);
 }
@@ -277,6 +285,7 @@ SYSCTL_PROC(_kern, OID_AUTO, axrpuck_dpin, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG
 
 extern "C" void axrpuck_dpin_start(void) {
     gViewLock = IOLockAlloc();
+    axrpuck_dpin_sound_start();
     thread_t thread = nullptr;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

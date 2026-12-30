@@ -22,6 +22,8 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var last: UInt32 = 0
     @ObservationIgnored private var count = Count()
+    @ObservationIgnored private var sound: Sound?
+    @ObservationIgnored private var soundAgain = 0.0      // when to look after the sound next: an interruption stops the engine
     private struct Count {var shown = 0, missed = 0, busy = 0, since = CACurrentMediaTime(), copying = 0.0}
 
     override init() {
@@ -63,6 +65,8 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
             link = nil
             last = 0
             state = .waiting
+            sound?.stop()
+            sound = nil
         }
     }
 
@@ -87,11 +91,16 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
             draw(UnsafeRawPointer(bitPattern: UInt(view.address))! + Int(view.latest & 3) * Int(view.slot_bytes))
         }
         let now = CACurrentMediaTime()
+        if view.sound != 0, state == .runs, now >= soundAgain, sound?.runs != true {
+            soundAgain = now + 2
+            if sound == nil {sound = Sound(view.sound)}
+            _ = sound?.start()
+        }
         if now - count.since >= 10 {
             let c = count
             if c.shown > 0 {
                 say(String(format: "%.1f pictures a second, %d missed, %d busy, %.2f ms a copy", Double(c.shown) / (now - c.since), c.missed, c.busy,
-                           c.copying * 1000 / Double(c.shown)))
+                           c.copying * 1000 / Double(c.shown)) + (sound.map {"; sound: " + $0.words} ?? ""))
             }
             count = Count()
         }

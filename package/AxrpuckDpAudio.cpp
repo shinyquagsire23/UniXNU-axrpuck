@@ -26,11 +26,11 @@ namespace {
 constexpr uint32_t kIntentSize = 512, kIntentCount = 20;   // the device tree's qcom,intents of qcom,gpr
 constexpr uint32_t kPort = 0x2001;                         // our GPR port; every answer comes back to it
 constexpr uint32_t kPrmPort = 7;                           // the q6prm service's port (device tree reg), as audio_prm_dlkm sends
-constexpr uint32_t kAnswers = 16, kAnswerBytes = 128;
+constexpr uint32_t kAnswers = 16, kAnswerBytes = AR_ANSWER_BYTES;
 constexpr uint32_t kChannels = AX_RING_CHANNELS, kPeriodFrames = AX_RING_PERIOD, kPeriodBytes = kPeriodFrames * kChannels * 2;
 constexpr uint32_t kSlots = 8, kSlotBytes = 2048, kInFlight = 4;
 constexpr uint32_t kPage = 4096, kBufferBytes = kSlots * kSlotBytes, kTablePages = 3;
-static_assert(kPeriodBytes <= kSlotBytes && kInFlight <= kSlots && !(kBufferBytes % kPage), "buffer layout");
+static_assert(kPeriodBytes <= kSlotBytes && kInFlight <= kSlots && !(kBufferBytes % kPage) && !(kDpInSoundBytes % kPage), "buffer layout");
 // msm-audio-ion: streams 0x1001 and 0x1061, IOVA pool 0x10000000..0x1fffffff; the DSP takes an address as IOVA | (stream & 0xf) << 32.
 constexpr uint16_t kStreams[2] = {0x1001, 0x1061};
 constexpr uint64_t kIova = 0x10000000, kDspAddress = kIova | 1ull << 32;
@@ -44,7 +44,10 @@ struct State {
     uint32_t head, count, lost;
     bool up;
     unsigned mode, prm;
-    IOBufferMemoryDescriptor *memory;  // the tables, then the buffer
+    bool ready;                        // the DSP's audio framework answered
+    IOLock *memoryLock;                // the next three: sound out and sound in come at any time
+    int mapped;                        // 0: not tried, 1, or -1: failed
+    IOBufferMemoryDescriptor *memory;  // the tables, the buffer, and the DisplayPort input's buffer
     uint8_t *buffer;
     AxrpuckSmmuDomain domains[2];
     IOBufferMemoryDescriptor *ringMemory;
@@ -75,6 +78,8 @@ void dspState(void *, int up) {
     IOLockUnlock(gA->lock);
 }
 void dspReceive(void *, const uint8_t *data, uint32_t length) {
+    GprPacket p;
+    if (gpr_decode(data, length, &p) == GprOk && p.dst_port == kDpInSoundPort) return axrpuck_dpin_sound_answer(data, length);
     IOLockLock(gA->lock);
     if (gA->count < kAnswers) {
         Answer &slot = gA->answers[(gA->head + gA->count++) % kAnswers];
@@ -135,8 +140,8 @@ void faults(const char *when) {
         if (f.fsr & 0xc00001fe) printf("axrpuck dpaud: smmu fault on %#x %s: fsr %#x fsynr %#x address %#llx\n", kStreams[i], when, f.fsr, f.fsynr, f.address);
     }
 }
-bool mapMemory() {
-    constexpr uint32_t bytes = kTablePages * kPage + kBufferBytes;
+bool mapNow() {
+    constexpr uint32_t bytes = kTablePages * kPage + kBufferBytes + kDpInSoundBytes;
     gA->memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
         IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), bytes, 0x0000fffffffff000ull);
     if (!gA->memory || gA->memory->prepare() != kIOReturnSuccess) return false;
@@ -150,12 +155,20 @@ bool mapMemory() {
     l1[kIova >> 30] = (pa + kPage) | 3;
     l2[(kIova >> 21) & 511] = (pa + 2 * kPage) | 3;
     // XN, nG, AF, inner shareable, read and write, write-back: the audio device is dma-coherent. Only the buffer's pages are mapped.
-    for (unsigned i = 0; i < kBufferBytes / kPage; ++i)
+    for (unsigned i = 0; i < (kBufferBytes + kDpInSoundBytes) / kPage; ++i)
         l3[((kIova >> 12) & 511) + i] = (pa + (kTablePages + i) * kPage) | 0x0060000000000f43ull;
     clean(l1, bytes);
     for (unsigned i = 0; i < 2; ++i)
         if (!axrpuck_smmu_attach(i ? "dpaud1" : "dpaud0", kStreams[i], 0, pa, 32, false, &gA->domains[i])) return false;
     return true;
+}
+
+bool mapMemory() {
+    IOLockLock(gA->memoryLock);
+    if (!gA->mapped) gA->mapped = mapNow() ? 1 : -1;
+    const bool ok = gA->mapped > 0;
+    IOLockUnlock(gA->memoryLock);
+    return ok;
 }
 
 // ---- the stream ----
@@ -294,6 +307,7 @@ void audioThread(void *, wait_result_t) {
     }
     printf("axrpuck dpaud: adsp_apps is up\n");
     if (!frameworkReady() || gA->mode == 3) return;
+    __atomic_store_n(&gA->ready, true, __ATOMIC_RELEASE);
     // The graph's clock comes from the DisplayPort stream, so nothing of it is set up before there is one.
     if (!waitFor(300, axrpuck_dp_stream_up)) {printf("axrpuck dpaud: no DisplayPort stream\n"); return;}
     if (!axrpuck_dp_has_audio()) {printf("axrpuck dpaud: the glasses are the sink, they take sound over USB\n"); return;}
@@ -315,6 +329,15 @@ void audioThread(void *, wait_result_t) {
 }
 }  // namespace
 
+void axrpuck_dsp_clean(const void *p, size_t bytes) {clean(p, bytes);}
+bool axrpuck_dsp_sound_send(const uint8_t *packet, uint32_t length) {return send(packet, length);}
+bool axrpuck_dsp_sound(uint8_t **buffer, uint64_t *address) {
+    if (!gA || !__atomic_load_n(&gA->ready, __ATOMIC_ACQUIRE) || !mapMemory()) return false;
+    *buffer = gA->buffer + kBufferBytes;
+    *address = kDspAddress + kBufferBytes;
+    return true;
+}
+
 extern "C" IOBufferMemoryDescriptor *axrpuck_dp_audio_ring(void) {return gA ? gA->ringMemory : nullptr;}
 
 // From axrpuck_adsp_start, before the DSP runs: the DSP opens the channel as soon as it is up.
@@ -325,6 +348,7 @@ extern "C" void axrpuck_dp_audio_start(void) {
     a->mode = argument & 15;
     a->prm = argument & 16;
     a->lock = IOLockAlloc();
+    a->memoryLock = IOLockAlloc();
     if (a->mode != 3) {
         a->ringMemory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, IOOptionBits(kIODirectionInOut) |
             IOOptionBits(kIOMemoryKernelUserShared), round_page(AX_RING_BYTES), PAGE_SIZE);
@@ -337,7 +361,7 @@ extern "C" void axrpuck_dp_audio_start(void) {
             a->ring->magic = AX_RING_MAGIC;
         }
     }
-    if (!a->lock || (a->mode != 3 && !a->ring)) {printf("axrpuck dpaud: no memory\n"); return;}
+    if (!a->lock || !a->memoryLock || (a->mode != 3 && !a->ring)) {printf("axrpuck dpaud: no memory\n"); return;}
     gA = a;
     static const AxrpuckAdspClient client = {dspState, dspReceive};
     a->channel = axrpuck_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr);

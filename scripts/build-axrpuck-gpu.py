@@ -246,6 +246,8 @@ def main():
     objects.append(OUT / 'AxrpuckDpIn.o')
     compile_board(record, DEVICE / 'package/AxrpuckDpInCamera.cpp', OUT / 'AxrpuckDpInCamera.o')
     objects.append(OUT / 'AxrpuckDpInCamera.o')
+    compile_board(record, DEVICE / 'package/AxrpuckDpInSound.cpp', OUT / 'AxrpuckDpInSound.o')
+    objects.append(OUT / 'AxrpuckDpInSound.o')
     # dpaud=<n>: sound over that output through the DSP (package/AxrpuckDpAudio.cpp).
     compile_board(record, DEVICE / 'package/AxrpuckDpAudio.cpp', OUT / 'AxrpuckDpAudio.o')
     objects.append(OUT / 'AxrpuckDpAudio.o')
