@@ -160,7 +160,7 @@ void dwc3_vendor_status(const struct dwc3 *dev, struct dwc3_vendor_status *statu
  * report. The reports, little endian, each with its number first:
  *   1, 8 bytes: buttons, x and y (absolute, 0..32767), wheel, sideways wheel (signed, relative)
  *   2, 9 bytes: modifiers, 0, six key usages
- *   3, 6 bytes: buttons, x and y (signed, relative) */
+ * One mouse only: macOS makes one of all mice of an interface, and the buttons of a second one, never pressed, clear the first one's (v642). */
 #define DWC3_HID_MAX_BYTES 16u
 void dwc3_hid_offer(struct dwc3 *dev, int on);
 /* 0: no host has taken it; 1: a report is on its way; 2: ready for one. */

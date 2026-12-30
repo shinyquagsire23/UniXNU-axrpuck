@@ -8,6 +8,7 @@ import UIKit
     private var waiting: [[UInt8]] = []
     private var buttons: UInt8 = 0, x: UInt16 = 0, y: UInt16 = 0
     private var modifiers: UInt8 = 0, keys: [UInt8] = []
+    var side = 0.0                                     // the part of the picture's width that is a black bar, on either side
     var takes = false {didSet {if !takes {waiting = []; buttons = 0; modifiers = 0; keys = []}}}
 
     func flush() {
@@ -32,7 +33,7 @@ import UIKit
         add(r)
     }
     func move(_ p: CGPoint) {                          // 0 to 1 across the picture
-        x = UInt16(max(0, min(1, p.x)) * 32767)
+        x = UInt16(max(0, min(1, (p.x - side) / (1 - 2 * side))) * 32767)
         y = UInt16(max(0, min(1, p.y)) * 32767)
         point()
     }

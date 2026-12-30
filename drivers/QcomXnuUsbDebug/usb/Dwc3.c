@@ -119,7 +119,7 @@ static const uint8_t vother_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 7, 98, 3)};
 static const uint8_t vqualifier[] = {10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0};
 _Static_assert(sizeof(vconfig_hs) == 98 && sizeof(config_hs) == 67, "configuration descriptor lengths");
 /* The optional mouse and keyboard: 98 + 25 bytes. */
-#define HID_REPORT_BYTES 166
+#define HID_REPORT_BYTES 112
 #define HID_FUNCTION \
     9, 4, 3, 0, 1, 3, 0, 0, 0, \
     9, 0x21, 0x11, 1, 33, 1, 0x22, HID_REPORT_BYTES, 0, \
@@ -131,10 +131,7 @@ static const uint8_t hid_report[] = {
     9, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 1, 0x81, 6, 5, 12, 10, 0x38, 2, 0x81, 6, 0xc0, 0xc0,
     5, 1, 9, 6, 0xa1, 1, 0x85, 2, 5, 7,                                                   /* 2: keyboard */
     0x19, 0xe0, 0x29, 0xe7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2, 0x95, 1, 0x75, 8, 0x81, 3,
-    0x19, 0, 0x29, 0xe7, 0x26, 0xe7, 0, 0x95, 6, 0x81, 0, 0xc0,
-    5, 1, 9, 2, 0xa1, 1, 0x85, 3, 9, 1, 0xa1, 0,                                          /* 3: mouse, relative */
-    5, 9, 0x19, 1, 0x29, 3, 0x15, 0, 0x25, 1, 0x95, 3, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 5, 0x81, 3,
-    5, 1, 9, 0x30, 9, 0x31, 0x16, 1, 0x80, 0x26, 0xff, 0x7f, 0x75, 16, 0x95, 2, 0x81, 6, 0xc0, 0xc0};
+    0x19, 0, 0x29, 0xe7, 0x26, 0xe7, 0, 0x95, 6, 0x81, 0, 0xc0};
 _Static_assert(sizeof(hid_report) == HID_REPORT_BYTES, "report descriptor length");
 static const uint8_t hid_config_hs[] = {VENDOR_CONFIG_BYTES(0, 2, 2, 123, 4), HID_FUNCTION};
 static const uint8_t hid_config_fs[] = {VENDOR_CONFIG_BYTES(64, 0, 2, 123, 4), HID_FUNCTION};
@@ -476,9 +473,9 @@ static int setup_request(struct dwc3 *d)
         reply = value == 0x2200 ? hid_report : hid_config_hs + 107; n = value == 0x2200 ? sizeof(hid_report) : 9; ok = 1;
     } else if (d->hid && index == 3 && s[0] == 0x21 && s[1] == 10 && length == 0) {
         ok = 1; /* SET_IDLE: a report comes when something changed, whatever the host asks for */
-    } else if (d->hid && index == 3 && s[0] == 0xa1 && s[1] == 1 && value >= 0x101 && value <= 0x103) {
+    } else if (d->hid && index == 3 && s[0] == 0xa1 && s[1] == 1 && (value == 0x101 || value == 0x102)) {
         zero(d->control_reply, 9); d->control_reply[0] = (uint8_t)value; /* GET_REPORT: nothing pressed */
-        reply = d->control_reply; n = value == 0x101 ? 8 : value == 0x102 ? 9 : 6; ok = 1;
+        reply = d->control_reply; n = value == 0x101 ? 8 : 9; ok = 1;
     } else if ((s[0] == 0x80 || s[0] == 0x81 || s[0] == 0x82) && s[1] == 0 &&
                value == 0 && length == 2 && ((s[0] == 0x80 && index == 0) ||
                (s[0] == 0x81 && index < d->interfaces) ||

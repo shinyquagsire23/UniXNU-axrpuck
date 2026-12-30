@@ -119,7 +119,7 @@ static void reports(const uint8_t *p, size_t n)
         }
         at += 1 + bytes;
     }
-    assert(at == n && !depth && bits[1] == 7 * 8 && bits[2] == 8 * 8 && bits[3] == 5 * 8);
+    assert(at == n && !depth && bits[1] == 7 * 8 && bits[2] == 8 * 8 && !bits[3]);
 }
 int main(void)
 {
@@ -145,7 +145,7 @@ int main(void)
     setup(0x81, 6, 0x2100, 3, 9); assert(answer() == 9 && !memcmp(dma + 8192 + 4096, c + 107, 9));
     setup(0x21, 10, 0, 3, 0); status_in();
     setup(0xa1, 1, 0x102, 3, 9); assert(answer() == 9 && dma[8192 + 4096] == 2 && !dma[8192 + 4097]);
-    setup(0xa1, 1, 0x104, 3, 9); assert(stalled());
+    setup(0xa1, 1, 0x103, 3, 9); assert(stalled());
     setup(0x21, 9, 0x202, 3, 0); assert(stalled());
     setup(0x82, 0, 0, 0x84, 2); assert(answer() == 2);
     /* Reports: one at a time, and one that failed does not end the console. */

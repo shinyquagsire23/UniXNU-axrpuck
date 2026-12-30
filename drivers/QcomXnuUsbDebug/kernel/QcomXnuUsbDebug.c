@@ -1205,7 +1205,8 @@ static struct {
     uint64_t stall_since, last_attempt, detached_at, attach_at;
     uint32_t frame;
     unsigned int seen, attempts, recoveries, detached, speed, data_seen, dataless, super_worked;
-    uint64_t data_since, test_since;
+    uint64_t data_since, test_since, hid_since;
+    uint32_t hid_tried;
     /* Beacon: what the device saw after the last attach, and the pattern state. */
     uint64_t observe_at, beacon_at;
     uint32_t observe_events[4], observe_frame, beacon_rst_base, word, apsd, observe_setups, observe_failures, observe_pollerr;
@@ -1461,6 +1462,20 @@ static void link_watch_owned(void)
             dwc3_unlimit_speed(native.core);
             link.attempts = 2u;                        /* with the core programmed again: a plain reconnect failed (v627) */
             link_line("has its fast lanes back: reconnecting, attempt", link.attempts, 0);
+            link_recover_owned(link.attempts);
+            link.last_attempt = link.stall_since = counter();
+            return;
+        }
+        /* The mouse and keyboard come and go with a connection. When the port was at high speed already, lending its lanes makes none (seen on
+         * v640): once more then. After the end the lanes' own reconnect goes first. */
+        if (dwc3_super_speed(native.core) || (dwc3_hid_state(native.core) != 0) == (hid_offered != 0)) {
+            link.hid_since = 0;
+            link.hid_tried = 0;
+        } else if (!link.hid_since) link.hid_since = now;
+        else if (!link.hid_tried && now - link.hid_since > frequency * (hid_offered ? 3u : 9u)) {
+            link.hid_tried = 1;
+            link.attempts = 2u;                        /* a plain one enumerates, but moves no bulk data afterwards (v627, v641) */
+            link_line("reconnects for the mouse and keyboard, offered", hid_offered, 0);
             link_recover_owned(link.attempts);
             link.last_attempt = link.stall_since = counter();
             return;

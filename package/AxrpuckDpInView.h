@@ -10,10 +10,10 @@
 #include <stdint.h>
 enum {AXRPUCK_DPIN_MAGIC = 0x32495044};                /* "DPI2" */
 /* A report's first byte and its length. 1: buttons (1 left, 2 right, 4 middle), x and y from 0 to 32767 (16 bits each), wheel, sideways wheel
- * (signed bytes). 2: modifiers, 0, up to six keys, as USB counts them. 3: buttons, x and y, signed 16 bits, relative. */
-enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2, AXRPUCK_DPIN_MOVE = 3};
+ * (signed bytes). 2: modifiers, 0, up to six keys, as USB counts them. */
+enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2};
 static inline uint32_t axrpuck_dpin_report_bytes(uint32_t report) {
-    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : report == AXRPUCK_DPIN_MOVE ? 6 : 0;
+    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : 0;
 }
 enum {
     AXRPUCK_DPIN_OFFERED = 1,                          /* the port offers the input; nobody sends */

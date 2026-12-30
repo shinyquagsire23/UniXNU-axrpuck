@@ -114,6 +114,29 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         }
     }
 
+    // A computer that shows the same as on its own, narrower screen leaves black bars at both sides, and counts the pointer's places without them.
+    // The narrowest pair of the last four seconds counts; one that is as wide as a 4:3 film's is not taken for a screen's.
+    @ObservationIgnored private var barsAgain = 0.0
+    @ObservationIgnored private var barsSeen: [Int] = []
+    private func bars(_ picture: UnsafeRawPointer) {
+        var left = width, right = width
+        for y in stride(from: 4, to: height, by: 9) {
+            let row = picture + y * rowBytes
+            let black = {(x: Int) in row.load(fromByteOffset: 2 * x + 1, as: UInt8.self) <= 20}
+            var n = 0
+            while n < left, black(n) {n += 1}
+            if n == width {continue}
+            left = min(left, n)
+            n = 0
+            while n < right, black(width - 1 - n) {n += 1}
+            right = min(right, n)
+        }
+        if left == width {return}                          // all black
+        barsSeen = barsSeen.suffix(7) + [abs(left - right) <= 4 && left >= 48 && left <= 200 ? (left + right) / 2 : 0]
+        let now = Double(barsSeen.min() ?? 0) / Double(width)
+        if now != remote.side {remote.side = now; say("bars of \(Int(now * Double(width))) at the sides")}
+    }
+
     private func draw(_ picture: UnsafeRawPointer) {
         guard let texture, let unpack, let queue, uploads.count == 3 else {return}
         guard free.wait(timeout: .now()) == .success else {count.busy += 1; return}
@@ -122,6 +145,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         let buffer = uploads.removeFirst()
         uploads.append(buffer)
         memcpy(buffer.contents(), picture, rowBytes * height)
+        if start >= barsAgain {barsAgain = start + 0.5; bars(buffer.contents())}
         count.copying += CACurrentMediaTime() - start
         let target = texture.replace(using: commands)
         let pass = MTLRenderPassDescriptor()

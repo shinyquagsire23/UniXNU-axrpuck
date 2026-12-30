@@ -51,7 +51,7 @@ volatile uint32_t gReport, gReports, gEmpty;           // the DSP's last report,
 uint64_t gNextLook, gLastPin = 2;                      // the next question to the bridge, the interrupt pin
 bool gPowered;
 unsigned gFlip, gLanes;
-bool gCaptures;
+bool gCaptures, gAskedAgain;                           // the second: the bridge was asked once more, without a picture since
 constexpr uint64_t kPauseMs = 10000, kSureMs = 10000, kSureConsoleMs = 12000;     // a console talks to its dock first: 3 s
 uint32_t gLatestSeen, gStill;
 lt7911_picture gLast;                                  // the bridge's last report
@@ -113,8 +113,14 @@ void look() {
     const bool same = lt7911_same(&now, &gLast);
     if (same && gCaptures) {                           // nothing came since the last look: ask the bridge for its output again
         const uint32_t latest = axrpuck_dpin_latest();
-        if (latest == gLatestSeen && ++gStill >= 2) {printf("axrpuck dpin: no pictures; output on again: %d\n", axrpuck_dpin_mipi(true)); gStill = 0;}
-        if (latest != gLatestSeen) gStill = 0;
+        if (latest == gLatestSeen && ++gStill >= 2) {
+            // When that was not enough, the receiver as well: it can start into a stream it never finds its way into (v642).
+            const bool all = gAskedAgain;
+            gAskedAgain = true;
+            printf("axrpuck dpin: no pictures; %s again: %d\n", all ? "receiver" : "output on", all ? axrpuck_dpin_capture_start(now.clock) : axrpuck_dpin_mipi(true));
+            gStill = 0;
+        }
+        if (latest != gLatestSeen) {gStill = 0; gAskedAgain = false;}
         gLatestSeen = latest;
     }
     if (same && now.audio_khz == gLast.audio_khz && now.audio == gLast.audio) return;
