@@ -169,7 +169,7 @@ void report(uint32_t value) {
         // A Mac misses the hot plug when the input comes back seconds after it went off (v624): a pause between the two, and a source that has the
         // lanes but sends nothing for 10 s is taken off and on again, three times at most.
         if (!gLanes || axrpuck_dpin_latest() || gLast.width) sureBy = 0;
-        else if (!sureBy) sureBy = ms + (source ? kSureConsoleMs : kSureMs);
+        else if (!sureBy) sureBy = ms + (source || dpin_fed(port) ? kSureConsoleMs : kSureMs);
         if (on && wanted && sureBy && ms >= sureBy && again < 3) {
             printf("axrpuck dpin: lanes without a picture; again, %u\n", ++again);
             sureBy = 0;

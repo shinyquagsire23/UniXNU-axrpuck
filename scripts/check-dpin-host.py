@@ -161,7 +161,8 @@ int main(void) {
     /* Who it is, by what the port said on 2026-12-29: the Mac feeds the puck, the console lets itself be fed. */
     const uint32_t known = DPIN_PORT_KNOWN, mac = known | 1u << 13 | 1u << 5 | 8 | 3, console = mac | 16, plain = known | 1u << 5 | 8 | 4;
     assert(dpin_source(DPIN_COMPUTER, mac, 99999) == DPIN_COMPUTER && dpin_source(DPIN_COMPUTER, plain | 16, 99999) == DPIN_COMPUTER);
-    assert(dpin_source(DPIN_COMPUTER, console, 100) == DPIN_COMPUTER && dpin_source(DPIN_COMPUTER, console, 700) == DPIN_SWITCH2);
+    assert(dpin_source(DPIN_COMPUTER, console, 7999) == DPIN_COMPUTER && dpin_source(DPIN_COMPUTER, console, 8000) == DPIN_SWITCH2);
+    assert(dpin_fed(console) && !dpin_fed(mac) && !dpin_fed(plain | 16) && !dpin_fed(console & ~known) && !dpin_fed(console & ~8u));
     assert(dpin_source(DPIN_SWITCH2, console, 99999) == DPIN_SWITCH2 && dpin_source(DPIN_SWITCH2, known, 4000) == DPIN_SWITCH2);
     assert(dpin_source(DPIN_SWITCH2, known, 5000) == DPIN_COMPUTER && dpin_source(DPIN_SWITCH2, 0, 99999) == DPIN_SWITCH2);
     /* The port manager's log: only lines about the input, each once. */

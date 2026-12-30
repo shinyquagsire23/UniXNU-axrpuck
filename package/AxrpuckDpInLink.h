@@ -34,13 +34,18 @@ static inline uint32_t dpin_command(uint32_t word, uint8_t *command, uint8_t *ar
 }
 /* Which of the two it is, from the port's status (UCSI connector status, bits 31:16; bit 16 here: known). A computer feeds the puck. A host that
  * lets the puck feed it is a console or another handheld, and those take a dock for a display as well. `ms`: how long the status has been so.
+ * The DSP knows a Switch 2 by itself when that attaches as a power source, which it tries within a second, and becomes its dock: the picture is
+ * there 2 s later. A reconnect in the middle of that costs the console its picture (v632), so the dock is only asked for after 8 s without one.
  * An empty port is a computer's again; the port is empty for a moment at each reconnect. */
 #define DPIN_PORT_KNOWN 0x10000u
+#define DPIN_DOCK_MS 8000u
+static inline int dpin_fed(uint32_t port) {
+    return port & DPIN_PORT_KNOWN && port & 8u && (port & 7u) == 3 && port & 16u && ((port >> 13) & 7u) == 1;
+}
 static inline unsigned dpin_source(unsigned source, uint32_t port, uint32_t ms) {
     if (!(port & DPIN_PORT_KNOWN)) return source;
     if (!(port & 8u)) return ms >= 5000 ? DPIN_COMPUTER : source;
-    const int fed = (port & 7u) == 3 && port & 16u && ((port >> 13) & 7u) == 1;
-    return source == DPIN_COMPUTER && fed && ms >= 700 ? DPIN_SWITCH2 : source;
+    return source == DPIN_COMPUTER && dpin_fed(port) && ms >= DPIN_DOCK_MS ? DPIN_SWITCH2 : source;
 }
 /* The port manager's own log (its channel PMIC_LOGS_ADSP_APPS, owner 32778): request 0x18 hands over its newest text, lines of "0x<time>:<text>".
  * The same channel also takes requests that set what is logged (0x19) and that read and write the PMICs' registers (owner 32783): never sent.
