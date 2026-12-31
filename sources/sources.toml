@@ -7,7 +7,7 @@ base = "1a1321056ffc5428ae925f4680093718b46ca7c2"
 patch = "Adreno830.patch"
 branch = "niobe"
 into = "UniXNU-niobe-common/drivers/Adreno830"
-tree = "200e34a25d0aee759474e54a2087742a5552b76e"
+tree = "1857687b7066380588056312e95823eebfd52dcd"
 licence = "MIT"
 
 [AdrenoMetal]
@@ -27,7 +27,7 @@ base = "3944d594347d39c4723e6fb41ac37018483e13e5"
 patch = "QcomIris.patch"
 branch = "puck"
 into = "QcomIris"
-tree = "9649a00bd2563a8dea606f81ede5f471cc685b43"
+tree = "5dd65f27e99b64bfb66c967779261fa43b4cbad6"
 licence = "GPL-2.0"
 
 [QcaBluetooth-visionos]

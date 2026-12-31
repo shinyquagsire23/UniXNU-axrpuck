@@ -76,6 +76,17 @@ static int glassesRefresh SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_refresh, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, glassesRefresh, "S", "");
 
+// kern.axrpuck_recorder: how many GPU jobs visionOS's recorder has handed in since the start (Adreno830). The stereo library tells it of a
+// picture only when it is done with those before (xr/AxrpuckPace.h).
+extern "C" volatile uint32_t native_adreno_recorder_jobs __attribute__((weak_import));
+static int recorderJobs SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (&native_adreno_recorder_jobs == nullptr) return ENOENT;
+    const uint32_t jobs = native_adreno_recorder_jobs;
+    return SYSCTL_OUT(req, &jobs, sizeof jobs);
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_recorder, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, recorderJobs, "S", "");
+
 namespace {
 constexpr uint32_t kVendor = 0x3318, kProduct = 0x043a, kPacket = 1024, kTypeSync = 10000, kTypeImu = 11002, kSample = 128, kSyncBytes = 41;
 constexpr unsigned kImuReads = 16, kSyncReads = 2;

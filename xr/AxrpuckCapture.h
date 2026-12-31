@@ -9,8 +9,8 @@
  * at + 0x190 of it. The announcements are cleared when the display starts anew, which also gives the display new pictures. Every picture
  * is told to every recorder; royad takes as many a second as its DefaultVideoFPS says (userspace/apps/installer.m sets it). */
 
-/* One is drawn for each of the display's 72 pictures a second, so with eight a recorder has 111 ms before the one it was told of is drawn
- * over. With four (56 ms) royad was sometimes later, and 2 of 250 pictures of a film were ahead of the next. */
+/* So many a recorder can be behind before the one it was told of is drawn over: eight are 222 ms. With 56 ms royad was sometimes later, and
+ * 2 of 250 pictures of a film were ahead of the next. */
 #define VP_CAPTURE_PICTURES 8u
 
 typedef struct {uintptr_t x, y, z;} vp_mtl_triple_t;
@@ -45,6 +45,7 @@ static id vp_capture_new_picture(id device, uintptr_t format, uintptr_t width, u
     return picture;
 }
 
+#include "AxrpuckPace.h"
 #include "AxrpuckRoomDraw.h"
 
 /* Whether recorders are told of this picture. The byte + 0x4c of each of the five (0x50 bytes) is 1 until it was sent the display's data, and
@@ -86,8 +87,17 @@ static id vp_capture_picture(uint8_t *hmd, void *metal_ctx, id finished, const f
         if (!s_recorders != !recorders) vp_room_want(recorders != 0, vp_send(finished, "device"));
         s_recorders = recorders;
     }
-    const bool wait = recorders != 0 && vp_room_wait();
+    /* Recorders take at most 40 pictures a second (DefaultVideoFPS, set by userspace/apps/installer.m by the same rule), so of the display's 72
+     * every second one is drawn for them. All of them cost a third of the GPU's time while recording. */
+    static axr_pace_t s_pace;
+    const uint32_t every = (uint32_t)ceil(*(const uint32_t *)(hmd + 0x3a8u) / 40.5);
+    uint32_t jobs = 0;
+    size_t size = sizeof jobs;
+    const bool known = recorders != 0 && sysctlbyname("kern.axrpuck_recorder", &jobs, &size, NULL, 0) == 0 && size == sizeof jobs;
+    const bool wait = recorders != 0 && (vp_room_wait() || !axr_pace_tell(&s_pace, *(const uint32_t *)(hmd + 0x3a8u), every, known, jobs));
     vp_capture_pause(hmd, wait);
+    static uint32_t s_told = 0;
+    if (recorders != 0 && !wait && ++s_told % 360 == 0) vp_xr_tell("capture: told of %u pictures, left out %u so far", s_told, s_pace.left_out);
     if (!s_capture.failed && recorders != 0 && !wait) {
         id queue = *(id *)((uint8_t *)metal_ctx + 0x18u);
         id commands = queue ? ((id (*)(id, SEL))objc_msgSend)(queue, s_sel_commandBuffer) : nil;

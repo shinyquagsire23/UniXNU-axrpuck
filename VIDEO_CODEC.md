@@ -115,7 +115,7 @@ The parts missing or weak in QcomIris's encoder path:
 | Gap | Effect | Suggestion |
 | --- | --- | --- |
 | Takes 420v and 420f only | VideoToolbox converts BGRA first (**inferred**); its cost here is **unknown** | measure; let the compositor's capture deliver 420v |
-| Each picture is copied by the CPU: 3.5 MB at 1920x1200, 0.3 GB/s at 90 | CPU time on a puck with little to spare | map the surface as the decoder path can (`vt-direct`) |
+| Each picture is copied by the CPU: 3.5 MB at 1920x1200, 0.3 GB/s at 90 | measured on 2026-12-30: 0.5 ms a picture, 17 ms of each second of a recording; mapping its surface cost more, so those stay mapped now | nothing |
 | 8 bits only; `xf20` is converted, HDR lost | visionOS's "high quality" capture preference asks for 10 bits | leave that preference off |
 | No rate limits, quality, look-ahead or colour description | files are valid; players must guess the colours | later |
 | No multiview HEVC, no HEVC with alpha, no HEIC | spatial recordings and such stay in software | later |
@@ -186,13 +186,27 @@ AV1 decode to the same bytes as in software; H.264 and HEVC encode 90 of 90 pict
 recording in the right colours, and the screen recorder writes HEVC with 36 pictures a second and sound. Known: at the end of most sessions the firmware is
 waited for about a second (`dfin`), without visible harm.
 
+**Screen recordings on 2026-12-30** (images 645 to 654). Three faults, none of them in the VPU:
+
+- *Recordings without their beginning*, about every second one of half a minute. The encoder refused a picture (-12902); at any such error the recorder deletes
+  its film and begins a new one. `VtParavirt.cpp` kept the surfaces of a message in a log that all programs share, so the room camera's decoder and the
+  encoder overwrote each other's. Fixed in QcomIris ("a message's surfaces come from the call").
+- *A picture that runs ahead of the sound* (82 s of picture to 103 s of sound at worst). `royad` makes each picture of the film with a GPU job, one after the
+  other. Behind `backboardd`'s jobs of up to 22 ms it managed 29 to 34 of 36 a second, and the messages it had not read yet named buffers in which newer
+  pictures were by then. The compositor now tells it of a picture only while it owes at most one (`xr/AxrpuckPace.h`; the kernel counts its jobs,
+  `kern.axrpuck_recorder`). Letting its jobs interrupt others, as the compositor's do, cured it too, but cost a tenth of the GPU in switches (image 653).
+- *A slow system while recording*. The compositor drew a second view for each of the 72 pictures a second, though 36 are taken (`xr/AxrpuckCapture.h`), and the
+  finer depth it needs for that took a tenth of the GPU (`depth_tiles` in `xr/AxrpuckMove.metal`, 2.7 ms, now 0.03).
+
+The kernel says every 10 s of a recording: `vt N encoding: in 351 out 351 in 10007 ms, of the film 10000 ms, …`. A film time well below the real one means
+that pictures come late; `capture: told of 360 pictures, left out 12 so far` how often the recorder was behind; `vt N encoder stands` that none has come out for a second. `stage 97 failed: -1` is a picture that came without a surface or a time.
+
 ## 8. Open
 
 - Whether firmware 3.4.1 for `vpu33` takes QcomIris's messages. The structure sizes come from Linux's SM8550 rules; the vendor uses `iris3` rules for niobe.
 - Whether the firmware waits for the fence service of the SoC's control processor (`qcom,vidc,soccp-controller`, DT 20953), which does not run here. Android's log has
   `Synx Already Initialized`.
 - What the boot firmware voted for MMCX and MXC, and whether it left the VPU's clocks on.
-- The cost of VideoToolbox's conversion from BGRA, and of the copy, at 90 pictures a second.
 - IOSurface: visionOS's framework releases surfaces through traps, QcomIris on this kernel through selector 1. A leak would show as memory that grows
   with each played film.
 - Power: the rails stay voted after the first use.

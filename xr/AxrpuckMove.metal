@@ -246,12 +246,13 @@ kernel void depth_fine(depth2d_array<float> from [[texture(0)]], texture2d<float
     for (uint i = 0; i < 4; ++i) nearest = max(nearest, from.read(at.xy * 2 + uint2(i & 1, i >> 1), at.z));
     to.write(float4(nearest), at.xy + uint2(size.x, at.z * size.y * 2));
 }
-kernel void depth_tiles(depth2d_array<float> from [[texture(0)]], texture2d<float, access::write> to [[texture(1)]],
-                        constant uint2 &size [[buffer(0)]], uint3 at [[thread_position_in_grid]]) {
+// For each 16 x 16 of the small picture and 9 around them the nearest. From the small picture, which has the nearest of 3 x 3 already: every third
+// place says it all. (Of the drawn picture itself it took 1156 reads instead of 144, and a tenth of the GPU during a recording.)
+kernel void depth_tiles(texture2d<float, access::read_write> to [[texture(1)]], constant uint2 &size [[buffer(0)]], uint3 at [[thread_position_in_grid]]) {
     float nearest = 0;
-    for (int y = -9; y < 25; ++y)
-        for (int x = -9; x < 25; ++x)
-            nearest = max(nearest, from.read(uint2(clamp(int2(at.xy) * 16 + int2(x, y), int2(0), int2(size) - 1)) * 4 + 2, at.z));
+    for (int y = -8; y <= 25; y += 3)
+        for (int x = -8; x <= 25; x += 3)
+            nearest = max(nearest, to.read(uint2(clamp(int2(at.xy) * 16 + int2(x, y), int2(0), int2(size) - 1)) + uint2(0, at.z * size.y)).x);
     to.write(float4(nearest), at.xy + uint2(at.z * 64, size.y * 2));
 }
 

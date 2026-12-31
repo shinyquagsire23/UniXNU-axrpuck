@@ -1619,6 +1619,56 @@ static void test_hand_menu(void) {
     assert(vp_peek((uint64_t)&four, &copy, 8) && copy == 4 && !vp_peek(0, &copy, 8) && !vp_peek(16, &copy, 8));
 }
 
+/* A recorder that makes one picture after the other, each with a job of `job` us, for 40 s of a display with 72 pictures a second; from 20 to
+ * 22 s it does nothing. Returns how many it was told of; *late: the longest a picture waited for it to begin, outside of that, in us. */
+static uint32_t pace_run(uint32_t job, bool stall, bool known, uint32_t *late, axr_pace_t *p) {
+    enum { MAX = 4096 };
+    static uint64_t told[MAX];
+    uint32_t n = 0, begun = 0, jobs = 1000;
+    uint64_t step = 0, idle = 0;    /* when its present job is handed in, 0: none; since when it has nothing to do */
+    *late = 0;
+    *p = (axr_pace_t){ 0 };
+    for (uint32_t k = 0; k < 72 * 40; k++) {
+        const uint64_t now = (uint64_t)k * 1000000 / 72 + 1;
+        const bool still = stall && now > 20000000 && now < 22000000;
+        while (!still) {
+            if (step == 0) {
+                if (begun == n) break;
+                const uint64_t from = told[begun++], start = from > idle ? from : idle;
+                step = start + job;
+                if (start - from > *late && !(stall && now > 20000000 && now < 23000000)) *late = (uint32_t)(start - from);
+            }
+            if (step > now) break;
+            jobs++;
+            idle = step;
+            step = 0;
+        }
+        if (axr_pace_tell(p, 72, 2, known, jobs)) { assert(n < MAX); told[n++] = now; }
+    }
+    return n;
+}
+
+static void test_pace(void) {
+    axr_pace_t p;
+    uint32_t late, n;
+    for (uint32_t job = 8000; job <= 60000; job += job < 24000 ? 16000 : 6000) {
+        n = pace_run(job, false, true, &late, &p);
+        printf("pace: jobs of %u ms: %.1f pictures a second, at most %u ms late\n", job / 1000, n / 40.0, late / 1000);
+    }
+    n = pace_run(8000, false, true, &late, &p);
+    assert(n == 1440 && p.left_out == 0 && late < 20000);       /* keeps up: every second picture */
+    n = pace_run(36000, false, true, &late, &p);                /* 36 ms and more for each: as many as it can take, none waits long */
+    assert(n > 800 && n < 1150 && p.left_out > 100 && late < 60000);
+    n = pace_run(36000, false, false, &late, &p);               /* without the kernel's count, as before: seconds behind */
+    assert(n == 1440 && late > 5000000);
+    n = pace_run(8000, true, true, &late, &p);                  /* two seconds of nothing: a few more only, then as if nothing had been */
+    assert(n > 1360 && n < 1420 && late < 60000);
+    p = (axr_pace_t){ 0 };                                      /* a count that never moves does not end a recording */
+    n = 0;
+    for (uint32_t k = 0; k < 720; k++) n += axr_pace_tell(&p, 72, 2, true, 5);
+    assert(n > 100);
+}
+
 int main(void) {
     /* Without VPHONE_OPENXR_MARKER_PATH present on the host, init routines stand down cleanly. */
     vp_init_wakeboardd();
@@ -1642,6 +1692,7 @@ int main(void) {
     test_places();
     test_light();
     test_frames();
+    test_pace();
     printf("VisionOSXRTests passed\n");
     return 0;
 }

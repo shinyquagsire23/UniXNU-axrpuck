@@ -51,6 +51,7 @@ evidence = [
   { kind = "source", reference = "sources/README.md", result = "The firmware packages, the GPU driver, the older Metal driver, hardware video and the visionOS bluetoothd tools as patches on public revisions; fetch.py rebuilt the four that are commits from GitHub with the same trees as ours; the firmware packages came out the same files, its build from there has not been tried." },
   { kind = "source", reference = "sources/Adreno830.patch", result = "Now with 64 GiB of GPU addresses: windows of 1 GiB for 55 apps. Dusklight, which stopped at its first buffers with 384 MiB, draws its title scene in tmp/v598-sway.img (2026-12-28). fetch.py makes the same tree." },
   { kind = "source", reference = "sources/Adreno830.patch", result = "v601's driver patch: the GPU's temperature sensors on niobe and the governor's window. fetch.py builds the same tree from the public base." },
+  { kind = "source", reference = "sources/sources.toml", result = "Adreno830.patch and QcomIris.patch renewed on 2026-12-30; fetch.py rebuilds both from their public bases to the same trees." },
 ]
 
 [[area]]
@@ -72,6 +73,7 @@ evidence = [
   { kind = "source", reference = "CLOCK.md", result = "The libraries with a 24 MHz clock, the table of changed words and the kernel patch that applies it." },
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "The table also takes single words that are not about the clock. The first lets a recentre go on without ARKit's tracking service: on 2026-12-28 holding the Crown left an empty picture on v577 and brought the windows back on v578." },
   { kind = "source", reference = "package/AxrpuckCpuFreq.cpp", result = "While the display is black for want of use, the cores stay at 1.1 GHz and the memory votes are given back; on 2026-12-28 they went from 2707 to 1094 MHz and came back at the first movement." },
+  { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the clock table of an earlier add-on for a Mac without the volume of visionOS at hand; the table is byte for byte the one it had, and the Clock app shows a second as a second on images built so (v645 to v655)." },
 ]
 
 [[area]]
@@ -185,6 +187,9 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "Writing kern.axrpuck_dpin sends a report of a mouse or keyboard to the machine whose screen is shown, over the same port's USB 2 lines; offered with the reconnect that switches the input on. Host checks pass; built for v640, not run yet." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "v643: pointer, both buttons, dragging, wheel and keys from Display Input arrive in a window on the Mac. A receiver that runs without a picture (seen once on v642; asking the bridge again 12 times did not help) is now started again as well; that restart has not been needed since." },
   { kind = "source", reference = "package/AxrpuckDpInCamera.cpp", result = "v643: the receiver started without a picture, asking the bridge again did not help, and starting the receiver again brought 72 pictures a second." },
+  { kind = "source", reference = "xr/AxrpuckPace.h", result = "visionOS's recorder is told of a picture only while it owes at most one, by the kernel's count of its GPU jobs. Before, films under load ran ahead of their sound by up to 1.5 s in 26 s (20 s in 103 on v643); on v655 five films in a row are within 0.06 s, with 36 pictures a second in a plain scene and 33 beside a video page. The simulation in VisionOSXRTests has the same behaviour." },
+  { kind = "source", reference = "xr/AxrpuckMove.metal", result = "depth_tiles reads the small depth picture instead of 1156 places of the large one: 0.03 instead of 2.7 ms per picture while recording, and the picture of the seat test is the same to the pixel." },
+  { kind = "source", reference = "xr/AxrpuckCapture.h", result = "The recorder's view is drawn for every second of the display's pictures only. With an environment and one window, while recording: GPU 77 instead of 96 percent busy, windows 36 instead of 25 times a second new, films with 36 pictures a second (v655 against v643)." },
 ]
 
 [[area]]
@@ -215,6 +220,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckTouch.cpp", result = "The keyboard for keys from the Mac is unplugged ten seconds after the last key: while it is attached visionOS shows a bar without keys. Plugged and unplugged three times in one run, and the full keyboard came up afterwards" },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The palm menu: a second press within half a second of the first is not counted, since it closed what had just opened, and a pinch right after the menu came is an ordinary pinch. Tested on 2026-12-29 (v614) with a made-up hand whose fingers bounce: four presses, four second ones ignored." },
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "The date comes from the power chip's running counter (pmk8550 rtc, read only: four bytes with one command, twice, and only when both agree) and an offset kept on the Data volume. Without a network the puck was days behind, and new pictures sorted under old dates; on v651 without a network a film got the real time." },
+  { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "kern.axrpuck_recorder: how many GPU jobs visionOS's recorder has handed in, for the compositor's pacing (xr/AxrpuckPace.h); read 72 times a second on v655." },
 ]
 
 [[area]]
@@ -238,6 +244,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "The compositor has its own GPU ring and interrupts other jobs (gpu-preempt, on by default): a film in full screen with an environment draws 72 of 72 pictures a second instead of 57 (v595, 2026-12-28), and reaches the GPU after 0.2 to 0.7 ms instead of 3.5 to 4.2. Needs a NativeMetal that forbids the switch inside tiled passes; without that the GPU hung within a minute. Two new lines every 10 s: gpu switch, gpu wait." },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "v601: the driver reads gpuss-0..7 (tsens1 sensors 5..12) and its governor runs the GPU at 576 to 753 MHz instead of a fixed 576. Film in full screen with an environment: 35 instead of 29 new window pictures a second, 17 instead of 38 ms old; six windows with an environment: 20 instead of 16. GPU at 65 C, no hang." },
   { kind = "source", reference = "scripts/build-axrpuck-gpu.py", result = "The DisplayPort input's two files are built into the board archive with the rest of the port's drivers; warnings are errors (v618 to v623)." },
+  { kind = "source", reference = "sources/Adreno830.patch", result = "native_adreno_recorder_jobs counts the recorder's submissions (test_userclient). Its jobs on the interrupting ring were tried on v653: right times as well, but 2740 instead of 2080 switches in 10 s and the GPU 90 instead of 77 percent busy." },
 ]
 
 [[area]]
@@ -292,6 +299,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckVideo.cpp", result = "Votes for both rails are never below nominal (256). All seven steps of VIDEO_CODEC.md passed on 2026-12-26." },
   { kind = "source", reference = "package/AxrpuckVideoIris.cpp", result = "On 2026-12-26 five test films (H.264, HEVC, HEVC with 10 bits, VP9, AV1) decoded to the same bytes as in software, and H.264 and HEVC encoded 90 of 90 pictures (47.7 and 51.5 dB at least). The fault register's table format bits are no fault." },
   { kind = "source", reference = "scripts/axrpuck_video.py", result = "Takes a QcomIris checkout with changes on top of the pinned revision, and says how many." },
+  { kind = "source", reference = "sources/QcomIris.patch", result = "An encoder's refusal of a picture (-12902) made visionOS's recorder delete its film and begin anew. Two programs sending at once shared a record of vt_paravirt_log and read each other's surfaces; they come from the call now. About every second recording was short before; none of 39 has been refused since." },
 ]
 
 [[area]]
