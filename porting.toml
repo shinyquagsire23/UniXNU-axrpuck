@@ -385,6 +385,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/console.swift", result = "Display Input plays a Switch 2 controller for a console: the mapping of hands, keys and a gamepad. The buttons work on a Switch 2 (2026-12-30)." },
   { kind = "source", reference = "userspace/dpin/app/picture.swift", result = "A button saves the picture as it was sent to Photos." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "RealityKeyboard shows a password as it is typed (ShouldRedactSecureCharacters off): only the wearer sees it." },
+  { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v660 a Switch 2 took the mouse from the trackpad and from pinches, and asked for no update (user, 2026-12-30). A DualSense pairs and reaches apps; this app now claims it from visionOS." },
 ]
 
 [[area]]
@@ -440,4 +441,5 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "A fourth interface, mouse and keyboard, is part of the gadget while the DisplayPort input is on (tests/test_hid.c). The adapter is built for size on this board (QUD_SMALL_CODE): room for kernel code went from 1148 to 30008 bytes with it." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "At high speed already, lending the lanes makes no new connection, so the adapter reconnects once for the mouse and keyboard (v642). A plain reconnect enumerated but moved no bulk data and needed a hard reset (v641); with the core programmed again it held each time the app was opened again on v642." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Pad2.h", result = "The Switch 2 controller's protocol passes its tests (tests/test_pad2.c, tests/test_pad.c), and a Switch 2 on 23.6.0 paired with it and took its buttons on 2026-12-30." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Pad2.h", result = "The GameCube controller's descriptors, calibration and triggers pass tests/test_pad2.c. Not tried on a console." },
 ]

@@ -11,12 +11,13 @@
 enum {AXRPUCK_DPIN_MAGIC = 0x32495044};                /* "DPI2" */
 /* A report's first byte and its length. 1: buttons (1 left, 2 right, 4 middle), x and y from 0 to 32767 (16 bits each), wheel, sideways wheel
  * (signed bytes). 2: modifiers, 0, up to six keys, as USB counts them. 3: a console's controller: its kind (1 the right Joy-Con 2, 2 the Pro
- * Controller 2), three bytes of buttons, left x and y, right x and y (0 to 4095, 16 bits each), and how far the mouse moved (16 bits, signed);
+ * Controller 2, 3 the GameCube controller), three bytes of buttons, left x and y, right x and y (0 to 4095, 16 bits each), how far the mouse moved (16 bits, signed), and the
+ * GameCube controller's triggers (0 to 255);
  * the bits are in drivers/QcomXnuUsbDebug/usb/Pad2.h. The port is that controller for as long as these reports come, one every second at least. */
 enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2, AXRPUCK_DPIN_PAD = 3};
 enum {AXRPUCK_DPIN_TAKES_HID = 1, AXRPUCK_DPIN_TAKES_PAD = 2, AXRPUCK_DPIN_HAS_PAD = 3};
 static inline uint32_t axrpuck_dpin_report_bytes(uint32_t report) {
-    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : report == AXRPUCK_DPIN_PAD ? 17 : 0;
+    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : report == AXRPUCK_DPIN_PAD ? 19 : 0;
 }
 enum {
     AXRPUCK_DPIN_OFFERED = 1,                          /* the port offers the input; nobody sends */

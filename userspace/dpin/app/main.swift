@@ -1,5 +1,6 @@
 // Display Input: the screen of a computer on the puck's data port, as a window. The kernel's half is package/AxrpuckDpIn.cpp; it keeps the
 // DisplayPort input on for as long as this app asks for pictures (kern.axrpuck_dpin), so that the cable is USB 3 again when the app is closed.
+import GameController
 import Metal
 import QuartzCore
 import RealityKit
@@ -305,7 +306,7 @@ struct ContentView: View {
     @AppStorage("control") private var control = false     // the hands and keyboards are the computer's; then the buttons stay
     @State private var typing = false
     @State private var hardware = Hardware()
-    @AppStorage("controller") private var controller = 0   // for a console: none, a Joy-Con, a Pro Controller. None at first: it takes a player's place
+    @AppStorage("controller") private var controller = 0   // for a console: none, a Joy-Con, a Pro Controller, a GameCube controller. None at first: it takes a player's place
     private var kind: Pad2 {feed.console && feed.state == .runs ? Pad2(rawValue: controller) ?? .off : .off}
     private var controlling: Bool {feed.state == .runs && (feed.console ? kind != .off : control && feed.takes)}
 
@@ -334,6 +335,8 @@ struct ContentView: View {
                     .glassBackgroundEffect()
             }
         }
+        // Otherwise visionOS makes pinches and directions of a gamepad, and only what it has no use for gets here.
+        .handlesGameControllerEvents(matching: kind == .off ? [] : .gamepad)
         .ornament(visibility: controls || feed.state != .runs ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
             HStack(spacing: 10) {
                 Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}
@@ -353,6 +356,7 @@ struct ContentView: View {
                             Label("None", systemImage: "nosign").tag(0)
                             Label("Joy-Con 2 as a Mouse", systemImage: "computermouse").tag(1)
                             Label("Pro Controller", systemImage: "gamecontroller").tag(2)
+                            Label("GameCube Controller", systemImage: "gamecontroller").tag(3)
                         }
                     } label: {Label("Controller", systemImage: feed.played ? "gamecontroller.fill" : "gamecontroller")}
                     if kind != .off {
@@ -363,7 +367,7 @@ struct ContentView: View {
                         Button {pad.tap(.y)} label: {Label("Y", systemImage: "y.circle")}
                         Button {pad.tap(.x)} label: {Label("X", systemImage: "x.circle")}
                         Button {pad.tap(.plus)} label: {Label("Plus", systemImage: "plus.circle")}
-                        Button {pad.tap(kind == .pro ? [.l, .r] : [.sl, .sr])} label: {Label(kind == .pro ? "L and R" : "SL and SR", systemImage: "person.badge.plus")}
+                        Button {pad.tap(kind == .joycon ? [.sl, .sr] : [.l, .r])} label: {Label(kind == .joycon ? "SL and SR" : "L and R", systemImage: "person.badge.plus")}
                     }
                 }
                 if feed.takes, feed.state == .runs {

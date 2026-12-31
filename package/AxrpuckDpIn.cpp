@@ -267,7 +267,7 @@ void report(uint32_t value) {
         const uint64_t played = __atomic_load_n(&gPadNs, __ATOMIC_ACQUIRE);
         const uint32_t kind = console && played && nowNs() - played < kPadNs ? __atomic_load_n(&gPadKind, __ATOMIC_ACQUIRE) : 0;
         if (kind != pad && qcom_usb_debug_pad_offer) {
-            printf("axrpuck dpin: %s\n", kind == 1 ? "a Joy-Con for the console" : kind ? "a Pro Controller for the console" : "no controller any more");
+            printf("axrpuck dpin: %s\n", kind == 1 ? "a Joy-Con for the console" : kind == 3 ? "a GameCube controller for the console" : kind ? "a Pro Controller for the console" : "no controller any more");
             qcom_usb_debug_pad_offer(pad = kind);
         }
         if (lanesBack && ms >= lanesBack && !somebody) {
@@ -304,12 +304,12 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     if (!IOTaskHasEntitlement(current_task(), "com.unixnu.puck.dpin")) return EPERM;
     if (!gViewLock) return ENXIO;
     if (req->newptr) {
-        uint8_t b[17];
+        uint8_t b[19];
         if (!req->newlen || req->newlen > sizeof b) return EINVAL;
         if (const int error = SYSCTL_IN(req, b, req->newlen)) return error;
         if (axrpuck_dpin_report_bytes(b[0]) != req->newlen) return EINVAL;
         if (b[0] == AXRPUCK_DPIN_PAD) {
-            if (b[1] != 1 && b[1] != 2) return EINVAL;
+            if (b[1] < 1 || b[1] > 3) return EINVAL;
             if (!qcom_usb_debug_pad_send || !__atomic_load_n(&gConsole, __ATOMIC_ACQUIRE)) return ENOTCONN;
             __atomic_store_n(&gPadKind, uint32_t(b[1]), __ATOMIC_RELEASE);
             __atomic_store_n(&gPadNs, nowNs(), __ATOMIC_RELEASE);

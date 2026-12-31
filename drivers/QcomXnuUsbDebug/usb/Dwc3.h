@@ -173,7 +173,7 @@ int dwc3_hid_send(struct dwc3 *dev, const void *report, size_t bytes);
  * and the vendor function say no, and what is queued for the console port waits.
  * dwc3_pad_state: 0 off, 1 not configured by the host, 2 configured, 3 the host has asked for reports; counts: questions answered, questions
  * nobody knows, reports sent. dwc3_pad_question: the first 24 bytes of the last question (0x15 is the pairing: addresses and keys). dwc3_pad_input takes one state of the buttons, sticks and mouse, and returns the kind that it was made for. */
-#define DWC3_PAD_INPUT_BYTES 17u
+#define DWC3_PAD_INPUT_BYTES 19u
 int dwc3_pad(struct dwc3 *dev, unsigned kind);
 int dwc3_pad_state(const struct dwc3 *dev, uint32_t counts[3]);
 const uint8_t *dwc3_pad_question(const struct dwc3 *dev);

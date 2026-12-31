@@ -1180,7 +1180,7 @@ int dwc3_hid_send(struct dwc3 *d, const void *report, size_t bytes)
 /* The game controller instead of everything else (Pad2.h). */
 int dwc3_pad(struct dwc3 *d, unsigned kind)
 {
-    if (!d || !d->initialized || d->running || kind > PAD2_PRO || (kind && !d->pad_able)) return -1;
+    if (!d || !d->initialized || d->running || kind > PAD2_GC || (kind && !d->pad_able)) return -1;
     d->pad = (uint8_t)kind;
     pad2_begin(&d->pad2, kind);
     return 0;

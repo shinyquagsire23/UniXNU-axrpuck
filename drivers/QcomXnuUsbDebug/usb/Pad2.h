@@ -24,15 +24,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { PAD2_NONE = 0, PAD2_JOYCON_R = 1, PAD2_PRO = 2 };
-enum { PAD2_BYTES = 64, PAD2_REPLY_MAX = 80, PAD2_INPUT_BYTES = 17 };
+enum { PAD2_NONE = 0, PAD2_JOYCON_R = 1, PAD2_PRO = 2, PAD2_GC = 3 };
+enum { PAD2_BYTES = 64, PAD2_REPLY_MAX = 80, PAD2_INPUT_BYTES = 19 };
 /* What the player does. buttons as in the controllers' own reports, right half, left half, middle:
  *   0: B 1, A 2, Y 4, X 8, R 0x10, ZR 0x20, Plus 0x40, right stick 0x80
  *   1: Down 1, Right 2, Left 4, Up 8, L 0x10, ZL 0x20, Minus 0x40, left stick 0x80
  *   2: Home 1, Capture 2, GR 4, GL 8, C 0x10; SR 0x40 and SL 0x80 of the Joy-Con
- * sticks: left x, y, right x, y, 0 to 4095, up and right are more. The Joy-Con has only the right half. dx, dy: counts of the mouse since last time. */
+ * The GameCube controller's L and R are the clicks at the end of its triggers, its Z is ZR.
+ * sticks: left x, y, right x, y, 0 to 4095, up and right are more. The Joy-Con has only the right half. dx, dy: counts of the mouse since last time.
+ * trigger: left, right, 0 to 255, of the GameCube controller. */
+#define PAD2_TRIGGER 0x1eu                                              /* a trigger let go; 0xe9 is all the way */
 #define PAD2_REST 8000u                                                 /* ms */
-struct pad2_input { uint8_t buttons[3]; uint16_t stick[4]; int32_t dx, dy; };
+struct pad2_input { uint8_t buttons[3], trigger[2]; uint16_t stick[4]; int32_t dx, dy; };
 struct pad2 {
     uint8_t kind, started, features, report, counter, swallow, reply_bytes;
     uint8_t key[16], reply[PAD2_REPLY_MAX], asked[26]; /* asked: how the last question began, and the last unknown one, for a log */
@@ -66,6 +69,9 @@ static const uint8_t pad2_hid_joycon[] = {
 static const uint8_t pad2_hid_pro[] = {
     PAD2_REPORT_HEAD(9), 5, 9, 0x19, 1, 0x29, 21, 0x25, 1, 0x95, 21, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 3, 0x81, 3,
     5, 1, 9, 1, 0xa1, 0, 9, 0x30, 9, 0x31, 9, 0x33, 9, 0x35, 0x26, 0xff, 0x0f, 0x95, 4, 0x75, 12, 0x81, 2, PAD2_REPORT_TAIL(0x34, 2)};
+static const uint8_t pad2_hid_gc[] = {
+    PAD2_REPORT_HEAD(10), 5, 9, 0x19, 1, 0x29, 21, 0x25, 1, 0x95, 21, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 3, 0x81, 3,
+    5, 1, 9, 1, 0xa1, 0, 9, 0x30, 9, 0x31, 9, 0x33, 9, 0x35, 0x26, 0xff, 0x0f, 0x95, 4, 0x75, 12, 0x81, 2, PAD2_REPORT_TAIL(0x34, 3)};
 #define PAD2_CONFIG(report) { \
     9, 2, 64, 0, 2, 1, 4, 0x40 | 0x80, 250, \
     9, 4, 0, 0, 2, 3, 0, 0, 5, \
@@ -73,11 +79,11 @@ static const uint8_t pad2_hid_pro[] = {
     7, 5, 0x81, 3, 64, 0, 4, 7, 5, 0x01, 3, 64, 0, 4, \
     9, 4, 1, 0, 2, 0xff, 0, 0, 6, \
     7, 5, 0x02, 2, 64, 0, 0, 7, 5, 0x82, 2, 64, 0, 0}
-static const uint8_t pad2_config_joycon[] = PAD2_CONFIG(pad2_hid_joycon), pad2_config_pro[] = PAD2_CONFIG(pad2_hid_pro);
+static const uint8_t pad2_config_joycon[] = PAD2_CONFIG(pad2_hid_joycon), pad2_config_pro[] = PAD2_CONFIG(pad2_hid_pro), pad2_config_gc[] = PAD2_CONFIG(pad2_hid_gc);
 _Static_assert(sizeof(pad2_config_joycon) == 64, "configuration length");
 _Static_assert(sizeof(pad2_hid_joycon) < 256 && sizeof(pad2_hid_pro) < 256, "report descriptor lengths");
 #define PAD2_DEVICE(product) {18, 1, 0, 2, 0xef, 2, 1, 64, 0x7e, 5, product, 0x20, 0, 1, 1, 2, 3, 1}
-static const uint8_t pad2_device_joycon[] = PAD2_DEVICE(0x66), pad2_device_pro[] = PAD2_DEVICE(0x69);
+static const uint8_t pad2_device_joycon[] = PAD2_DEVICE(0x66), pad2_device_pro[] = PAD2_DEVICE(0x69), pad2_device_gc[] = PAD2_DEVICE(0x73);
 
 /* Standard descriptors. scratch takes a string (64 bytes). */
 PAD2_FN const uint8_t *pad2_descriptor(unsigned kind, unsigned type, unsigned index, uint8_t scratch[64], size_t *n)
@@ -87,11 +93,11 @@ PAD2_FN const uint8_t *pad2_descriptor(unsigned kind, unsigned type, unsigned in
     const char *s;
     size_t i;
     *n = 0;
-    if (type == 1 && !index) { *n = 18; return kind == PAD2_PRO ? pad2_device_pro : pad2_device_joycon; }
-    if (type == 2 && !index) { *n = 64; return kind == PAD2_PRO ? pad2_config_pro : pad2_config_joycon; }
+    if (type == 1 && !index) { *n = 18; return kind == PAD2_GC ? pad2_device_gc : kind == PAD2_PRO ? pad2_device_pro : pad2_device_joycon; }
+    if (type == 2 && !index) { *n = 64; return kind == PAD2_GC ? pad2_config_gc : kind == PAD2_PRO ? pad2_config_pro : pad2_config_joycon; }
     if (type != 3 || index > 6) return 0;
     if (!index) { *n = 4; return language; }
-    s = index == 2 || index == 6 ? kind == PAD2_PRO ? "Switch 2 Pro Controller" : "Joy-Con 2 (R)" : text[index];
+    s = index == 2 || index == 6 ? kind == PAD2_GC ? "Nintendo GameCube Controller" : kind == PAD2_PRO ? "Switch 2 Pro Controller" : "Joy-Con 2 (R)" : text[index];
     for (i = 0; s[i] && i < 31; i++) { scratch[2 + 2 * i] = (uint8_t)s[i]; scratch[3 + 2 * i] = 0; }
     scratch[0] = (uint8_t)(2 + 2 * i); scratch[1] = 3;
     *n = scratch[0];
@@ -99,6 +105,7 @@ PAD2_FN const uint8_t *pad2_descriptor(unsigned kind, unsigned type, unsigned in
 }
 PAD2_FN const uint8_t *pad2_hid_report(unsigned kind, size_t *n)
 {
+    if (kind == PAD2_GC) { *n = sizeof(pad2_hid_gc); return pad2_hid_gc; }
     *n = kind == PAD2_PRO ? sizeof(pad2_hid_pro) : sizeof(pad2_hid_joycon);
     return kind == PAD2_PRO ? pad2_hid_pro : pad2_hid_joycon;
 }
@@ -116,6 +123,12 @@ PAD2_FN uint8_t pad2_memory(unsigned kind, uint32_t at)
     static const uint8_t head[] = {1, 0, 'H', 'P', 'K', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 0, 0, 0x7e, 5};
     static const uint8_t look_joycon[] = {0x66, 0x20, 1, 8, 2, 0x32, 0x32, 0x32, 0xaa, 0xaa, 0xaa, 0xff, 0x8c, 0x5f, 0x32, 0x32, 0x32};
     static const uint8_t look_pro[] = {0x69, 0x20, 1, 6, 1, 0x23, 0x23, 0x23, 0xa0, 0xa0, 0xa0, 0xe6, 0xe6, 0xe6, 0x32, 0x32, 0x32};
+    static const uint8_t look_gc[] = {0x73, 0x20, 1, 4, 1};
+    static const uint8_t stick_gc[] = {
+        0xff, 0x47, 0x79, 0x94, 0xb8, 0x86, 0x6b, 0xa0, 0x00, 0x0a, 0xa0, 0x00, 0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xbe, 0xe3, 0x3b, 0xbe, 0xe3, 0x3b, 0x06, 0x65, 0x50, 0x06, 0x65, 0x50, 0x0a, 0xff, 0xff};
+    static const uint8_t c_stick_gc[] = {0x18, 0x83, 0x31, 0x18, 0x83, 0x31, 0x5f, 0xf4, 0x45, 0x5f, 0xf4, 0x45};    /* where it differs */
+    static const uint8_t triggers[] = {PAD2_TRIGGER, PAD2_TRIGGER};     /* let go */
     static const uint8_t motion1[] = {0, 0, 0xc8, 0x41, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};                      /* 25 degrees, no drift */
     static const uint8_t motion2[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xe8, 0x1c, 0x41};    /* 9.8 upwards */
     static const uint8_t stick_joycon[] = {
@@ -126,14 +139,17 @@ PAD2_FN uint8_t pad2_memory(unsigned kind, uint32_t at)
         0xad, 0xd9, 0x9a, 0xad, 0xd9, 0x0a, 0xa5, 0x50, 0x0a, 0xa5, 0x50, 0x2f, 0xf6, 0x62, 0x2f, 0xf6, 0x62, 0x0a, 0xff, 0xff};
     static const uint8_t travel[] = {0x00, 0x08, 0x80, 0x00, 0x06, 0x60, 0x00, 0x06, 0x60};     /* middle 0x800, 0x600 each way */
     static const uint8_t felt[] = {0x55, 9, 0, 0};
-    const int pro = kind == PAD2_PRO;
+    const int gc = kind == PAD2_GC, pro = kind == PAD2_PRO;
 #define PAD2_AT(from, data) if (at >= (from) && at < (from) + sizeof(data)) return (data)[at - (from)]
     PAD2_AT(0x13000u, head);
-    if (pro) { PAD2_AT(0x13014u, look_pro); } else { PAD2_AT(0x13014u, look_joycon); }
+    if (gc) {
+        PAD2_AT(0x13014u, look_gc); PAD2_AT(0x13080u, stick_gc); PAD2_AT(0x130d9u, c_stick_gc); PAD2_AT(0x130c0u, stick_gc);
+        PAD2_AT(0x130e8u, travel); PAD2_AT(0x13140u, triggers);
+    } else if (pro) { PAD2_AT(0x13014u, look_pro); } else { PAD2_AT(0x13014u, look_joycon); }
     PAD2_AT(0x13040u, motion1);
-    if (!pro) { PAD2_AT(0x13060u, felt); }
+    if (!pro && !gc) { PAD2_AT(0x13060u, felt); }
     if (pro) { PAD2_AT(0x13080u, stick_pro); PAD2_AT(0x130c0u, stick_pro); PAD2_AT(0x130e8u, travel); }
-    else { PAD2_AT(0x13080u, stick_joycon); }
+    else if (!gc) { PAD2_AT(0x13080u, stick_joycon); }
     PAD2_AT(0x130a8u, travel);
     PAD2_AT(0x13100u, motion2);
 #undef PAD2_AT
@@ -208,7 +224,7 @@ PAD2_FN void pad2_question(struct pad2 *p, const uint8_t *q, size_t n)
     static const uint8_t grip[] = {1, 0, 'H', 'P', 'K', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', 0, 0, 0x7e, 5, 0x68, 0x20, 1, 3, 1};
     static const uint8_t nfc[4] = {0x61, 0x12, 0x50, 0x10}, sound[8] = {0, 0, 0x40, 0xf0, 0, 0, 0x60, 0};
     static const uint8_t battery[3][4] = {{0xa5, 0x0e, 0, 0}, {0x34, 0, 0x83, 0}, {0x11, 0, 0, 0}};     /* its voltage, charging, unknown */
-    const int pro = p->kind == PAD2_PRO;
+    const int pro = p->kind == PAD2_PRO, own = p->kind == PAD2_GC ? 10 : pro ? 9 : 8;
     uint8_t *const a = p->reply, *const d = a + 8;
     const uint8_t *const arg = q + 8;
     unsigned what, args, i, more = 0;
@@ -233,7 +249,7 @@ PAD2_FN void pad2_question(struct pad2 *p, const uint8_t *q, size_t n)
         more += 8; break;
     case 0x030d: d[0] = 1; more = 4; p->started = 1; break;             /* reports begin */
     case 0x0303: more = 4; p->started = 1; break;
-    case 0x030a: if (args && (arg[0] == 5 || arg[0] == (pro ? 9 : 8))) p->report = arg[0]; break;
+    case 0x030a: if (args && (arg[0] == 5 || arg[0] == own)) p->report = arg[0]; break;
     case 0x0701: more = 1; break;
     case 0x0801:                                                        /* the charging grip it is in: a Joy-Con has no plug of its own */
         more = 36; pad2_fill(d + 4, 0xff, 32); pad2_copy(d + 4, grip, sizeof grip); break;
@@ -247,14 +263,14 @@ PAD2_FN void pad2_question(struct pad2 *p, const uint8_t *q, size_t n)
     case 0x0c05: if (args) p->features &= (uint8_t)~arg[0]; more = 4; break;
     case 0x0c03: p->features = 0; more = 4; break;
     case 0x0c02: case 0x0c06: more = 4; break;
-    case 0x1001: pad2_copy(d, firmware[pro], more = 12); break;
+    case 0x1001: pad2_copy(d, firmware[pro], more = 12); if (own == 10) d[3] = 3; break;
     case 0x0b03: case 0x0b04: pad2_copy(d, battery[q[3] - 3], more = 4); break;
     case 0x0b06: pad2_copy(d, battery[2], more = 4); break;
     case 0x1101: case 0x1301: d[0] = 1; more = 4; break;
     case 0x1302: d[0] = 1; d[4] = d[6] = 0xc3; d[5] = d[7] = 9; more = 8; break;        /* the mouse's sensor */
     case 0x1303: d[0] = 1; d[4] = d[5] = 0x6a; more = 8; break;
     case 0x1803: d[0] = args ? arg[0] : 7; more = 1; break;
-    case 0x1103: pad2_copy(d, sensor[pro], more = 29); break;
+    case 0x1103: pad2_copy(d, sensor[own != 8], more = 29); break;
     case 0x1501: d[0] = 1; d[1] = 4; d[2] = 1; pad2_address(p->kind, d + 3); more = 9; break;
     case 0x1504:                                                        /* the shared key: the two halves, exclusive or */
         if (args < 17) break;
@@ -288,10 +304,11 @@ PAD2_FN int32_t pad2_sum(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + 
 PAD2_FN int pad2_take(struct pad2_input *in, const uint8_t b[PAD2_INPUT_BYTES], uint8_t *kind)
 {
     unsigned i;
-    if (b[1] > PAD2_PRO) return -1;
+    if (b[1] > PAD2_GC) return -1;
     *kind = b[1];
     for (i = 0; i < 3; i++) in->buttons[i] = b[2 + i];
     for (i = 0; i < 4; i++) in->stick[i] = (uint16_t)((b[5 + 2 * i] | b[6 + 2 * i] << 8) & 0xfff);
+    in->trigger[0] = b[17]; in->trigger[1] = b[18];
     in->dx = pad2_sum(in->dx, (int16_t)(b[13] | b[14] << 8));
     in->dy = pad2_sum(in->dy, (int16_t)(b[15] | b[16] << 8));
     return 0;
@@ -328,16 +345,18 @@ PAD2_FN void pad2_input_report(struct pad2 *p, unsigned ms, uint8_t r[PAD2_BYTES
     pad2_fill(r, 0, PAD2_BYTES);
     p->counter = (uint8_t)(p->counter + (ms ? ms : 1));
     p->reports++;
-    r[0] = p->kind == PAD2_PRO ? 9 : 8;
+    r[0] = p->kind == PAD2_GC ? 10 : p->kind == PAD2_PRO ? 9 : 8;
     r[1] = p->counter;
     r[2] = 0x23;                                                        /* on power, charging, nearly full */
 #define PAD2_STICK(at, x, y) r[at] = (uint8_t)(x), r[(at) + 1] = (uint8_t)((x) >> 8 | (y) << 4), r[(at) + 2] = (uint8_t)((y) >> 4)
     r[3] = b[0];
-    if (p->kind == PAD2_PRO) {
+    if (p->kind != PAD2_JOYCON_R) {
         r[4] = b[1]; r[5] = b[2] & 0x1f;
         PAD2_STICK(6, s[0], s[1]);
         PAD2_STICK(9, s[2], s[3]);
         r[12] = valid;
+        if (p->kind == PAD2_GC)
+            for (unsigned i = 0; i < 2; i++) r[13 + i] = (uint8_t)(PAD2_TRIGGER + p->in.trigger[i] * (0xe9u - PAD2_TRIGGER) / 255);
         return;
     }
     r[4] = b[2] & 0xd1;
@@ -360,7 +379,7 @@ PAD2_FN void pad2_begin(struct pad2 *p, unsigned kind)
 {
     pad2_fill(p, 0, sizeof *p);
     p->kind = (uint8_t)kind;
-    p->report = kind == PAD2_PRO ? 9 : 8;
+    p->report = kind == PAD2_GC ? 10 : kind == PAD2_PRO ? 9 : 8;
     p->in.stick[0] = p->in.stick[1] = p->in.stick[2] = p->in.stick[3] = 0x800;
 }
 #endif

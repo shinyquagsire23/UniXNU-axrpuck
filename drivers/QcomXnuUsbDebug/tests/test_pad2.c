@@ -88,7 +88,7 @@ int main(void)
     for (unsigned i = 0; i < 1999; i++) pad2_input_report(&p, 4, r);
     assert(r[14] == 0x17 && r[21] == 3);
     pad2_input_report(&p, 4, r); assert(r[14] == 0xff && r[21] == 0 && r[16] == 30);
-    in[1] = 3;
+    in[1] = 4;
     assert(pad2_take(&p.in, in, &kind) < 0);
 
     /* a question over two packets is answered once; noise not at all */
@@ -112,6 +112,20 @@ int main(void)
     pad2_input_report(&p, 5, r);
     assert(r[0] == 9 && r[3] == 0xff && r[4] == 0x81 && r[5] == 0x1f && r[6] == 0 && r[7] == 0xc8 && r[8] == 0xab && r[12] == 0x30 && !r[13]);
 
+    /* the GameCube controller: its triggers at rest as its memory says, and all the way */
+    pad2_begin(&p, PAD2_GC);
+    ask(&p, "10 91 00 01 00 00 00 00", "10 01 00 01 00 f8 00 00 02 09 00 03 0c 00 00 00 ff ff ff ff");
+    ask(&p, "02 91 00 04 00 08 00 00 02 7e 00 00 40 31 01 00", "02 01 00 04 00 f8 00 00 02 00 00 00 40 31 01 00 1e 1e");
+    ask(&p, "02 91 00 04 00 08 00 00 10 7e 00 00 d6 30 01 00", "02 01 00 04 00 f8 00 00 10 00 00 00 d6 30 01 00 ff ff ff 18 83 31 18 83 31 5f f4 45 5f f4 45 0a");
+    ask(&p, "03 91 00 0a 00 04 00 00 0a 00 00 00", "03 01 00 0a 00 f8 00 00");
+    assert(!p.unknown && p.report == 10);
+    memset(in, 0, sizeof in); in[0] = 3; in[1] = PAD2_GC; in[2] = 0x20; in[18] = 0xff;
+    assert(!pad2_take(&p.in, in, &kind) && kind == PAD2_GC);
+    pad2_input_report(&p, 4, r);
+    assert(r[0] == 10 && r[3] == 0x20 && r[13] == 0x1e && r[14] == 0xe9 && !r[15]);
+    bytes("c002000000001000", s);
+    assert(pad2_setup(PAD2_GC, s, reply, &n) && n == 16 && reply[10] == 0x13);
+
     /* endpoint 0 */
     bytes("c003000000004000", s);
     assert(pad2_setup(PAD2_JOYCON_R, s, reply, &n) && n == 64 && reply[0] == 1 && reply[18] == 0x7e && reply[20] == 0x66 && reply[25] == 0x32);
@@ -121,7 +135,7 @@ int main(void)
     assert(pad2_setup(PAD2_PRO, s, reply, &n) && !n);
     bytes("8006000100001200", s);
     assert(!pad2_setup(PAD2_PRO, s, reply, &n));
-    for (unsigned k = 1; k <= 2; k++) {
+    for (unsigned k = 1; k <= 3; k++) {
         const uint8_t *d = pad2_descriptor(k, 2, 0, reply, &n), *h;
         size_t at = 0, m;
         assert(n == 64 && d[2] == 64);
