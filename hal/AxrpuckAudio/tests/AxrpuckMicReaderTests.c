@@ -22,7 +22,7 @@ static double run(AxMicReader *r, uint32_t read, double ppm, double hz, double s
     uint32_t kept = 0, reads = (uint32_t)(seconds * 48000 / read);
     for (uint32_t i = 0; i < reads; i++) {
         due += read / 3.0 * (1 + ppm / 1e6);
-        while (due >= 160) {make(160, hz); due -= 160;}
+        while (due >= 64) {make(64, hz); due -= 64;}
         axMicRead(r, ring, out, read, 2);
         for (uint32_t k = 0; k < read; k++) {
             CHECK(out[2 * k] == out[2 * k + 1]);

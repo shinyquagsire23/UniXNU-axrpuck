@@ -488,7 +488,7 @@ void startSound() {
 // ---- the microphones ----
 // Interface 11: alternate setting 1 has isochronous endpoint 0x88, 16 kHz, 16-bit, four channels, a packet every millisecond; feature unit 6 of interface 9
 // has the mute and the volume. On only while the ring is read (AxrpuckMicRing.h), or with mic-test=1, which prints levels and never sound.
-constexpr uint32_t kMicInterface = 11, kMicPackets = 10, kMicPeriods = 4, kMicPacket = 400, kMicBytes = kMicPackets * kMicPacket;
+constexpr uint32_t kMicInterface = 11, kMicPackets = 4, kMicPeriods = 8, kMicPacket = 400, kMicBytes = kMicPackets * kMicPacket;
 static_assert(kMicBytes <= 4096);
 struct MicPeriod {IOUSBHostIsochronousTransaction packets[kMicPackets]; IOBufferMemoryDescriptor *memory; const uint8_t *in;};
 struct Mic {

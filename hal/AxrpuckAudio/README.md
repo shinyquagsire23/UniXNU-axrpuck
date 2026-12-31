@@ -10,7 +10,7 @@ The second device is the glasses' microphones, UID `Digital Mic`, the one name u
 glasses send four channels at 16 kHz over USB: two microphones on each side, as they are (channels 1 and 2 are alike, 3 and 4 are, the two pairs hardly; no
 reference of the speakers). `package/AxrpuckGlassesUsb.cpp` puts them into a second ring (`package/AxrpuckMicRing.h`) and has them on only while that ring is wanted.
 visionOS's one route plays and records at once, so the input runs whenever there is sound; the plug-in therefore asks MediaExperience four times a second who records,
-and wants the ring only then. The first half second of a recording is silent. The driver's log says `microphones on` and `off`. `AxrpuckMicReader.c` makes 48 kHz of the four channels' mean, 30 ms behind. An image with `mic-test=1` keeps them on and prints their levels and
+and wants the ring only then. The first half second of a recording is silent. The driver's log says `microphones on` and `off`. `AxrpuckMicReader.c` makes 48 kHz of the four channels' mean, 12 ms behind, more after a gap. An image with `mic-test=1` keeps them on and prints their levels and
 products every 5 s, never sound.
 
 Ported from vphone-cli's VirtIOSound plug-in (https://github.com/Lakr233/vphone-cli, MIT, `LICENSE.vphone-cli`):

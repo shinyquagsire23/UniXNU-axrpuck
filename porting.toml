@@ -235,6 +235,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "The date comes from the power chip's running counter (pmk8550 rtc, read only: four bytes with one command, twice, and only when both agree) and an offset kept on the Data volume. Without a network the puck was days behind, and new pictures sorted under old dates; on v651 without a network a film got the real time." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "kern.axrpuck_recorder: how many GPU jobs visionOS's recorder has handed in, for the compositor's pacing (xr/AxrpuckPace.h); read 72 times a second on v655." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The glasses' microphones (interface 11, 16 kHz, four channels): two microphones on each side, as they are. In a quiet room channels 1 and 2 correlated by 0.80, 3 and 4 by 0.89, the pairs by 0 to 0.3 (2026-12-31)." },
+  { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The microphones' USB periods are 4 ms long: 663344 frames in 40 s on v680, none late, none odd." },
 ]
 
 [[area]]
@@ -336,6 +337,7 @@ evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/AxrpuckAudioPlugin.m", result = "12 dB of make-up gain instead of 18, which was a little loud in the glasses (the user's wish)" },
   { kind = "source", reference = "package/AxrpuckMicRing.h", result = "The microphones are on only while the ring is wanted: v678 booted with the stream running and the microphones off." },
   { kind = "source", reference = "hal/AxrpuckAudio/AxrpuckAudioPlugin.m", result = "A second device, Digital Mic: audiomxd takes it and starts it with the speaker, as visionOS's one route plays and records (v677). MediaExperience is asked who records, and only then are the glasses' microphones on (v678: off after the boot). Not yet recorded by an app." },
+  { kind = "source", reference = "hal/AxrpuckAudio/AxrpuckMicReader.h", result = "12 ms of reserve for the microphones instead of 30, and more only after a gap; USB periods of 4 ms instead of 10 (v680)." },
 ]
 
 [[area]]
