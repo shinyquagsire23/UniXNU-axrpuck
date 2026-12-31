@@ -362,12 +362,8 @@ struct ContentView: View {
                     if kind != .off {
                         let pad = feed.remote.console
                         Button {pad.tap(.home)} label: {Label("Home", systemImage: "house")}
-                        Button {pad.tap(.b)} label: {Label("B", systemImage: "b.circle")}
-                        Button {pad.tap(.a)} label: {Label("A", systemImage: "a.circle")}
-                        Button {pad.tap(.y)} label: {Label("Y", systemImage: "y.circle")}
-                        Button {pad.tap(.x)} label: {Label("X", systemImage: "x.circle")}
-                        Button {pad.tap(.plus)} label: {Label("Plus", systemImage: "plus.circle")}
-                        Button {pad.tap(kind == .joycon ? [.sl, .sr] : [.l, .r])} label: {Label(kind == .joycon ? "SL and SR" : "L and R", systemImage: "person.badge.plus")}
+                        Button {pad.tap(.capture)} label: {Label("Screenshot on the Console", systemImage: "camera.viewfinder")}
+                        Button {pad.tap(.c)} label: {Label("C", systemImage: "c.circle")}
                     }
                 }
                 if feed.takes, feed.state == .runs {

@@ -388,6 +388,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v660 a Switch 2 took the mouse from the trackpad and from pinches, and asked for no update (user, 2026-12-30). A DualSense pairs and reaches apps; this app now claims it from visionOS." },
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "On v662 the trackpad of a DualSense moves the Joy-Con's pointer, but its face buttons still went to visionOS; the view on top of the picture claims the gamepad now, and Info.plist says that the app takes one. Not confirmed yet." },
   { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v662 a DualSense plays the Joy-Con, the Pro Controller and the GameCube controller on a Switch 2: buttons, sticks, trackpad as the mouse, analog triggers (user, 2026-12-31)." },
+  { kind = "source", reference = "userspace/dpin/app/main.swift", result = "On v662 (user, 2026-12-31): the app's screenshot of the DisplayPort input works, and passwords are shown while typed; the bar has only Home, screenshot and C for a console now." },
 ]
 
 [[area]]
