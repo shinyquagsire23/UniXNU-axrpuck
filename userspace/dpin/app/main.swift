@@ -16,6 +16,8 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
     enum State: Equatable {case unavailable(Int32), waiting, connected, runs, unfit(Int, Int)}
     private(set) var state = State.waiting
     private(set) var takes = false                        // the computer has taken our mouse and keyboard
+    private(set) var console = false                      // it is a console
+    private(set) var played = false                       // which reads our controller
     @ObservationIgnored let remote = Remote()
     @ObservationIgnored let texture: LowLevelTexture?
     @ObservationIgnored private let queue: MTLCommandQueue?
@@ -115,13 +117,16 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
             link = nil
             last = 0
             state = .waiting
-            take(false)
+            take(0)
             sound?.stop()
             sound = nil
         }
     }
 
-    private func take(_ on: Bool) {
+    private func take(_ what: Int) {
+        let on = what == AXRPUCK_DPIN_TAKES_HID, c = what == AXRPUCK_DPIN_TAKES_PAD || what == AXRPUCK_DPIN_HAS_PAD, p = what == AXRPUCK_DPIN_HAS_PAD
+        if c != console {console = c; say(c ? "a console" : "no console")}
+        if p != played {played = p; say(p ? "the console reads the controller" : "the console reads no controller")}
         if on != takes {takes = on; remote.takes = on; say(on ? "the computer takes the mouse and keyboard" : "no mouse and keyboard")}
     }
     private func set(_ new: State) {
@@ -139,7 +144,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         case Int(AXRPUCK_DPIN_CONNECTED): set(.connected)
         default: set(.waiting)
         }
-        take(view.takes != 0)
+        take(Int(view.takes))
         remote.flush()
         let number = view.latest >> 2
         if view.latest != 0, view.address != 0, view.latest != last {
@@ -186,6 +191,24 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         if now != remote.side {remote.side = now; say("bars of \(Int(now * Double(width))) at the sides")}
     }
 
+    // The next picture as it comes, for Photos.
+    enum Shot {case none, saving, saved, refused, failed}
+    private(set) var shot = Shot.none
+    @ObservationIgnored private var wanted = false
+    func take() {if shot != .saving {shot = .saving; wanted = true}}
+    private func keep(_ picture: UnsafeRawPointer) {
+        wanted = false
+        let copy = Data(bytes: picture, count: rowBytes * height)
+        Task {
+            do {try await Task.detached(priority: .userInitiated) {try await save(copy, width, height)}.value; shot = .saved}
+            catch ShotError.refused {shot = .refused}
+            catch {shot = .failed; say("no screenshot: \(error)")}
+            say("screenshot: \(shot)")
+            try? await Task.sleep(for: .seconds(2.5))
+            if shot != .saving {shot = .none}
+        }
+    }
+
     private func draw(_ picture: UnsafeRawPointer) {
         guard let texture, let unpack, let queue, uploads.count == 3 else {return}
         guard free.wait(timeout: .now()) == .success else {count.busy += 1; return}
@@ -194,6 +217,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         let buffer = uploads.removeFirst()
         uploads.append(buffer)
         memcpy(buffer.contents(), picture, rowBytes * height)
+        if wanted {keep(buffer.contents())}
         if start >= barsAgain {barsAgain = start + 0.5; bars(buffer.contents())}
         count.copying += CACurrentMediaTime() - start
         let target = texture.replace(using: commands)
@@ -280,7 +304,10 @@ struct ContentView: View {
     @State private var controls = true            // the button and the window's bar; a tap on the screen shows and hides them, as with a film
     @AppStorage("control") private var control = false     // the hands and keyboards are the computer's; then the buttons stay
     @State private var typing = false
-    private var controlling: Bool {control && feed.takes && feed.state == .runs}
+    @State private var hardware = Hardware()
+    @AppStorage("controller") private var controller = 0   // for a console: none, a Joy-Con, a Pro Controller. None at first: it takes a player's place
+    private var kind: Pad2 {feed.console && feed.state == .runs ? Pad2(rawValue: controller) ?? .off : .off}
+    private var controlling: Bool {feed.state == .runs && (feed.console ? kind != .off : control && feed.takes)}
 
     private var words: (String, String, String)? {
         switch feed.state {
@@ -310,10 +337,39 @@ struct ContentView: View {
         .ornament(visibility: controls || feed.state != .runs ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
             HStack(spacing: 10) {
                 Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}
+                if feed.state == .runs {
+                    Button {feed.take()} label: {
+                        switch feed.shot {
+                        case .none, .saving: Label("Save a Screenshot", systemImage: "camera")
+                        case .saved: Label("Saved in Photos", systemImage: "checkmark")
+                        case .refused: Label("Photos Refused: See Settings", systemImage: "hand.raised")
+                        case .failed: Label("Not Saved", systemImage: "exclamationmark.triangle")
+                        }
+                    }
+                }
+                if feed.console, feed.state == .runs {
+                    Menu {
+                        Picker("Controller", selection: $controller) {
+                            Label("None", systemImage: "nosign").tag(0)
+                            Label("Joy-Con 2 as a Mouse", systemImage: "computermouse").tag(1)
+                            Label("Pro Controller", systemImage: "gamecontroller").tag(2)
+                        }
+                    } label: {Label("Controller", systemImage: feed.played ? "gamecontroller.fill" : "gamecontroller")}
+                    if kind != .off {
+                        let pad = feed.remote.console
+                        Button {pad.tap(.home)} label: {Label("Home", systemImage: "house")}
+                        Button {pad.tap(.b)} label: {Label("B", systemImage: "b.circle")}
+                        Button {pad.tap(.a)} label: {Label("A", systemImage: "a.circle")}
+                        Button {pad.tap(.y)} label: {Label("Y", systemImage: "y.circle")}
+                        Button {pad.tap(.x)} label: {Label("X", systemImage: "x.circle")}
+                        Button {pad.tap(.plus)} label: {Label("Plus", systemImage: "plus.circle")}
+                        Button {pad.tap(kind == .pro ? [.l, .r] : [.sl, .sr])} label: {Label(kind == .pro ? "L and R" : "SL and SR", systemImage: "person.badge.plus")}
+                    }
+                }
                 if feed.takes, feed.state == .runs {
                     Toggle(isOn: $control) {Label("Control the Computer", systemImage: "cursorarrow.rays")}
                     if control {
-                        Toggle(isOn: $typing) {Label("Keyboard", systemImage: "keyboard")}
+                        if !hardware.keyboard {Toggle(isOn: $typing) {Label("Keyboard", systemImage: "keyboard")}}
                         Button {feed.remote.tap(0x29)} label: {Label("Escape", systemImage: "escape")}
                     }
                 }
@@ -322,6 +378,9 @@ struct ContentView: View {
                 .padding(10).glassBackgroundEffect().padding(.top, 12)
         }
         .onChange(of: controlling) {_, now in if now {controls = true} else {typing = false}}
+        // Whoever connects a keyboard has it for the computer; visionOS's own then stays away. The button takes the hands off again.
+        .onChange(of: hardware.keyboard && feed.takes, initial: true) {_, now in if now {typing = false; control = true}}
+        .onChange(of: kind, initial: true) {_, now in feed.remote.console.kind = now}
         .persistentSystemOverlays(controls || feed.state != .runs ? .automatic : .hidden)
         .task(id: [controls, feed.state == .runs, curved, controlling]) {
             guard controls, !controlling, feed.state == .runs, (try? await Task.sleep(for: .seconds(8))) != nil else {return}

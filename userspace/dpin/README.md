@@ -24,4 +24,11 @@ visionOS has nothing of the kind, so the app is our own.
   Only a program with this app's entitlement can send. `defaults`' "natural" (on) is for a computer that turns the wheel round, as a Mac does.
   A screen narrower than 16:9 that is mirrored has black bars at its sides, and the computer counts places without them: the app finds the bars in the picture.
   macOS opens its Keyboard Setup Assistant for a keyboard it does not know; it can be quit.
+- A keyboard connected to the puck goes to the computer by itself, and visionOS's own stays away; the button takes the hands and keys off again.
+- The camera button saves the next picture as it was sent, 1920x1080 as a PNG, to Photos (`app/picture.swift`). visionOS asks once.
+- A console has no use for a mouse and keyboard, but takes a controller on the same cable (`app/console.swift`; a Switch 2 takes both kinds, with pairing and buttons, 2026-12-30). The menu with the gamepad
+  offers the right Joy-Con 2, which is a mouse too, or the Pro Controller 2; none at first, as it takes a player's place. As a Joy-Con: moving moves its pointer,
+  a click is R, a right click ZR, scrolling the stick. A gamepad connected to the puck plays either of them, its buttons by place. Keys: return and space A, escape
+  and backspace B, X, Y, C, H Home, P Capture, `[` `]` L and R, 1 2 ZL and ZR, 3 4 SL and SR, `-` `=` Minus and Plus; arrows the stick, or on the Pro Controller the cross, with WASD
+  and IJKL as its sticks. `defaults`' "padgain" (1.5) is the mouse's speed.
 - The program is on NativeMetal's list of the image (`puck_dpin NATIVE_METAL_WAIT_SHARED=1`).

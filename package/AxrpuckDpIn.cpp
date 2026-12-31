@@ -29,6 +29,9 @@ extern "C" void qcom_usb_debug_lanes_back(void) __attribute__((weak_import));
 extern "C" void qcom_usb_debug_hid_offer(int on) __attribute__((weak_import));
 extern "C" int qcom_usb_debug_hid_ready(void) __attribute__((weak_import));
 extern "C" int qcom_usb_debug_hid_send(const void *report, size_t bytes) __attribute__((weak_import));
+extern "C" void qcom_usb_debug_pad_offer(unsigned kind) __attribute__((weak_import));
+extern "C" int qcom_usb_debug_pad_state(void) __attribute__((weak_import));
+extern "C" int qcom_usb_debug_pad_send(const void *report, size_t bytes) __attribute__((weak_import));
 
 namespace {
 // TLMM pins of the device tree's lt7911uxc node.
@@ -44,6 +47,9 @@ constexpr uint64_t kTrainMs = 5000, kOursMs = 3000;    // kOursMs: how long an e
 
 volatile uint32_t gWanted;
 volatile uint64_t gAskedNs;                            // when a program last read the view
+volatile uint64_t gPadNs;                              // when it last played a controller, and which
+volatile uint32_t gPadKind, gConsole;                  // gConsole: a console's picture is here
+constexpr uint64_t kPadNs = 3000000000ull;
 IOLock *gViewLock;
 IOMemoryMap *gMap, *gSoundMap;                         // the rings in one program at a time
 int gMapPid;
@@ -175,7 +181,7 @@ void report(uint32_t value) {
 [[noreturn]] void worker(void *, wait_result_t) {
     unsigned test = 0;
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
-    uint32_t seen = 0, on = 0, again = 0, source = DPIN_COMPUTER, port = 0;
+    uint32_t pad = 0, seen = 0, on = 0, again = 0, source = DPIN_COMPUTER, port = 0;
     uint64_t lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0, nextAsk = 0, offered = 0;
     for (;;) {
         const uint64_t ms = nowNs() / 1000000;
@@ -255,6 +261,15 @@ void report(uint32_t value) {
                 port = 0;
             }
         }
+        // A console gets a controller while the app plays one, and only with its picture there: a reconnect of the lanes comes first.
+        const bool console = on && gLast.width && (source || dpin_fed(port));
+        __atomic_store_n(&gConsole, console, __ATOMIC_RELEASE);
+        const uint64_t played = __atomic_load_n(&gPadNs, __ATOMIC_ACQUIRE);
+        const uint32_t kind = console && played && nowNs() - played < kPadNs ? __atomic_load_n(&gPadKind, __ATOMIC_ACQUIRE) : 0;
+        if (kind != pad && qcom_usb_debug_pad_offer) {
+            printf("axrpuck dpin: %s\n", kind == 1 ? "a Joy-Con for the console" : kind ? "a Pro Controller for the console" : "no controller any more");
+            qcom_usb_debug_pad_offer(pad = kind);
+        }
         if (lanesBack && ms >= lanesBack && !somebody) {
             lanesBack = 0;
             if (qcom_usb_debug_lanes_back) qcom_usb_debug_lanes_back();
@@ -289,10 +304,21 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     if (!IOTaskHasEntitlement(current_task(), "com.unixnu.puck.dpin")) return EPERM;
     if (!gViewLock) return ENXIO;
     if (req->newptr) {
-        uint8_t b[16];
+        uint8_t b[17];
         if (!req->newlen || req->newlen > sizeof b) return EINVAL;
         if (const int error = SYSCTL_IN(req, b, req->newlen)) return error;
         if (axrpuck_dpin_report_bytes(b[0]) != req->newlen) return EINVAL;
+        if (b[0] == AXRPUCK_DPIN_PAD) {
+            if (b[1] != 1 && b[1] != 2) return EINVAL;
+            if (!qcom_usb_debug_pad_send || !__atomic_load_n(&gConsole, __ATOMIC_ACQUIRE)) return ENOTCONN;
+            __atomic_store_n(&gPadKind, uint32_t(b[1]), __ATOMIC_RELEASE);
+            __atomic_store_n(&gPadNs, nowNs(), __ATOMIC_RELEASE);
+            if (qcom_usb_debug_pad_state() < 3) return 0;      // on its way; nothing of what is pressed until then
+            IOLockLock(gViewLock);
+            const int sent = qcom_usb_debug_pad_send(b, req->newlen);
+            IOLockUnlock(gViewLock);
+            return sent > 0 ? 0 : sent ? ENOTCONN : ENOBUFS;
+        }
         if (!qcom_usb_debug_hid_send || !__atomic_load_n(&gWanted, __ATOMIC_ACQUIRE)) return ENOTCONN;
         IOLockLock(gViewLock);
         const int sent = qcom_usb_debug_hid_send(b, req->newlen);
@@ -310,7 +336,9 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     v.width = gLast.width;
     v.height = gLast.height;
     v.fps100 = gLast.fps100;
-    v.takes = qcom_usb_debug_hid_ready && qcom_usb_debug_hid_ready();
+    v.takes = __atomic_load_n(&gConsole, __ATOMIC_ACQUIRE) && qcom_usb_debug_pad_state
+        ? qcom_usb_debug_pad_state() == 3 ? AXRPUCK_DPIN_HAS_PAD : AXRPUCK_DPIN_TAKES_PAD
+        : qcom_usb_debug_hid_ready && qcom_usb_debug_hid_ready() ? AXRPUCK_DPIN_TAKES_HID : 0;
     v.slot_bytes = AXRPUCK_DPIN_SLOT;
     v.slots = AXRPUCK_DPIN_SLOTS;
     v.row_bytes = AXRPUCK_DPIN_WIDTH * 2;

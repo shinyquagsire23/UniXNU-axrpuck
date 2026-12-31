@@ -24,6 +24,8 @@
 	<string>xros</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Saves the pictures of the other screen that you ask for.</string>
 	<key>MinimumOSVersion</key>
 	<string>26.0</string>
 	<key>UIApplicationSceneManifest</key>

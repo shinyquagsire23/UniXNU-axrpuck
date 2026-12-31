@@ -186,6 +186,10 @@ AV1 decode to the same bytes as in software; H.264 and HEVC encode 90 of 90 pict
 recording in the right colours, and the screen recorder writes HEVC with 36 pictures a second and sound. Known: at the end of most sessions the firmware is
 waited for about a second (`dfin`), without visible harm.
 
+A player that is paused or scrubbed through decodes one frame at a time, with a `dfin` after each. Until v655 each of these closed the device session, and the next frame
+opened another and decoded everything since the sync sample again (`vt N again at K (K-1 replayed)`); after 16 frames the next was dropped, and Photos crossed out its
+play button. Since then the session stays open for a second (`QcomIris/tests/vthost_host.cpp`, `testVtScrub`).
+
 **Screen recordings on 2026-12-30** (images 645 to 654). Three faults, none of them in the VPU:
 
 - *Recordings without their beginning*, about every second one of half a minute. The encoder refused a picture (-12902); at any such error the recorder deletes

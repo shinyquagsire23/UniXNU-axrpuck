@@ -1,5 +1,6 @@
 // Mouse and keyboard for the computer whose screen is shown: what the hands, the trackpad and the keyboards do on the picture goes back over the
 // same cable as reports of a USB mouse and keyboard (kern.axrpuck_dpin, AxrpuckDpInView.h).
+import GameController
 import SwiftUI
 import UIKit
 
@@ -11,7 +12,12 @@ import UIKit
     var side = 0.0                                     // the part of the picture's width that is a black bar, on either side
     var takes = false {didSet {if !takes {waiting = []; buttons = 0; modifiers = 0; keys = []}}}
 
+    let console = ConsolePad()                         // instead, when a console shows its screen
+    private var plays: Bool {console.kind != .off}
+    private var at: CGPoint?
+
     func flush() {
+        console.send()
         while let first = waiting.first {
             var bytes = first
             if sysctlbyname("kern.axrpuck_dpin", nil, nil, &bytes, bytes.count) != 0 {
@@ -32,20 +38,31 @@ import UIKit
         if wheel == 0, pan == 0, let last = waiting.last, last[0] == r[0], last[1] == r[1], last[6] == 0, last[7] == 0 {waiting.removeLast()}
         add(r)
     }
-    func move(_ p: CGPoint) {                          // 0 to 1 across the picture
+    func move(_ p: CGPoint, jump: Bool = false) {      // 0 to 1 across the picture. jump: the pointer appears there
+        if plays {                                     // its mouse knows only ways, not places
+            if let at, !jump {console.nudge((p.x - at.x) * 1920, (p.y - at.y) * 1080)}
+            at = p
+            return
+        }
         x = UInt16(max(0, min(1, (p.x - side) / (1 - 2 * side))) * 32767)
         y = UInt16(max(0, min(1, p.y)) * 32767)
         point()
     }
     func press(_ mask: UInt8, _ down: Bool) {
+        if plays {                                     // a Joy-Con on its edge: R is the left button, ZR the right one
+            if mask & 1 != 0 {console.hold(.r, down)}
+            if mask & 2 != 0 {console.hold(.zr, down)}
+            return
+        }
         buttons = down ? buttons | mask : buttons & ~mask
         point()
     }
     func click(_ mask: UInt8) {press(mask, true); press(mask, false)}
-    func wheel(_ up: Int, _ right: Int) {if up != 0 || right != 0 {point(wheel: up, pan: right)}}
+    func wheel(_ up: Int, _ right: Int) {if plays {if up != 0 || right != 0 {console.wheel(up, right)}} else if up != 0 || right != 0 {point(wheel: up, pan: right)}}
 
     func key(_ usage: Int, _ down: Bool) {
         guard usage > 3, usage < 0xe8 else {return}
+        if plays {return console.key(usage, down)}
         if usage >= 0xe0 {
             let bit = UInt8(1) << (usage - 0xe0)
             modifiers = down ? modifiers | bit : modifiers & ~bit
@@ -67,6 +84,8 @@ import UIKit
         key(usage, false)
     }
     func release() {
+        at = nil
+        if plays {return console.clear()}
         if buttons != 0 {buttons = 0; point()}
         if modifiers != 0 || !keys.isEmpty {modifiers = 0; keys = []; sendKeys()}
     }
@@ -152,7 +171,7 @@ final class PadView: KeyView {
         place(CGPoint(x: p.x / max(1, bounds.width), y: p.y / max(1, bounds.height)))
     }
     @objc private func hover(_ g: UIHoverGestureRecognizer) {
-        if pinch == .none, g.state == .began || g.state == .changed {remote?.move(to(g.location(in: self)))}
+        if pinch == .none, g.state == .began || g.state == .changed {remote?.move(to(g.location(in: self)), jump: g.state == .began)}
     }
     @objc private func scroll(_ g: UIPanGestureRecognizer) {
         if g.state == .began {rest = .zero}
@@ -176,7 +195,7 @@ final class PadView: KeyView {
         guard let t = touches.first else {return}
         if !text.isFirstResponder {becomeFirstResponder()}
         start = t.location(in: self); last = start; rest = .zero
-        remote?.move(to(start))
+        remote?.move(to(start), jump: t.type != .indirectPointer)
         if t.type == .indirectPointer {
             pinch = .pointer
             remote?.press(event?.buttonMask.contains(.secondary) == true ? 2 : 1, true)
@@ -194,8 +213,9 @@ final class PadView: KeyView {
             pinch = pinch == .held ? .drags : .scrolls
             last = p
         }
-        if pinch == .scrolls {turn(CGPoint(x: p.x - last.x, y: p.y - last.y))}
-        if pinch == .drags || pinch == .pointer {remote?.move(to(p))}
+        // A console's pointer is moved, as on a trackpad; there is no place to click.
+        if pinch == .scrolls, remote?.console.kind == .off {turn(CGPoint(x: p.x - last.x, y: p.y - last.y))}
+        else if pinch == .scrolls || pinch == .drags || pinch == .pointer {remote?.move(to(p))}
         last = p
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -246,4 +266,28 @@ func flatToBent(_ p: CGPoint) -> CGPoint {
     }
     let a = (low + high) / 2
     return CGPoint(x: a / b + 0.5, y: 0.5 + (Double(p.y) - 0.5) * (eye + behind(a)) / eye)
+}
+
+// Whether a keyboard or a mouse of the user's own is connected to the puck.
+@MainActor @Observable final class Hardware {
+    private(set) var keyboard = false
+    private(set) var mouse = false
+    private(set) var gamepad = false
+    @ObservationIgnored private var watches: [NSObjectProtocol] = []
+    init() {
+        for name in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect, .GCMouseDidConnect, .GCMouseDidDisconnect,
+                     .GCControllerDidConnect, .GCControllerDidDisconnect] {
+            watches.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {[weak self] _ in
+                MainActor.assumeIsolated {self?.look()}
+            })
+        }
+        look()
+    }
+    private func look() {
+        let k = GCKeyboard.coalesced != nil, m = GCMouse.mice().count, g = GCController.controllers().contains {$0.extendedGamepad != nil}
+        if k != keyboard || (m > 0) != mouse || g != gamepad {say("connected: keyboard \(k), mice \(m), gamepad \(g)")}
+        if k != keyboard {keyboard = k}
+        if (m > 0) != mouse {mouse = m > 0}
+        if g != gamepad {gamepad = g}
+    }
 }

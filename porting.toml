@@ -31,6 +31,7 @@ evidence = [
   { kind = "source", reference = "patches/xnu-12377/niobe-arkitd.patch", result = "com.apple.fairplayd.H2 is switched off beside arkitd: it cannot start here, and callers waited for it without end. On 2026-12-28 Freeform and the App Store opened with it off (v577)." },
   { kind = "source", reference = "patches/xnu-12377/niobe-panic-told.patch", result = "tmp/v597-sway.img stopped with an empty panic log, a panic within a panic. The patch is built and linked in both kernels and boots (v598); no panic has used it yet." },
   { kind = "source", reference = "board.toml", result = "v600: a pinch draws in Freeform. text_fixups lets its isVirtualDevice say yes; before, its own debug lines said the pen refuses a finger touch, and the canvas moved." },
+  { kind = "source", reference = "board.toml", result = "AppleGameControllerPersonality is in the kernel collection: without it a paired DualSense had no driver (AppleUserHIDEventDriver start fail) and gamecontrollerd saw no gamepad." },
 ]
 
 [[area]]
@@ -132,6 +133,7 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/tests/test_superspeed.c", result = "The controller halts only when every event is acknowledged; the register model does so now, too, and the old stop routine fails in it as on the puck: in four of the last 40 logs before v628 the first plain reconnect of a boot was followed by off -3 at every attempt, down to USB 2." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The block bridge's descriptors and transfers are unchanged by the optional mouse and keyboard: tests/test_block.c passes as before." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "v643: the block bridge installs apps before and after connections with the mouse and keyboard." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The block bridge's device is back unchanged after the port was a game controller (tests/test_pad.c)." },
 ]
 
 [[area]]
@@ -191,6 +193,8 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckMove.metal", result = "depth_tiles reads the small depth picture instead of 1156 places of the large one: 0.03 instead of 2.7 ms per picture while recording, and the picture of the seat test is the same to the pixel." },
   { kind = "source", reference = "xr/AxrpuckCapture.h", result = "The recorder's view is drawn for every second of the display's pictures only. With an environment and one window, while recording: GPU 77 instead of 96 percent busy, windows 36 instead of 25 times a second new, films with 36 pictures a second (v655 against v643)." },
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input asks from a clock of its own, not only from the display's ticks: at three drops of 2026-12-30 the interface had stood still for 3.4 to 7.9 s, longer than the 3 s after which the driver switches off. On v655 with a Mac: a made-up standstill of 6 s keeps the picture; closing with the X switches off after 25 s, opening again before that keeps it; ending the app switches off." },
+  { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "Reports of type 3 make the port a controller while a console shows its picture, until three seconds after the last." },
+  { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "A press of the hand menu takes its course, 6 pictures of gaze and 8 of pinch, and only counts for an open palm at rest in view (xr/tests)." },
 ]
 
 [[area]]
@@ -376,6 +380,9 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/README.md", result = "v643 with a Mac, by hand (2026-12-30): clicks land where one looks, scrolling, right click and visionOS's keyboard work. The signal dropped once during that session; not explained yet." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "keepClock sets the date forward at most once per boot from the counter and the kept offset; afterwards whoever sets it, usually the network, wins and the offset is kept anew." },
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input asks the driver every half second from a timer, besides its display link, and keeps the input for 25 s in the background. Tried on v655 with a Mac: a standstill of 6 s made on purpose, closing with the X, opening again, ending the app." },
+  { kind = "source", reference = "userspace/dpin/app/console.swift", result = "Display Input plays a Switch 2 controller for a console: the mapping of hands, keys and a gamepad. The buttons work on a Switch 2 (2026-12-30)." },
+  { kind = "source", reference = "userspace/dpin/app/picture.swift", result = "A button saves the picture as it was sent to Photos." },
+  { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "RealityKeyboard shows a password as it is typed (ShouldRedactSecureCharacters off): only the wearer sees it." },
 ]
 
 [[area]]
@@ -430,4 +437,5 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckAudioReach.h", result = "v634 to v636 recorded nothing because the driver cut the DSP's 80 byte answer to a read at 64 bytes and dropped it; package/tests/dpaudio_host.c now parses one of full length." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "A fourth interface, mouse and keyboard, is part of the gadget while the DisplayPort input is on (tests/test_hid.c). The adapter is built for size on this board (QUD_SMALL_CODE): room for kernel code went from 1148 to 30008 bytes with it." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "At high speed already, lending the lanes makes no new connection, so the adapter reconnects once for the mouse and keyboard (v642). A plain reconnect enumerated but moved no bulk data and needed a hard reset (v641); with the core programmed again it held each time the app was opened again on v642." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Pad2.h", result = "The Switch 2 controller's protocol passes its tests (tests/test_pad2.c, tests/test_pad.c), and a Switch 2 on 23.6.0 paired with it and took its buttons on 2026-12-30." },
 ]

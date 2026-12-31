@@ -10,10 +10,13 @@
 #include <stdint.h>
 enum {AXRPUCK_DPIN_MAGIC = 0x32495044};                /* "DPI2" */
 /* A report's first byte and its length. 1: buttons (1 left, 2 right, 4 middle), x and y from 0 to 32767 (16 bits each), wheel, sideways wheel
- * (signed bytes). 2: modifiers, 0, up to six keys, as USB counts them. */
-enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2};
+ * (signed bytes). 2: modifiers, 0, up to six keys, as USB counts them. 3: a console's controller: its kind (1 the right Joy-Con 2, 2 the Pro
+ * Controller 2), three bytes of buttons, left x and y, right x and y (0 to 4095, 16 bits each), and how far the mouse moved (16 bits, signed);
+ * the bits are in drivers/QcomXnuUsbDebug/usb/Pad2.h. The port is that controller for as long as these reports come, one every second at least. */
+enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2, AXRPUCK_DPIN_PAD = 3};
+enum {AXRPUCK_DPIN_TAKES_HID = 1, AXRPUCK_DPIN_TAKES_PAD = 2, AXRPUCK_DPIN_HAS_PAD = 3};
 static inline uint32_t axrpuck_dpin_report_bytes(uint32_t report) {
-    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : 0;
+    return report == AXRPUCK_DPIN_POINT ? 8 : report == AXRPUCK_DPIN_KEYS ? 9 : report == AXRPUCK_DPIN_PAD ? 17 : 0;
 }
 enum {
     AXRPUCK_DPIN_OFFERED = 1,                          /* the port offers the input; nobody sends */
@@ -29,7 +32,8 @@ struct AxrpuckDpInView {
     uint32_t slot_bytes, slots, row_bytes;             /* the ring: U Y V Y, video range or full as the source sends it */
     uint64_t address;                                  /* of the ring in the caller's memory, for reading; 0: none yet */
     uint64_t sound;                                    /* the same for its sound (AxrpuckAudioRing.h); 0: none, or none yet */
-    uint32_t takes, unused;                            /* takes 1: the source has taken the mouse and the keyboard. Not there up to v639 */
+    uint32_t takes, unused;                            /* takes: 1 the source has taken the mouse and the keyboard, 2 it is a console, which would
+                                                        * take a controller, 3 it has one and reads it. Not there up to v639 */
 };
 enum {AXRPUCK_DPIN_VIEW_OLD = 56};                     /* bytes, up to v639 */
 #endif
