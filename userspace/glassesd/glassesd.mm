@@ -609,6 +609,8 @@ void setPreferences() {
     // The hand menu's button for Control Center takes a pinch of up to 0.1 s for a tap; a longer one holds it, for the volume. Apple's trackers see
     // a pinch end sooner than ours: nearly every one was too long, and only dropped pictures made some short enough. Home has 0.4 s.
     prefer(CFSTR("com.apple.RealityHUD"), CFSTR("HandUIStatusButtonTapGestureDuration"), 0.5);
+    // And a pinch whose fingers go more than 80 points, 6 cm or less, is one for the volume at once: they do when they open. Only the time counts.
+    prefer(CFSTR("com.apple.RealityHUD"), CFSTR("HandUITapGestureTranslationLimit"), 99999.5);
 }
 // Does the keychain keep an item over a restart? wifid keeps the networks' passwords there, some of them in the system keychain. A made-up
 // item is looked for, then stored if it is missing.

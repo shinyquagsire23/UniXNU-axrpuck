@@ -1609,6 +1609,17 @@ static void test_hand_menu(void) {
         for (int i = 0; i < 60; i++) assert(vp_hand_menu_pinch(1, true) == (i >= VP_MENU_AIM));                 /* a long one lasts */
         assert(!vp_hand_menu_pinch(1, false));
         assert(!vp_hand_menu_pinch(0, false) && vp_hand_menu_pinch(0, true) && !vp_hand_menu_pinch(0, false));  /* the other hand hears */
+        /* The fingers open after three pictures, and go away: until the press is over visionOS sees neither. */
+        s_menu.press[1] = s_menu.deaf[1] = 0;
+        for (int i = 0; i <= VP_MENU_AIM + VP_MENU_HOLD + 1; i++) {
+            vphone_openxr_hand_t told = { .flags = VPHONE_OPENXR_HAND_FLAG_TRACKED | (i < 3 ? VPHONE_OPENXR_HAND_FLAG_PINCHED : 0) };
+            told.index_tip_pos[0] = i < 3 ? 0.01f * (float)i : 1;
+            vp_hand_menu_press(1, true, &told);
+            const bool over = i > VP_MENU_AIM + VP_MENU_HOLD;
+            assert(((told.flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0) == (i >= VP_MENU_AIM && i < VP_MENU_AIM + VP_MENU_HOLD));
+            assert((told.index_tip_pos[0] == 1) == over && (told.flags & VPHONE_OPENXR_HAND_FLAG_TRACKED));
+        }
+        vp_hand_menu_pinch(1, false);
         for (int i = 0; i < VP_MENU_DEAF; i++) assert(!vp_hand_menu_pinch(1, false));
     }
     *hand = (vp_hand_menu_t){ 0 };

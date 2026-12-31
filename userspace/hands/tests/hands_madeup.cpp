@@ -20,17 +20,26 @@ void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, Han
     const uint64_t ms = (ns - first) / 1000000 % 16000;
     const uint64_t at = ms % 8000;                                  // MENU=2: the fingers bounce, and close a second time for 100 ms
 #if MENU == 3                                                          // 3: a short one and a usual one for each side
-    const bool pinch = (at > 4000 && at < 4130) || (at > 6500 && at < 6800);
+    const bool pinch = ns - first > 48000000000 && ((at > 4000 && at < 4130) || (at > 6500 && at < 6800));     // not before the menu is there:
+                                                                                                                // that one opens an app
 #else
     const bool pinch = (at > 6000 && at < 6250) || (MENU == 2 && at > 6400 && at < 6500);
 #endif
-    const float side = ms < 8000 ? -0.70710678f : 0.70710678f;      // a quarter turn about x: the palm (-Y) towards the head, or away from it
+#ifndef TILT
+#define TILT 0                          // TILT=45: turned over only that far, the thumb nearer to the face, as people do
+#endif
 #ifdef GAZED                            // GAZED=1: Home and Control Center are exactly where the head looks, as for one who looks at them
-    const float right = ms < 8000 ? -0.109f : 0.039f, above = 0.005f;
+    const float right = ms < 8000 ? -0.109f : TILT ? 0.075f : 0.039f, above = 0.005f;
 #else
     const float right = 0, above = 0;
 #endif
-    const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.02f + (ms < 8000 ? -x : x) + right, -0.14f + up + above, -0.42f}, {side, 0, 0, 0.70710678f}, 0.008f};};
+    // A quarter turn about x: the palm (-Y) towards the head, or away from it. Then TILT.
+    const float turn = ms < 8000 ? 0 : TILT * 0.01745329f, half = 0.70710678f * std::cos(turn / 2), other = 0.70710678f * std::sin(turn / 2);
+    const auto put = [&](int j, float x, float up) {
+        const float over = ms < 8000 ? -x : x;                      // about the fingers' axis, through the palm
+        h.joint[j] = {{0.02f + over * std::cos(turn) + right, -0.14f + up + above, -0.42f - over * std::sin(turn)},
+                      {ms < 8000 ? -half : half, other, -other, half}, 0.008f};
+    };
 #elif defined DRAW                      // DRAW=300: pinches for three seconds in every six, waits 300 ms and goes 12 cm to the right and back meanwhile
     const uint64_t ms = ns / 1000000 % 6000;
     const bool pinch = ms < 3000;
@@ -56,6 +65,12 @@ void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, Han
         const float by[3] = {-from[0], -from[1], -out - from[2]};
         for (auto &j : h.joint) for (int i = 0; i < 3; ++i) j.p[i] += by[i];
     }
+#endif
+#ifdef CURL                             // CURL=1: the index finger opens and closes as a real one does, by 5 cm, and the fingers meet 11 cm nearer to
+                                        // the face than the hand's back is. Otherwise the thumb comes to a finger that never moves
+    if (!pinch) for (int i = 0; i < 2; ++i) h.joint[HANDS_INDEX_TIP].p[i] += 0.035f;
+    h.joint[HANDS_INDEX_TIP].p[2] += 0.11f;
+    h.joint[HANDS_THUMB_TIP].p[2] += 0.11f;
 #endif
 #ifndef STILL
     if (pinch) h.joint[HANDS_THUMB_TIP].p[0] = h.joint[HANDS_INDEX_TIP].p[0] + 0.01f, h.joint[HANDS_THUMB_TIP].p[1] = h.joint[HANDS_INDEX_TIP].p[1], h.joint[HANDS_THUMB_TIP].p[2] = h.joint[HANDS_INDEX_TIP].p[2];

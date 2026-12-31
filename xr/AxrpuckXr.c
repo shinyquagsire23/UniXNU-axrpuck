@@ -2415,6 +2415,8 @@ static void vp_update_simulated_hands(id driver) {
                        ((pkt.flags & VPHONE_OPENXR_FLAG_HANDS_VALID) != 0u);
 
     bool followed[2] = { false, false };
+    vp_re_pose_f tips[2][3];
+    void *parts[2][3] = { { NULL } };
     for (size_t h = 0u; h < 2u; h++) {
         id hand_provider = ((id (*)(id, SEL))objc_msgSend)(
             nic, (h == VPHONE_OPENXR_HAND_LEFT) ? s_sel_leftHand : s_sel_rightHand);
@@ -2430,11 +2432,7 @@ static void vp_update_simulated_hands(id driver) {
                        vphone_openxr_pos_valid(hd->palm_pos);
 
         followed[h] = tracked;
-        if (vp_hand_menu_pinch((int)h, tracked && (hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u)) {
-            told.flags |= VPHONE_OPENXR_HAND_FLAG_PINCHED;                      /* a press goes on after the fingers let go */
-        } else {
-            told.flags &= ~VPHONE_OPENXR_HAND_FLAG_PINCHED;
-        }
+        vp_hand_menu_press((int)h, tracked, &told);
         if (tracked) {
             bool pinched = ((hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u);
             if (!s_hand_driven_by_xr[h]) {
@@ -2464,6 +2462,8 @@ static void vp_update_simulated_hands(id driver) {
             vp_set_re_entity_world_pose(idx_ent, idx_pose);
             vp_set_re_entity_world_pose(thm_ent, thm_pose);
             vp_set_re_entity_world_pose(plm_ent, plm_pose);
+            tips[h][0] = idx_pose; tips[h][1] = thm_pose; tips[h][2] = plm_pose;
+            parts[h][0] = idx_ent; parts[h][1] = thm_ent; parts[h][2] = plm_ent;
         } else if (s_hand_driven_by_xr[h]) {
             s_hand_driven_by_xr[h] = false;
             s_reach[h] = (vp_reach_t){ 0 };
@@ -2475,6 +2475,12 @@ static void vp_update_simulated_hands(id driver) {
     }
     if (status == VP_XR_PACKET_ACTIVE) {
         vp_hand_menu(driver, base_pos, hq, &pkt, followed);
+        /* In the picture in which the palm brings up Home, too: one picture with the fingertips beside it is a touch, and visionOS holds on to that. */
+        for (int h = 0; h < 2; h++) {
+            if (!parts[h][0] || s_menu.aside[h] || s_hand_prev_pinched[h] || !vp_hand_menu_aside(false, s_menu.hand[h].state, false)) continue;
+            s_menu.aside[h] = true;
+            for (int i = 0; i < 3; i++) { tips[h][i].position.y -= VP_MENU_ASIDE; vp_set_re_entity_world_pose(parts[h][i], tips[h][i]); }
+        }
     }
 }
 

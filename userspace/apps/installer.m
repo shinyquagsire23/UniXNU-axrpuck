@@ -197,14 +197,19 @@ static bool runs(const char *program) {
     return false;
 }
 // visionOS starts the Control Center's program when it is first opened. Here that is too late: its controls stayed away, in every boot, until it
-// was closed and opened again. So it starts behind the scenes, a while after the program that shows it. False: not yet.
+// was closed and opened again. So it starts behind the scenes, a while after the program that shows it. In some boots that is still too busy a
+// time, and visionOS ends it after ten seconds (0x8BADF00D): then once more. False: not yet.
 static bool warmControlCenter(void) {
-    static int seen;
+    static int seen, starts, alive;
     if (!runs("RealityHUD") || ++seen < 10) return false;
-    if (runs("RealityControlCenter")) return true;
+    if (runs("RealityControlCenter")) return ++alive >= 20;
+    alive = 0;
+    if (starts == 3) return true;
+    if (seen % 10) return false;
+    starts++;
     NSError *const error = openWith(@"com.apple.RealityControlCenter", @{@"__ActivateSuspended": @YES});
     say([NSString stringWithFormat:@"Control Center started early: %@", error ? error.localizedDescription : @"yes"]);
-    return true;
+    return false;
 }
 
 // Says what the battery is like for visionOS's programs (the status bar asks the same way) whenever that changes.

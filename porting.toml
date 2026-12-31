@@ -199,6 +199,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "Reports of type 3 make the port a controller while a console shows its picture, until three seconds after the last." },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "A press of the hand menu takes its course, 6 pictures of gaze and 8 of pinch, and only counts for an open palm at rest in view (xr/tests)." },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "A gaze resting on the hand menu waits just above it until a press, and with the palm open visionOS is told of the fingers half a metre lower. Before, the button turned away from whoever looked at it, and Home took the fingertips beside it for a touch and cancelled the pinch. With a simulated hand and the buttons in the line of sight: none of 8 presses of Control Center on v665, all 7 of it and all 6 of Home on v671." },
+  { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "Real fingers open before a press of the hand menu is over (133 to 166 ms against 194), and their tips go some centimetres then; until its end visionOS now sees them where they touched. In the picture that brings up Home the fingers are told lower already: one picture beside it was a touch that visionOS held on to (no press of Home counted in one boot of v674). The gaze's ring is not drawn while it waits beside the menu. Made-up hand on v675: 6 of 6 presses of Home, 5 of 5 of Control Center." },
 ]
 
 [[area]]
@@ -396,6 +397,9 @@ evidence = [
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "HandUIStatusButtonTapGestureDuration is 0.5 s. RealityHUD's own 0.1 s made nearly every pinch of Control Center's button a hold, for the volume; dropped pictures made some short enough. On v671 pinches of 0.13 and 0.3 s both open and close it." },
   { kind = "source", reference = "userspace/hands/tests/hands_madeup.cpp", result = "GAZED=1 with MENU=3 holds the hand menu's buttons where the head looks, as a wearer does. Without it the fault did not show." },
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "The view that takes a keyboard's keys says it is a text field being edited. Full Keyboard Access keeps Space and Tab from any other view: in a test app with three kinds of view (v672) both were missing in a plain one and in one with UIKeyInput alone, and all keys came with the traits. Not yet tried with a computer on the port." },
+  { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "HandUITapGestureTranslationLimit is 99999.5 points. With RealityHUD's own 80 a pinch that moves further is one for the volume at once. A wearer had the volume reliably and Control Center never, with pinches of 100 to 266 ms (v672); whether this was the cause is not proven." },
+  { kind = "source", reference = "userspace/apps/installer.m", result = "Control Center's program is started again if visionOS ended it in the busy time after the start (0x8BADF00D after 10 s, seen in 1 of 3 boots on 2026-12-31)." },
+  { kind = "source", reference = "userspace/hands/main.cpp", result = "RECORD=1 keeps the joints of the last four minutes in a file, for doing a wearer's movements again. TILT and CURL make the made-up hand more like a real one; it no longer pinches before the menu is up, which opened an app." },
 ]
 
 [[area]]

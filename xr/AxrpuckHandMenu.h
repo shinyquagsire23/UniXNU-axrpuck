@@ -83,7 +83,7 @@ static simd_float4 vp_turn_towards(simd_float4 q, simd_float3 from, simd_float3 
     return (simd_float4){ r[0], r[1], r[2], r[3] };
 }
 
-static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int press[2], deaf[2]; bool down[2], ignored[2], aside[2]; simd_float3 palm[2], speed[2]; } s_menu;
+static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int press[2], deaf[2]; bool down[2], ignored[2], aside[2], waits; vphone_openxr_hand_t last[2]; simd_float3 palm[2], speed[2]; } s_menu;
 
 static bool vp_peek(uint64_t at, void *out, size_t size) {
     vm_size_t got = 0;
@@ -219,6 +219,15 @@ static bool vp_hand_menu_pinch(int h, bool pinched) {
     }
     return s_menu.down[h] = true;
 }
+/* The hand as visionOS is told of it, pinched or not. A press mostly takes longer than the fingers touch, and when they open, their tips go some
+ * centimetres: with the pinch still told, a drag. So until the press is over, that picture included, the hand is where the fingers last touched. */
+static void vp_hand_menu_press(int h, bool tracked, vphone_openxr_hand_t *told) {
+    const bool pinched = tracked && (told->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u, pressing = s_menu.press[h] != 0;
+    if (pinched) s_menu.last[h] = *told;
+    else if (tracked && pressing) *told = s_menu.last[h];
+    if (vp_hand_menu_pinch(h, pinched)) told->flags |= VPHONE_OPENXR_HAND_FLAG_PINCHED;
+    else told->flags &= ~VPHONE_OPENXR_HAND_FLAG_PINCHED;
+}
 typedef struct { uint64_t unused[2]; simd_float4 place, turn; uint64_t rest[2]; } vp_gaze_state_t;
 _Static_assert(sizeof(vp_gaze_state_t) == 64, "24N124");
 static struct { void (*orig)(id, SEL, id, id); void (*get)(void *, vp_gaze_state_t *); void (*set)(void *, const vp_gaze_state_t *); ptrdiff_t provider; } s_gaze;
@@ -236,6 +245,7 @@ static bool vp_menu_beside(const simd_float4x4 *place, simd_float3 eye, simd_flo
 static void vp_hook_gaze(id self, SEL _cmd, id headset, id frame) {
     s_gaze.orig(self, _cmd, headset, frame);
     const bool shown = s_menu.hand[0].state != VP_MENU_AWAY || s_menu.hand[1].state != VP_MENU_AWAY;
+    s_menu.waits = false;
     void *const provider = s_menu.aims || shown ? *(void **)((char *)(void *)self + s_gaze.provider) : NULL;
     if (!provider) return;
     vp_gaze_state_t state;
@@ -248,6 +258,7 @@ static void vp_hook_gaze(id self, SEL _cmd, id headset, id frame) {
         for (int h = 0; h < 2 && !beside; h++)
             beside = s_menu.hand[h].state != VP_MENU_AWAY && vp_menu_beside(&s_menu.place[h], state.place.xyz, looks, &aim);
         if (!beside) return;
+        s_menu.waits = true;
     }
     const simd_float3 to = aim - state.place.xyz;
     const float q[4] = { state.turn.x, state.turn.y, state.turn.z, state.turn.w };

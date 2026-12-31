@@ -8,16 +8,17 @@
 //
 // They are always in the middle of the display, so they must not be bright (OLED). Where there is something to point at, visionOS shows a ring
 // (CursorExpanded.obj); on nothing, or an environment, a full disc (CursorShrunk.obj). The gaze's is of no use there and not drawn; the pointer's
-// has to be found again, and stays, faintly.
+// has to be found again, and stays, faintly. While the gaze waits beside the hand menu (AxrpuckHandMenu.h) its ring is not where one looks: none then.
 #include <objc/message.h>
 
 #define VP_CURSOR_GREY 0.4f         // of linear white: on black the ring is about 95 of 255, on a white page a little darker than it
 #define VP_CURSOR_ALPHA 0.3f
 #define VP_CURSOR_DISC 0.09f
 
-static struct { bool done; int tries, told; struct { void *mesh, *blocks, *block, *shape; int disc; } ring[2]; void *(*shape_of)(void *); bool (*is)(void *, const char *); } s_cursor;
+static struct { bool done; int tries, told; struct { void *mesh, *blocks, *block, *shape; bool disc; float alpha; } ring[2]; void *(*shape_of)(void *); bool (*is)(void *, const char *); } s_cursor;
 
-static void vp_cursor_colour(int i, bool disc) {
+static float vp_cursor_alpha(int i, bool disc, bool waits) { return i == 0 && (disc || waits) ? 0 : disc ? VP_CURSOR_DISC : VP_CURSOR_ALPHA; }
+static void vp_cursor_colour(int i, float alpha) {
     static void (*set_colour)(void *, const char *, simd_float4, uint8_t);
     static void (*set_block)(void *, size_t, void *), (*changed)(void *);
     if (!set_colour) {
@@ -26,8 +27,8 @@ static void vp_cursor_colour(int i, bool disc) {
         changed = (void (*)(void *))dlsym(RTLD_DEFAULT, "RENetworkMarkComponentDirty");
     }
     if (!set_colour || !set_block || !changed) return;
-    s_cursor.ring[i].disc = disc;
-    set_colour(s_cursor.ring[i].block, "colorTint", (simd_float4){ VP_CURSOR_GREY, VP_CURSOR_GREY, VP_CURSOR_GREY, !disc ? VP_CURSOR_ALPHA : i == 0 ? 0 : VP_CURSOR_DISC }, 0);
+    s_cursor.ring[i].alpha = alpha;
+    set_colour(s_cursor.ring[i].block, "colorTint", (simd_float4){ VP_CURSOR_GREY, VP_CURSOR_GREY, VP_CURSOR_GREY, alpha }, 0);
     set_block(s_cursor.ring[i].blocks, 0, s_cursor.ring[i].block);
     changed(s_cursor.ring[i].blocks);
 }
@@ -35,12 +36,15 @@ static void vp_cursor_colour(int i, bool disc) {
 static void vp_cursor_follow(void) {
     for (int i = 0; i < 2 && s_cursor.shape_of && s_cursor.is; i++) {
         void *const shape = s_cursor.ring[i].block ? s_cursor.shape_of(s_cursor.ring[i].mesh) : NULL;
-        if (!shape || shape == s_cursor.ring[i].shape) continue;
-        s_cursor.ring[i].shape = shape;
-        // Two handles of one asset are two pointers, and its name is a number: only the engine knows which it is.
-        const bool disc = s_cursor.is(shape, "framework:com.apple.RealitySystemSupport/CursorShrunk.obj");
-        if (s_cursor.told < 4) { s_cursor.told++; vp_xr_tell("cursor: ring %d is %s", i, disc ? "a disc" : "a ring"); }
-        if (disc != s_cursor.ring[i].disc) vp_cursor_colour(i, disc);
+        if (!shape) continue;
+        if (shape != s_cursor.ring[i].shape) {
+            s_cursor.ring[i].shape = shape;
+            // Two handles of one asset are two pointers, and its name is a number: only the engine knows which it is.
+            s_cursor.ring[i].disc = s_cursor.is(shape, "framework:com.apple.RealitySystemSupport/CursorShrunk.obj");
+            if (s_cursor.told < 4) { s_cursor.told++; vp_xr_tell("cursor: ring %d is %s", i, s_cursor.ring[i].disc ? "a disc" : "a ring"); }
+        }
+        const float alpha = vp_cursor_alpha(i, s_cursor.ring[i].disc, s_menu.waits);
+        if (alpha != s_cursor.ring[i].alpha) vp_cursor_colour(i, alpha);
     }
 }
 
@@ -80,7 +84,7 @@ static bool vp_cursor_paint(void *simulation, void *entity, int i) {
         s_cursor.ring[i].mesh = mesh;
         s_cursor.ring[i].blocks = blocks;
         s_cursor.ring[i].block = block;                         // kept, for its colour
-        vp_cursor_colour(i, false);
+        vp_cursor_colour(i, vp_cursor_alpha(i, false, false));
         changed(mesh);
     }
     drop(asset);
