@@ -44,23 +44,29 @@ constexpr uint32_t kObsApidStride = 0x20, kApidMap = 0x2000, kEe = 0;
 constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kRdata0 = 0x18, kOpRead = 1;
 constexpr uint8_t kRealTime = 0x10;
 
-enum {kPon, kGpio, kPeripherals};
-const uint32_t kPpid[kPeripherals] = {0x013, 0x28d};   // SID 0 at 0x1300; SID 2 at 0x8d00 (GPIO 6)
+enum {kPon, kGpio, kRtc, kPeripherals};
+const uint32_t kPpid[kPeripherals] = {0x013, 0x28d, 0x061};   // SID 0 at 0x1300; SID 2 at 0x8d00 (GPIO 6); SID 0 at 0x6100, the clock
 Window gChannel[kPeripherals];
 
-int spmiRead(int which, uint8_t address, uint8_t *value) {
+int spmiReadMore(int which, uint8_t address, uint32_t bytes, uint32_t *value) {       // up to four with one command
     volatile uint8_t *ch = gChannel[which].va;
-    wr(ch + kCmd, (kOpRead << 27) | (uint32_t(address) << 4));
+    wr(ch + kCmd, (kOpRead << 27) | (uint32_t(address) << 4) | (bytes - 1));
     for (unsigned n = 0; n < 2000; ++n) {
         const uint32_t s = rd(ch + kStatus);
         if (s & 1u) {
             if (s & 0xeu) return int(s);
-            *value = uint8_t(rd(ch + kRdata0));
+            *value = rd(ch + kRdata0);
             return 0;
         }
         IODelay(1);
     }
     return -1;
+}
+int spmiRead(int which, uint8_t address, uint8_t *value) {
+    uint32_t all = 0;
+    const int rc = spmiReadMore(which, address, 1, &all);
+    if (!rc) *value = uint8_t(all);
+    return rc;
 }
 bool spmiPrepare() {
     Window core = {}, cnfg = {};
@@ -77,11 +83,47 @@ bool spmiPrepare() {
             if (map && ((map >> 8) & 0xfff) == kPpid[k] && (apid < 0 || (rd(cnfg.va + 4 * i) & 7u) == kEe)) apid = int(i);
         }
         if (apid < 0) printf("axrpuck buttons: no APID for PPID %#x\n", kPpid[k]);
-        ok = apid >= 0 && mapWindow(gChannel[k], kSpmiObs + kObsApidStride * uint32_t(apid), kObsApidStride);
+        const bool there = apid >= 0 && mapWindow(gChannel[k], kSpmiObs + kObsApidStride * uint32_t(apid), kObsApidStride);
+        ok = there || k == kRtc;        // the buttons do without the clock
     }
     if (core.map) core.map->release();
     if (cnfg.map) cnfg.map->release();
     return ok;
+}
+
+// The PMIC's seconds counter, which runs while the puck is off (pmk8550 rtc@6100, "qcom,pmk8350-rtc"; Linux rtc-pm8xxx.c: control 0x46 with
+// the enable in bit 7, the counter in 0x48 to 0x4b, lowest byte first). Nobody sets it, Android neither: userspace/apps keeps what it is off by.
+uint64_t gCounter, gCounterAt;          // the counter, and mach_continuous_time() then
+bool gTold;
+struct {uint32_t seconds, before, control, tries; int rc;} gReading;   // told when somebody asks: at the start no log is listening yet
+// Twice, the second one counts: the status and the data of the command before can still stand there when the first is looked at (2026-12-30: the
+// control byte read 0, and a counter read byte by byte put the date 114 days ahead). Status 9: the arbiter was busy (AxrpuckThermal.cpp).
+int readClock(uint8_t address, uint32_t bytes, uint32_t *value) {
+    int rc = -1;
+    for (unsigned good = 0, tries = 0; tries < 12 && good < 2; ++tries) {
+        rc = spmiReadMore(kRtc, address, bytes, value);
+        good = rc ? 0 : good + 1;
+        IOSleep(2);
+    }
+    return rc;
+}
+// All four bytes with one command, as Linux does, and only what two readings agree on.
+void readCounter() {
+    if (!gChannel[kRtc].va) return;
+    uint32_t control = 0, seconds = 0, before = 0;
+    int rc = readClock(0x46, 1, &control);
+    bool good = false;
+    unsigned tries = 0;
+    for (; !rc && !good && tries < 8; ++tries) {
+        before = seconds;
+        rc = readClock(0x48, 4, &seconds);
+        good = !rc && tries && seconds - before <= 1;
+        if (!good) IOSleep(5);
+    }
+    gReading = {seconds, before, control & 0xff, tries, rc};
+    if (!good || !seconds) return;       // the enable bit (control, bit 7) reads 0 here though the counter runs from start to start
+    gCounterAt = mach_continuous_time();
+    __atomic_store_n(&gCounter, uint64_t(seconds), __ATOMIC_RELEASE);
 }
 
 uint32_t gMode = 2;
@@ -97,6 +139,7 @@ void submit(IOService *device, const char *name, uint8_t value) {
 
 void buttonsThread(void *, wait_result_t) {
     if (!spmiPrepare()) return;
+    readCounter();
     uint8_t pon = 0, gpio = 1, enabled = 0, mode = 0, pull = 0;
     const int rc[] = {spmiRead(kPon, kRealTime, &pon), spmiRead(kGpio, kRealTime, &gpio), spmiRead(kGpio, 0x46, &enabled),
                       spmiRead(kGpio, 0x40, &mode), spmiRead(kGpio, 0x42, &pull)};
@@ -149,6 +192,23 @@ static int glassesButtons SYSCTL_HANDLER_ARGS {
     return error;
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_buttons, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesButtons, "I", "");
+
+// kern.axrpuck_rtc: the counter now, 0 when there is none.
+static int clockCounter SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    uint64_t seconds = __atomic_load_n(&gCounter, __ATOMIC_ACQUIRE);
+    static uint32_t asked;
+    const uint32_t nth = __atomic_add_fetch(&asked, 1, __ATOMIC_RELAXED);
+    if (nth == 1 || (seconds && nth < 100 && !__atomic_exchange_n(&gTold, true, __ATOMIC_RELAXED)))
+        printf("axrpuck clock: counter %u s, before it %u, control %#x, rc %d, %u readings\n", gReading.seconds, gReading.before, gReading.control, gReading.rc, gReading.tries);
+    if (seconds) {
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(mach_continuous_time() - gCounterAt, &ns);
+        seconds += ns / NSEC_PER_SEC;
+    }
+    return sysctl_handle_quad(oidp, &seconds, 0, req);
+}
+SYSCTL_PROC(_kern, OID_AUTO, axrpuck_rtc, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, clockCounter, "Q", "");
 
 extern "C" void axrpuck_buttons_inject(uint32_t held) {__atomic_store_n(&gInjected, held & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN), __ATOMIC_RELAXED);}
 

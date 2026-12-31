@@ -214,6 +214,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckHeadTrack.h", result = "While the camera tracker holds the upright, the accelerometer no longer tilts the head; the tracker's own lean is corrected by at most 1.5 degrees a second. Checked on the host by headtrack_host.c and headplace_host.c and by a replay of recorded turns; not yet judged by a wearer." },
   { kind = "source", reference = "package/AxrpuckTouch.cpp", result = "The keyboard for keys from the Mac is unplugged ten seconds after the last key: while it is attached visionOS shows a bar without keys. Plugged and unplugged three times in one run, and the full keyboard came up afterwards" },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The palm menu: a second press within half a second of the first is not counted, since it closed what had just opened, and a pinch right after the menu came is an ordinary pinch. Tested on 2026-12-29 (v614) with a made-up hand whose fingers bounce: four presses, four second ones ignored." },
+  { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "The date comes from the power chip's running counter (pmk8550 rtc, read only: four bytes with one command, twice, and only when both agree) and an offset kept on the Data volume. Without a network the puck was days behind, and new pictures sorted under old dates; on v651 without a network a film got the real time." },
 ]
 
 [[area]]
@@ -364,6 +365,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "Display Input turns pinches, the pointer, the wheel and keyboards into HID reports. Builds; not tried yet." },
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "v643 with a Mac: places correct to a few pixels on the curved screen, with the side bars of a mirrored 1512x982 screen taken out. Pinches and the visionOS keyboard not tried." },
   { kind = "source", reference = "userspace/dpin/README.md", result = "v643 with a Mac, by hand (2026-12-30): clicks land where one looks, scrolling, right click and visionOS's keyboard work. The signal dropped once during that session; not explained yet." },
+  { kind = "source", reference = "userspace/apps/installer.m", result = "keepClock sets the date forward at most once per boot from the counter and the kept offset; afterwards whoever sets it, usually the network, wins and the offset is kept anew." },
 ]
 
 [[area]]
@@ -384,6 +386,7 @@ evidence = [
   { kind = "source", reference = "host/tools/puck_dev/image.sh", result = "v601 is packed without gpu-level: the driver picks the GPU clock itself (576 to 753 MHz)." },
   { kind = "source", reference = "host/tools/puck_dev/worn.py", result = "Whether somebody wears the glasses is read from the whole log and from the tracker's line too; try.sh with FORCE=1 ignores hands but never a sensor that says worn" },
   { kind = "source", reference = "host/puck.sh", result = "puck.sh collects the log through any number of cable reconnects, as the DisplayPort input causes them; worn.py reads all logs of a start; abscene.sh compares two images in the same scene; visionos.txt lists the Display Input app for the Metal driver. All four used on 2026-12-28 and 2026-12-29 with v617 to v637." },
+  { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the table of an earlier add-on, and the build scripts of xr and userspace/apps keep the programs they patched before, so an image can be built without the volume of visionOS at hand; the table is byte for byte the one it had." },
 ]
 
 [[area]]

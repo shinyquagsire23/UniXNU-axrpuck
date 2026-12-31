@@ -683,6 +683,40 @@ static void beAlone(void) {
     [files removeItemAtPath:[kKept stringByAppendingPathComponent:@"received.tmp"] error:nil];
 }
 
+// visionOS has no clock that runs while the puck is off: without a network its date is a guess, nine days old on 2026-12-30, and the pictures
+// taken then are far back in Photos. The PMIC has a counter of seconds (kern.axrpuck_rtc) that nobody sets. What the date is ahead of it stays
+// the same, so it is kept in a file; visionOS learns the date from the network, and from then on every start has it.
+static void keepClock(void) {
+    static NSString *const kFile = @"/private/var/puck/clock-offset";
+    static int64_t kept;
+    static bool read, none;
+    static bool corrected;
+    uint64_t counter = 0;
+    size_t size = sizeof counter;
+    if (none) return;
+    if (sysctlbyname("kern.axrpuck_rtc", &counter, &size, NULL, 0) || size != sizeof counter || !counter) {
+        none = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > 120000000000ull;     // the kernel reads it early in the start, or never
+        return;
+    }
+    if (!read) kept = [NSString stringWithContentsOfFile:kFile encoding:NSUTF8StringEncoding error:nil].longLongValue;
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    const int64_t offset = (int64_t)now.tv_sec - (int64_t)counter, off = offset - kept;
+    if (!read) say([NSString stringWithFormat:@"clock: %@", !kept ? @"no date kept yet" : [NSString stringWithFormat:@"the date is off by %lld s", off]]);
+    read = true;
+    corrected |= off >= -2;         // right already: nothing to correct in this run
+    if (kept && off < -2 && !corrected) {       // behind at the start: visionOS guessed. Once only: whoever sets it after that knows better (the network)
+        const struct timeval right = {(time_t)(kept + (int64_t)counter), 0};
+        corrected = true;
+        say([NSString stringWithFormat:@"clock: set forward by %lld s, counter %llu%s", -off, counter, settimeofday(&right, NULL) ? ", refused" : ""]);
+    } else if (off < -2 || off > 2) {
+        kept = offset;
+        [NSFileManager.defaultManager createDirectoryAtPath:kFile.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        const bool good = [[NSString stringWithFormat:@"%lld\n", offset] writeToFile:kFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        say([NSString stringWithFormat:@"clock: the date is kept, counter %llu%s", counter, good ? "" : ", not in a file"]);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         beAlone();
@@ -695,6 +729,7 @@ int main(void) {
             if (!rateSaid) rateSaid = sayRecordingRate();
             if (!warm) warm = warmControlCenter();
             sayBattery();
+            keepClock();
             union {struct Waiting file; uint8_t sector[kSector];} waiting = {0};
             const int error = readSectors(0, 0, 1, &waiting);
             if (error == ENOTSUP || error == EPERM || error == ENOENT) {
