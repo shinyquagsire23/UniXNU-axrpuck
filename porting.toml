@@ -54,6 +54,7 @@ evidence = [
   { kind = "source", reference = "sources/Adreno830.patch", result = "v601's driver patch: the GPU's temperature sensors on niobe and the governor's window. fetch.py builds the same tree from the public base." },
   { kind = "source", reference = "sources/sources.toml", result = "Adreno830.patch and QcomIris.patch renewed on 2026-12-30; fetch.py rebuilds both from their public bases to the same trees." },
   { kind = "source", reference = "sources/QcomIris.patch", result = "VtHost keeps the device session open after a dfin: the host test scrubs through 24 pictures without a new session, where the 18th was dropped before." },
+  { kind = "source", reference = "sources/QcomIris.patch", result = "Renewed for the change to VtHost.cpp; fetch.py builds the same tree." },
 ]
 
 [[area]]
@@ -308,6 +309,7 @@ evidence = [
   { kind = "source", reference = "scripts/axrpuck_video.py", result = "Takes a QcomIris checkout with changes on top of the pinned revision, and says how many." },
   { kind = "source", reference = "sources/QcomIris.patch", result = "An encoder's refusal of a picture (-12902) made visionOS's recorder delete its film and begin anew. Two programs sending at once shared a record of vt_paravirt_log and read each other's surfaces; they come from the call now. About every second recording was short before; none of 39 has been refused since." },
   { kind = "source", reference = "sources/QcomIris.patch", result = "VtHost keeps the device session open after a dfin: the host test scrubs through 24 pictures without a new session, where the 18th was dropped before." },
+  { kind = "source", reference = "sources/QcomIris.patch", result = "A single picture in decode order is waited for up to 250 ms before the firmware's decoder is drained. Before, every one was drained, and seeks in a row brought system error 0x5000003 and no hardware video until the next start; on v665 to v670 none in dozens of seeks. The host test decodes 24 frames one at a time." },
 ]
 
 [[area]]

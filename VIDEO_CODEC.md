@@ -188,7 +188,9 @@ waited for about a second (`dfin`), without visible harm.
 
 A player that is paused or scrubbed through decodes one frame at a time, with a `dfin` after each. Until v655 each of these closed the device session, and the next frame
 opened another and decoded everything since the sync sample again (`vt N again at K (K-1 replayed)`); after 16 frames the next was dropped, and Photos crossed out its
-play button. Since then the session stays open for a second (`QcomIris/tests/vthost_host.cpp`, `testVtScrub`).
+play button. Since then the session stays open for a second (`QcomIris/tests/vthost_host.cpp`, `testVtScrub`). Each `dfin` still stopped and started the
+firmware's decoder, though, and a few seeks in a row could end in three `system error 0x5000003` and no hardware video until the next start. Since v665 a picture in decode order
+gets 250 ms to come out by itself, which it does, and the decoder is only drained after that.
 
 **Screen recordings on 2026-12-30** (images 645 to 654). Three faults, none of them in the VPU:
 
