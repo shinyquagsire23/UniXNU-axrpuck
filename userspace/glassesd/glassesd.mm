@@ -601,6 +601,10 @@ void setPreferences() {
     // Apple's shaders come ready made in an archive, ours are built when first needed, and until then RealityKit leaves out what they would draw:
     // the first finger near a keyboard made all of it vanish. So it waits for them, about 70 ms each, once.
     prefer(kCFPreferencesAnyApplication, CFSTR("com.apple.re.compilePipelinesSynchronously"), LATE_SHADERS ? 0 : 1);
+    // The line above the keyboard shows dots for a password, though only the wearer sees it, and typing in the air without seeing the letters goes
+    // wrong. RealityKeyboard reads this for every text field; an app's own field keeps its dots.
+    prefer(CFSTR("com.apple.RealityKeyboard"), CFSTR("ShouldRedactSecureCharacters"), 0);
+    prefer(kCFPreferencesAnyApplication, CFSTR("ShouldRedactSecureCharacters"), 0);
 }
 // Does the keychain keep an item over a restart? wifid keeps the networks' passwords there, some of them in the system keychain. A made-up
 // item is looked for, then stored if it is missing.

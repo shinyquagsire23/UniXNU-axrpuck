@@ -19,7 +19,11 @@ void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, Han
 #ifdef MENU
     const uint64_t ms = (ns - first) / 1000000 % 16000;
     const uint64_t at = ms % 8000;                                  // MENU=2: the fingers bounce, and close a second time for 100 ms
+#if MENU == 3                                                          // 3: as short as real ones, twice for each side
+    const bool pinch = (at > 4000 && at < 4130) || (at > 6500 && at < 6630);
+#else
     const bool pinch = (at > 6000 && at < 6250) || (MENU == 2 && at > 6400 && at < 6500);
+#endif
     const float side = ms < 8000 ? -0.70710678f : 0.70710678f;      // a quarter turn about x: the palm (-Y) towards the head, or away from it
     const auto put = [&](int j, float x, float up) {h.joint[j] = {{0.02f + (ms < 8000 ? -x : x), -0.14f + up, -0.42f}, {side, 0, 0, 0.70710678f}, 0.008f};};
 #elif defined DRAW                      // DRAW=300: pinches for three seconds in every six, waits 300 ms and goes 12 cm to the right and back meanwhile
