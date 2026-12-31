@@ -8,7 +8,8 @@
 #include "AxrpuckKnuckles.h"
 
 enum { VP_MENU_AWAY = 0, VP_MENU_PALM = 1, VP_MENU_BACK = 2 };      /* the last two are Apple's gesture numbers */
-typedef struct { int state; int wait, lost, shown; float facing, look, moves; } vp_hand_menu_t;     /* moves: metres a second */
+typedef struct { int state; int wait, lost, shown; float facing, look, moves; int at; } vp_hand_menu_t;     /* moves: metres a second; at: below */
+enum { VP_MENU_AT_NOTHING = 0, VP_MENU_AT_HAND = 1, VP_MENU_AT_BUTTON = 2 };
 enum { VP_MENU_WAIT = 14, VP_MENU_SEEN = 18, VP_MENU_DEAF = 40,
        VP_MENU_AIM = 6, VP_MENU_HOLD = 8 };     /* pictures: open palm until it comes, until it can be pressed, deaf after a press; a press: below */
 
@@ -17,10 +18,17 @@ static simd_float3 vp_turn(const float q[4], simd_float3 v) {
     const simd_float3 t = 2.0f * simd_cross(u, v);
     return v + q[3] * t + simd_cross(u, t);
 }
+/* What the head points at, from the cosines to the palm and to the button. As on a Vision Pro (user, 2026-12-31): a pinch counts while one looks at the
+ * button and does nothing while one looks at the hand, and the menu goes when one looks at neither. A wearer's presses were 0 to 6 degrees off the
+ * button, with the palm 19 to 25 away. */
+static int vp_hand_menu_at(float palm, float button) {
+    if (button > 0.978f && button >= palm) return VP_MENU_AT_BUTTON;    /* 12 degrees */
+    return palm > 0.92f && palm > button ? VP_MENU_AT_HAND : VP_MENU_AT_NOTHING;
+}
 /* Whether a pinch that begins now is for the menu, by how the hand was just before: the button in view, the palm clearly open, the hand at rest.
  * Any pinch with the hand turned that way used to count, and the Home View came and went by itself (user, 2026-12-30). */
 static bool vp_hand_menu_meant(const vp_hand_menu_t *m) {
-    return m->shown >= VP_MENU_SEEN && m->look > 0.95f && m->moves < 0.30f && (m->state == VP_MENU_BACK || m->facing > 0.70f);
+    return m->shown >= VP_MENU_SEEN && m->at == VP_MENU_AT_BUTTON && m->moves < 0.30f && (m->state == VP_MENU_BACK || m->facing > 0.70f);
 }
 /* One step for one hand, about 72 a second. facing: 1 = the palm towards the head, -1 = its back. look: cosine between the head's direction and
  * the hand. It takes a clear look at an open palm to begin, and less to go on. While fingers pinch, the hand turns a little: nothing changes then.
@@ -37,17 +45,26 @@ static int vp_hand_menu_step(vp_hand_menu_t *m, bool tracked, bool pinched, bool
     if (pinched && !pressing) { *m = (vp_hand_menu_t){ 0 }; return m->state; }
     if (!pinched && m->shown < VP_MENU_SEEN) m->shown++;
     if (pinched && tracked) { m->lost = 0; return m->state; }
-    if (near && look > 0.85f && facing > 0.35f) { m->lost = 0; return m->state = VP_MENU_PALM; }
-    if (near && look > 0.85f && facing < -0.35f) { m->lost = 0; return m->state = VP_MENU_BACK; }
-    if (++m->lost > (near && look > 0.85f ? 36 : 12)) *m = (vp_hand_menu_t){ 0 };     /* half a second for turning it over */
+    if (near && look > 0.92f && facing > 0.35f) { m->lost = 0; return m->state = VP_MENU_PALM; }
+    if (near && look > 0.92f && facing < -0.35f) { m->lost = 0; return m->state = VP_MENU_BACK; }
+    if (++m->lost > (near && look > 0.92f ? 36 : 12)) *m = (vp_hand_menu_t){ 0 };     /* half a second for turning it over */
     return m->state;
 }
 /* Whether visionOS is told that this hand's fingers are VP_MENU_ASIDE lower than they are, in the lap. Home hangs a few centimetres beside the
  * fingertips: for visionOS they touched it, and the pinch that should press it from afar was cancelled as a direct one. No hand touches its own menu.
- * (Further away instead of lower is no way out: that is a finger pushed through the button.) Not with the back of the hand up, which is also how one
- * types. A pinch ends where it began: a jump in between would be a drag. */
+ * (Further away instead of lower is no way out: that is a finger pushed through the button.) With the back of the hand up it is the same: a wearer's
+ * index finger hung 1 to 5 cm behind Control Center's button before every press (2026-12-31). That is also how one types, so the menu goes when the
+ * hand leaves its place (vp_hand_menu_left). A pinch ends where it began: a jump in between would be a drag. */
 #define VP_MENU_ASIDE 0.5f
-static bool vp_hand_menu_aside(bool aside, int state, bool pinched) { return pinched ? aside : state == VP_MENU_PALM; }
+static bool vp_hand_menu_aside(bool aside, int state, bool pinched) { return pinched ? aside : state != VP_MENU_AWAY; }
+/* Whether a hand turned over, not pinching, has left the place where it came to rest or pinched last. Turning over moves it a good way, too. */
+typedef struct { bool rests; simd_float3 at; } vp_hand_rest_t;
+static bool vp_hand_menu_left(vp_hand_rest_t *r, int state, bool pinched, float speed, simd_float3 palm) {
+    if (state != VP_MENU_BACK) r->rests = false;
+    else if (speed < 0.10f && !r->rests) { r->rests = true; r->at = palm; }
+    if (pinched) r->at = palm;
+    return r->rests && !pinched && simd_distance(r->at, palm) > 0.12f;
+}
 /* Where the menu hangs and how it is turned, as in Apple's own input session (nis::MauiAnchorPose::update_anchor_pose and its defaults in
  * 24N124): from the index finger's knuckle, in the hand's own axes and for a finger of 10 cm; beside the fingertips for an open palm, above
  * the knuckles for the back of the hand. It faces the head; its top is where the fingers point. angle: between palm and head, degrees. */
@@ -83,7 +100,7 @@ static simd_float4 vp_turn_towards(simd_float4 q, simd_float3 from, simd_float3 
     return (simd_float4){ r[0], r[1], r[2], r[3] };
 }
 
-static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int press[2], deaf[2]; bool down[2], ignored[2], aside[2], waits; vphone_openxr_hand_t last[2]; simd_float3 palm[2], speed[2]; } s_menu;
+static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int press[2], deaf[2]; bool down[2], ignored[2], aside[2], waits; vphone_openxr_hand_t last[2]; simd_float3 palm[2], speed[2]; vp_hand_rest_t rest[2]; } s_menu;
 
 static bool vp_peek(uint64_t at, void *out, size_t size) {
     vm_size_t got = 0;
@@ -142,6 +159,7 @@ static void vp_hand_menu(id driver, simd_float4 base, const float head_q[4], con
         const int before = m->state;
         const bool pressing = s_menu.press[h] != 0, pinched = pressing || ((hand->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0 && !s_menu.ignored[h]);
         float facing = 0, look = 0, away = 0, q[4];
+        int at = VP_MENU_AT_NOTHING;
         const bool known = tracked[h] && knuckles[h].finger > 0.03f && vphone_openxr_quat_normalize(hand->palm_quat, q);
         if (known) {
             const simd_float3 palm = base.xyz + (simd_float3){ hand->palm_pos[0], hand->palm_pos[1], hand->palm_pos[2] }, to = palm - head;
@@ -150,14 +168,19 @@ static void vp_hand_menu(id driver, simd_float4 base, const float head_q[4], con
                 look = simd_dot(ahead, to / away);
                 facing = simd_dot(vp_turn(q, (simd_float3){ 0, -1, 0 }), -to / away);       /* OpenXR: +Y comes out of the hand's back */
             }
-            if (before != VP_MENU_AWAY) look = fmaxf(look, simd_dot(ahead, simd_normalize(s_menu.place[h].columns[3].xyz - head)));
+            if (before != VP_MENU_AWAY) {
+                const float button = simd_dot(ahead, simd_normalize(s_menu.place[h].columns[3].xyz - head));
+                at = vp_hand_menu_at(look, button);
+                look = fmaxf(look, button);
+            }
         }
-        const int now = vp_hand_menu_step(m, known, pinched, pressing, facing, look, away);
+        int now = vp_hand_menu_step(m, known, pinched, pressing, facing, look, away);
         if (known) {
             const simd_float3 palm = { hand->palm_pos[0], hand->palm_pos[1], hand->palm_pos[2] };
             s_menu.speed[h] += 0.2f * ((palm - s_menu.palm[h]) * 72.0f - s_menu.speed[h]);
             s_menu.palm[h] = palm;
-            if (!pinched) { m->facing = facing; m->look = look; m->moves = simd_length(s_menu.speed[h]); }
+            if (vp_hand_menu_left(&s_menu.rest[h], now, pinched, simd_length(s_menu.speed[h]), palm)) { *m = (vp_hand_menu_t){ 0 }; now = m->state; }
+            if (!pinched) { m->at = at; m->facing = facing; m->look = look; m->moves = simd_length(s_menu.speed[h]); }
         }
         if (now == VP_MENU_AWAY && before == VP_MENU_AWAY) continue;
         const id handler = vp_menu_handler(driver);
@@ -209,13 +232,14 @@ static bool vp_hand_menu_pinch(int h, bool pinched) {
         return false;
     }
     if (m->state != VP_MENU_AWAY) {
-        const bool meant = vp_hand_menu_meant(m);
+        const bool meant = vp_hand_menu_meant(m), hand = !meant && m->at == VP_MENU_AT_HAND;
         if (s_menu.told < 2000) {
             s_menu.told++;
-            vp_xr_tell("hand menu: %s, %s hand, %s (facing %.2f, look %.2f, %.2f m/s, %d pictures)", meant ? "pressed" : "a pinch, but not for it", h ? "right" : "left",
+            vp_xr_tell("hand menu: %s, %s hand, %s (facing %.2f, look %.2f, %.2f m/s, %d pictures)", meant ? "pressed" : hand ? "a pinch, looking at the hand" : "a pinch, but not for it", h ? "right" : "left",
                        m->state == VP_MENU_PALM ? "open" : "turned over", (double)m->facing, (double)m->look, (double)m->moves, m->shown);
         }
         if (meant) { s_menu.press[h] = 1; return false; }
+        if (hand) { s_menu.ignored[h] = true; return false; }
     }
     return s_menu.down[h] = true;
 }

@@ -1578,7 +1578,15 @@ static void test_hand_menu(void) {
     assert(!vp_menu_beside(&menu, (simd_float3){ 0 }, simd_normalize(menu.columns[3].xyz + 0.2f * menu.columns[0].xyz), &aim));
     /* the hand does not touch its own menu, and nothing jumps while it pinches */
     assert(vp_hand_menu_aside(false, VP_MENU_PALM, false) && !vp_hand_menu_aside(false, VP_MENU_PALM, true));
-    assert(vp_hand_menu_aside(true, VP_MENU_AWAY, true) && !vp_hand_menu_aside(true, VP_MENU_AWAY, false) && !vp_hand_menu_aside(true, VP_MENU_BACK, false));
+    assert(vp_hand_menu_aside(true, VP_MENU_AWAY, true) && !vp_hand_menu_aside(true, VP_MENU_AWAY, false) && vp_hand_menu_aside(false, VP_MENU_BACK, false));
+    /* a hand that goes to the keys takes no menu along */
+    const simd_float3 side = { 0.18f, 0, -0.4f }, rest = { 0, 0, -0.4f }, near = { 0.05f, -0.05f, -0.4f }, keys = { 0, -0.15f, -0.4f };
+    vp_hand_rest_t r = { 0 };
+    assert(!vp_hand_menu_left(&r, VP_MENU_PALM, false, 0, side) && !vp_hand_menu_left(&r, VP_MENU_BACK, false, 1.5f, side));    /* turning over */
+    assert(!vp_hand_menu_left(&r, VP_MENU_BACK, false, 0.5f, near) && !vp_hand_menu_left(&r, VP_MENU_BACK, false, 0.05f, rest));
+    assert(!vp_hand_menu_left(&r, VP_MENU_BACK, false, 0.3f, near) && vp_hand_menu_left(&r, VP_MENU_BACK, false, 0.3f, keys));
+    assert(!vp_hand_menu_left(&r, VP_MENU_BACK, true, 0.3f, keys) && !vp_hand_menu_left(&r, VP_MENU_BACK, false, 0, keys));     /* a pinch takes it along */
+    assert(!vp_hand_menu_left(&r, VP_MENU_PALM, false, 0, rest) && !r.rests);
     const simd_float4x4 calm = vp_hand_menu_calm(at, at);
     assert(simd_almost_equal_elements(calm, at, 1e-5f));
     /* The gaze turns onto its target. */
@@ -1587,17 +1595,24 @@ static void test_hand_menu(void) {
     const float tq[4] = { turned.x, turned.y, turned.z, turned.w };
     assert(simd_distance(vp_turn(tq, (simd_float3){ 0, 0, -1 }), want) < 1e-5f);
     /* A pinch counts at once without the menu, and with a menu that it is not meant for. */
-    const vp_hand_menu_t good = { .state = VP_MENU_PALM, .shown = VP_MENU_SEEN, .facing = 0.9f, .look = 0.98f, .moves = 0.05f };
+    const vp_hand_menu_t good = { .state = VP_MENU_PALM, .shown = VP_MENU_SEEN, .facing = 0.9f, .look = 0.98f, .moves = 0.05f, .at = VP_MENU_AT_BUTTON };
     vp_hand_menu_t *const hand = &s_menu.hand[1];
     assert(vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
     for (int i = 0; i < 4; i++) {
         *hand = good;
         if (i == 0) hand->shown--;
-        if (i == 1) hand->look = 0.9f;
+        if (i == 1) hand->at = VP_MENU_AT_NOTHING;
         if (i == 2) hand->facing = 0.5f;
         if (i == 3) hand->moves = 0.5f;
         assert(!vp_hand_menu_meant(hand) && vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false) && !s_menu.press[1]);
     }
+    /* Nor for anything else while one looks at the hand. */
+    *hand = good; hand->at = VP_MENU_AT_HAND;
+    assert(!vp_hand_menu_pinch(1, true) && s_menu.ignored[1] && !vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false) && !s_menu.press[1] && !s_menu.ignored[1]);
+#define AT(palm, button) vp_hand_menu_at(cosf((palm) * 0.01745329f), cosf((button) * 0.01745329f))
+    assert(AT(19, 6) == VP_MENU_AT_BUTTON && AT(25, 0) == VP_MENU_AT_BUTTON && AT(4, 18) == VP_MENU_AT_HAND && AT(8, 11) == VP_MENU_AT_HAND);
+    assert(AT(29, 17) == VP_MENU_AT_NOTHING && AT(30, 40) == VP_MENU_AT_NOTHING);
+#undef AT
     /* A press takes its course, however short the pinch: the gaze first, then the pinch. Fingers that touch again right after it do not count. */
     for (int back = 0; back < 2; back++) {
         *hand = good;

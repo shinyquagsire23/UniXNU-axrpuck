@@ -72,6 +72,19 @@ void hands_find(HandFinder *, uint64_t ns, const uint8_t *, const uint8_t *, Han
     h.joint[HANDS_INDEX_TIP].p[2] += 0.11f;
     h.joint[HANDS_THUMB_TIP].p[2] += 0.11f;
 #endif
+#ifdef BEHIND                           // BEHIND=1, with TILT=45: turned over, the fingertips are behind Control Center's button, as measured on a wearer:
+                                        // 25 mm to the side, 20 below and 35 behind it, and 14, 56 and 40 when they touch
+    if (ms >= 8000) {
+        const float *const from = h.joint[HANDS_INDEX_TIP - 3].p;
+        float *const tip = h.joint[HANDS_INDEX_TIP].p, *const thumb = h.joint[HANDS_THUMB_TIP].p;
+        const float by[3] = {pinch ? -0.043f : -0.048f, pinch ? -0.088f : -0.035f, pinch ? -0.076f : -0.071f}, thumbs[3] = {-0.040f, 0.001f, -0.081f};
+        float way = 0;
+        for (int i = 0; i < 3; ++i) tip[i] += by[i], thumb[i] += thumbs[i], way += (tip[i] - from[i]) * (tip[i] - from[i]);
+        const float bent = std::sqrt(std::fmax(0.f, 0.0525f * 0.0525f - way / 4));      // a finger keeps its length
+        for (int i = 0; i < 3; ++i) h.joint[HANDS_INDEX_TIP - 2].p[i] = (from[i] + tip[i]) / 2 + (i == 0 ? bent : 0);
+        for (int i = 0; i < 3; ++i) h.joint[HANDS_INDEX_TIP - 1].p[i] = (h.joint[HANDS_INDEX_TIP - 2].p[i] + tip[i]) / 2;
+    }
+#endif
 #ifndef STILL
     if (pinch) h.joint[HANDS_THUMB_TIP].p[0] = h.joint[HANDS_INDEX_TIP].p[0] + 0.01f, h.joint[HANDS_THUMB_TIP].p[1] = h.joint[HANDS_INDEX_TIP].p[1], h.joint[HANDS_THUMB_TIP].p[2] = h.joint[HANDS_INDEX_TIP].p[2];
 #else

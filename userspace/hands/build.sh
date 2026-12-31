@@ -39,7 +39,7 @@ program() {     # OUTPUT OBJECTS...: the app's own program
 }
 cp app/Info.plist $A/
 if [ "$WHAT" = madeup ]; then       # tests/hands_madeup.cpp in place of the model
-  xcrun --sdk xros clang++ -target arm64-apple-xros26.0 -std=c++20 -O2 -Wall -Wextra -Werror ${MENU:+-DMENU=$MENU} ${GAZED:+-DGAZED} ${TILT:+-DTILT=$TILT} ${CURL:+-DCURL} ${STILL:+-DSTILL} ${KEYS:+-DKEYS=$KEYS} ${DRAW:+-DDRAW -DDRAW_AFTER=$DRAW} -c tests/hands_madeup.cpp -o out/madeup.o
+  xcrun --sdk xros clang++ -target arm64-apple-xros26.0 -std=c++20 -O2 -Wall -Wextra -Werror ${MENU:+-DMENU=$MENU} ${GAZED:+-DGAZED} ${TILT:+-DTILT=$TILT} ${CURL:+-DCURL} ${BEHIND:+-DBEHIND} ${STILL:+-DSTILL} ${KEYS:+-DKEYS=$KEYS} ${DRAW:+-DDRAW -DDRAW_AFTER=$DRAW} -c tests/hands_madeup.cpp -o out/madeup.o
   program $A/puck_hands out/madeup.o
   rm -r $A/Frameworks
   rm -rf out/madeup; mkdir out/madeup; mv $A out/madeup/; [ ! -d out/keep ] || mv out/keep $A; echo "built out/madeup/Hands.app"; exit

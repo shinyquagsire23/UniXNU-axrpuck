@@ -2475,7 +2475,7 @@ static void vp_update_simulated_hands(id driver) {
     }
     if (status == VP_XR_PACKET_ACTIVE) {
         vp_hand_menu(driver, base_pos, hq, &pkt, followed);
-        /* In the picture in which the palm brings up Home, too: one picture with the fingertips beside it is a touch, and visionOS holds on to that. */
+        /* In the picture in which the palm brings up the menu, too: one picture with the fingertips beside it is a touch, and visionOS holds on to that. */
         for (int h = 0; h < 2; h++) {
             if (!parts[h][0] || s_menu.aside[h] || s_hand_prev_pinched[h] || !vp_hand_menu_aside(false, s_menu.hand[h].state, false)) continue;
             s_menu.aside[h] = true;
