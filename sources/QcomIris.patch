@@ -1,7 +1,7 @@
 From 0c926c69de7553648ebf2695f0fa8e3030886541 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 02:39:06 -0700
-Subject: [PATCH 1/9] VtHost: take the encoder properties set in one message
+Subject: [PATCH 01/10] VtHost: take the encoder properties set in one message
 
 emul carries a dictionary of them under ,pro. It was answered with success and dropped, and with it the bit rate and the key frame
 interval of clients that set all at once.
@@ -165,8 +165,8 @@ index 0ba87b96206af3ce498623f88543378d69de3dab..cc778a1b657ae2b6bb37568e5c74d1cf
 From 840476015dd132bd930b4c8eca2cda5667499944 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 03:01:22 -0700
-Subject: [PATCH 2/9] VtHost: list the encoder settings it applies, and answer
- with them
+Subject: [PATCH 02/10] VtHost: list the encoder settings it applies, and
+ answer with them
 
 AVAssetWriter throws an exception for a compression setting that the encoder does not list, so visionOS could not record the screen.
 
@@ -358,7 +358,7 @@ index cc778a1b657ae2b6bb37568e5c74d1cfe8fc4b81..4e82d0c7bbf01a2a2437e4d1ab91c7a2
 From 9ee389e2abf67b10f01ce1450cec59041891f12f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 03:10:50 -0700
-Subject: [PATCH 3/9] VtHost: look a refused surface up through its holder
+Subject: [PATCH 03/10] VtHost: look a refused surface up through its holder
  whatever the reason
 
 visionOS 27.2 answers kIOReturnBadArgument, not kIOReturnNotPermitted, for the pictures another process gives videocodecd to encode.
@@ -411,7 +411,8 @@ index 2e0714b72c8c2beb28aaf2514fcef01280db3c5b..3c7c8b613e67e89b4a95ea53fc14cd60
 From b6a0671aa93473d208e31981025357ca0a4520af Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 05:19:12 -0700
-Subject: [PATCH 4/9] VtHost: hold an answer back while the encoder has no room
+Subject: [PATCH 04/10] VtHost: hold an answer back while the encoder has no
+ room
 
 The reply ring of the paravirtualized codec was answered as full, which VideoToolbox takes for an error.
 The answer now waits until a picture was taken. Slow requests are logged.
@@ -600,8 +601,8 @@ index 3c7c8b613e67e89b4a95ea53fc14cd6069ed05e7..16328293046614efb0923836d18c8466
 From 77e88de7b6586237efb225824cd42f216fb6c4de Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 08:26:46 -0700
-Subject: [PATCH 5/9] VtHost: no lost pieces of encoded pictures, no frame held
- for a second
+Subject: [PATCH 05/10] VtHost: no lost pieces of encoded pictures, no frame
+ held for a second
 
 The queue to the guest was 256 KiB and a refused piece was forgotten, which ended recordings with large pictures.
 Answers held back for pacing are given after 150 ms of waiting for the guest.
@@ -731,7 +732,7 @@ index b4537f14ca002415b7f067f1162606bfc052549e..3ae8b882e2a5942b3488793a5c29acc4
 From 44c7c499909dc992612a2b75f1160e4014c1819f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 14:33:46 -0700
-Subject: [PATCH 6/9] VtHost: a key frame at least every 15 encoded frames
+Subject: [PATCH 06/10] VtHost: a key frame at least every 15 encoded frames
 
 Players skip to a place from the key frame before it; one every 60 frames
 was up to 4.3 s of a recording.
@@ -799,7 +800,7 @@ index 4e82d0c7bbf01a2a2437e4d1ab91c7a2c9e00875..4f4e98e62ae4181e7964e922fba849af
 From 657d25f35672cec4b0e6eec3e4b9cdfa76c6b3a8 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 22:16:28 -0700
-Subject: [PATCH 7/9] Paravirtual codec: tell the guest again about unread
+Subject: [PATCH 07/10] Paravirtual codec: tell the guest again about unread
  answers; a line per 10 s of playback
 
 videocodecd was found waiting for ever in WaitForAsynchronousFrames with answers in the queue nobody read, and every later film was decoded by
@@ -1096,8 +1097,8 @@ index 3ae8b882e2a5942b3488793a5c29acc461e66fd8..dc9220fe319f66756c0da03b4ca8c912
 From 53d2afe361af733088a11c3e076dbf024292e154 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 30 Dec 2026 20:39:56 -0700
-Subject: [PATCH 8/9] VtParavirt: a message's surfaces come from the call, not
- from the log
+Subject: [PATCH 08/10] VtParavirt: a message's surfaces come from the call,
+ not from the log
 
 message() copied the IOSurface IDs into its record in vt_paravirt_log and read them back from there for the host's side, and the record's
 number was not taken atomically. Two processes sending at once shared a record: an encoder was given a decoder's surface (lookup refused) or
@@ -1154,8 +1155,8 @@ index dc9220fe319f66756c0da03b4ca8c91298ec9827..e487ce48a3a45c522a14b6c2d73cab47
 From ce8af1a545aed1c548c85f7a62cea2a6d3331e79 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 30 Dec 2026 20:39:56 -0700
-Subject: [PATCH 9/9] VtHost: keep an encoder's surfaces mapped, and say how it
- does
+Subject: [PATCH 09/10] VtHost: keep an encoder's surfaces mapped, and say how
+ it does
 
 - The same few pictures come again and again; mapping and unmapping each one cost more than copying it. Up to 16 stay mapped as long as the
   session knows them.
@@ -1385,6 +1386,158 @@ index e818a70c497b046d137e5c402fc8da165e9ff90d..de11971b7412b4369256dddbb3a77d0e
          s->surfaces->clientClose();
          OSSafeReleaseNULL(s->surfaces);
          s->knownCount = 0;
+-- 
+2.55.0
+
+
+From 57ec36da8d4970f07947197756f2480f5030c5eb Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Wed, 30 Dec 2026 22:41:02 -0700
+Subject: [PATCH 10/10] VtHost: keep the device session after a dfin
+
+Photos decodes one frame at a time while a film is paused or scrubbed
+through, with a dfin after each. The device session was closed at every
+dfin: each frame opened a new one and decoded everything since the sync
+sample again, and after 16 frames, when no more are kept, the next was
+dropped. Photos then showed the film as unplayable.
+
+A session in decode order now stays open after a dfin, until it had no
+frame for a second and can start again at any frame. The host test plays
+24 frames that way; it failed at the 18th before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ kernel/VtHost.cpp     | 15 ++++++++++-
+ tests/vthost_host.cpp | 61 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 75 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/VtHost.cpp b/kernel/VtHost.cpp
+index de11971b7412b4369256dddbb3a77d0e46f88725..5bc3010548ca04637b900be3371955c705352188 100644
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -1612,6 +1612,14 @@ bool sessionQuiet(const Session *s) {
+ void closeDevice(Session *s);
+ void forgetStartMessage(Session *s);
+ 
++// Whether a session with every frame handed over after a dfin lets its device session go now. `quiet`: since its last frame, in ticks.
++bool closesAfterFinish(bool decodeOrder, bool startsAgain, uint64_t quiet) {
++    if (!decodeOrder) return true;
++    uint64_t idleFor;
++    nanoseconds_to_absolutetime(uint64_t(IdleCloseMs) * 1000000, &idleFor);
++    return startsAgain && quiet >= idleFor;
++}
++
+ // The life log's line for a session's end (dinv, -dec, let go): what was still VideoToolbox's then.
+ void logEnd(Session *s, const char *why) {
+     const uint64_t now = mach_absolute_time();
+@@ -1661,7 +1669,12 @@ void workerMain(void *argument, wait_result_t) {
+             // none for IdleCloseMs, let its device session go. Only the first now: the player opens the next clip's session ahead,
+             // gives it its first frame (the clip's one sync sample) and nothing more for seconds -- closed then, it had nothing to
+             // start again from (11-04). Sessions left open are makeRoom's.
+-            if (sessionQuiet(s) && s->finished && !s->pendingFrames) {
++            // Not at the dfin itself: a player that is paused or scrubbed through sends one after every frame, and each frame then
++            // opened a new device session and decoded all since the sync sample again, up to MaxReplay; the next one was dropped, and
++            // Photos called the film unplayable (2026-12-30). In decode order nothing is kept back by the codec, so the device goes
++            // on after a dfin. It is let go after IdleCloseMs without a frame, if the session can start again at any frame.
++            if (sessionQuiet(s) && s->finished && !s->pendingFrames &&
++                closesAfterFinish(s->decodeOrder, s->replayable && s->replayCount, mach_absolute_time() - s->lastInputAt)) {
+                 idle = true;
+                 break;
+             }
+diff --git a/tests/vthost_host.cpp b/tests/vthost_host.cpp
+index 4f4e98e62ae4181e7964e922fba849afc823e8c2..32d3e46486e96ff990bb6a40017e5dba8f19237c 100644
+--- a/tests/vthost_host.cpp
++++ b/tests/vthost_host.cpp
+@@ -261,6 +261,7 @@ static struct qcom_iris_core gCore;
+ static std::map<uint32_t, MappedBuf> gIovaMap;
+ static uint32_t gNextIova = 0x20000000u;
+ static std::map<uint32_t, FwSession> gFwSessions;
++static std::atomic<unsigned> gFwOpened{0};
+ 
+ /* Configure test expectations for the next opened session */
+ static uint32_t gNextDecBitDepth = (8u << 16) | 8u;
+@@ -535,6 +536,7 @@ static void fwHandleCmd(const void *message, uint32_t size) {
+             fw.emitNoshowNext = gNextEmitNoshowOnce;
+             fw.largeNextBitstream = gNextLargeEnc;
+             gFwSessions[sid] = fw;
++            ++gFwOpened;
+             continue;
+         }
+         auto it = gFwSessions.find(hdr->session_id);
+@@ -1204,6 +1206,53 @@ static void testVtDecode(GuestHarness &g, uint32_t codec, uint16_t w, uint16_t h
+     destroyAllSurfaces();
+ }
+ 
++/* A player that is paused or scrubbed through: one frame at a time, synchronous, and a dfin after each. All of a group of pictures longer than
++ * MaxReplay comes out, from one device session: opened anew for each frame, the 17th was dropped (Photos: "cannot be played"). */
++static void testVtScrub(GuestHarness &g, const std::vector<uint8_t> &avcc, const std::vector<uint8_t> &idr, const std::vector<uint8_t> &next) {
++    g.resetStats();
++    g.poolFormat = 875704438; g.poolWidth = 1920; g.poolHeight = 1080;
++    gNextDecBitDepth = (8u << 16) | 8u;
++    uint8_t uuid[16] = {};
++    put32(uuid, cc("scrb"));
++    auto send = [&](uint32_t type, auto &&add) {
++        std::vector<uint8_t> msg(48, 0);
++        const uint64_t req = g.nextReq++;
++        put32(msg.data(), 48); put32(msg.data() + 4, cc("vtpv"));
++        put32(msg.data() + 8, type); put32(msg.data() + 12, FlagRequest);
++        memcpy(msg.data() + 16, uuid, 16); put64(msg.data() + 32, req);
++        add(msg);
++        CHECK(vt_host_message(g.host, msg.data(), uint32_t(msg.size()), nullptr, 0) == 0);
++        GuestMsg rep = g.waitReply(type, req);
++        int32_t err = -1; CHECK(paramS32(rep.raw.data(), uint32_t(rep.raw.size()), cc(",err"), err) && err == 0);
++    };
++    send(cc("+dec"), [&](std::vector<uint8_t> &m) { uint8_t c[4]; put32(c, cc("avc1")); appendRawPara(m, cc(",cod"), cc("=s32"), c, 4); });
++    send(cc("dsta"), [&](std::vector<uint8_t> &m) {
++        auto fds = makeImageDesc(cc("avc1"), 1920, 1080, cc("avcC"), avcc.data(), uint32_t(avcc.size()));
++        appendRawPara(m, cc(",fds"), cc("=fds"), fds.data(), uint32_t(fds.size()));
++    });
++    const unsigned opened = gFwOpened;
++    for (int64_t i = 1; i <= 24; ++i) {
++        send(cc("dfrm"), [&](std::vector<uint8_t> &m) {
++            const std::vector<uint8_t> &sdat = i == 1 ? idr : next;
++            auto sbuf = makeSampleBuf(sdat.data(), uint32_t(sdat.size()));
++            uint8_t fb[8], fl[4]; put64(fb, uint64_t(i)); put32(fl, 0);
++            appendRawPara(m, cc(",frm"), cc("=s64"), fb, 8);
++            appendRawPara(m, cc(",dfl"), cc("=s32"), fl, 4);
++            appendRawPara(m, cc(",sbf"), cc("=sbf"), sbuf.data(), uint32_t(sbuf.size()));
++        });
++        send(cc("dfin"), [](std::vector<uint8_t> &) {});
++        usleep(3000);
++        if (g.demtCount != unsigned(i) || g.demtDropCount) printf("scrub: frame %lld: %u out, %u dropped\n", (long long)i, unsigned(g.demtCount), unsigned(g.demtDropCount));
++        CHECK(g.demtCount == unsigned(i) && g.demtDropCount == 0);
++    }
++    printf("scrub: %u device sessions opened on the way\n", unsigned(gFwOpened) - opened);
++    CHECK(gFwOpened - opened <= 1);
++    send(cc("dinv"), [](std::vector<uint8_t> &) {});
++    g.sendSimple(cc("-dec"), uuid);
++    destroyAllSurfaces();
++    printf("vthost: one frame and one dfin at a time, over 24 frames: ok\n");
++}
++
+ /* ---- Full VtHost encode test (H.264 and HEVC) ---- */
+ static void testVtEncode(GuestHarness &g, uint32_t codec, uint32_t w, uint32_t h, uint32_t finishFourcc) {
+     g.resetStats();
+@@ -1609,6 +1658,18 @@ int main(void) {
+         CHECK(containsBytes(raw, reinterpret_cast<const uint8_t *>("com.unixnu.videodecoder.iris.av1"), 32));
+     }
+ 
++    /* 2. H.264 one frame at a time, as Photos scrubs */
++    {
++        std::vector<uint8_t> avcc = {1, 0x64, 0x00, 0x28, 0xff, 0xe1, 0, uint8_t(sizeof kH264Sps)};
++        avcc.insert(avcc.end(), kH264Sps, kH264Sps + sizeof kH264Sps);
++        avcc.push_back(1); avcc.push_back(0); avcc.push_back(uint8_t(sizeof kH264Pps));
++        avcc.insert(avcc.end(), kH264Pps, kH264Pps + sizeof kH264Pps);
++        std::vector<uint8_t> idr(4 + sizeof kH264Idr), nonIdr(4 + sizeof kH264NonIdr);
++        put32(idr.data(), sizeof kH264Idr); memcpy(idr.data() + 4, kH264Idr, sizeof kH264Idr);
++        put32(nonIdr.data(), sizeof kH264NonIdr); memcpy(nonIdr.data() + 4, kH264NonIdr, sizeof kH264NonIdr);
++        testVtScrub(g, avcc, idr, nonIdr);
++    }
++
+     /* 2a. AV1 Decode: 8-bit NV12 (with av1C configOBUs + NOSHOW recycle) + 10-bit P010 (with dup OBU_SEQ_HDR dedup) */
+     {
+         /* av1C: marker=1/ver=1 (0x81), seq_profile=0/level=8 (0x08), tier=0/high_bd=0/12b=0/mono=0/subx=1/suby=1 (0x0c), rsv=0 + OBU_SEQUENCE_HEADER */
 -- 
 2.55.0
 

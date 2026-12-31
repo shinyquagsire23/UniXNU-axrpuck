@@ -27,7 +27,7 @@ base = "3944d594347d39c4723e6fb41ac37018483e13e5"
 patch = "QcomIris.patch"
 branch = "puck"
 into = "QcomIris"
-tree = "5dd65f27e99b64bfb66c967779261fa43b4cbad6"
+tree = "d2b6db200eb40d51cba9dd0cf5552e836a6831c8"
 licence = "GPL-2.0"
 
 [QcaBluetooth-visionos]

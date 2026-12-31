@@ -53,6 +53,7 @@ evidence = [
   { kind = "source", reference = "sources/Adreno830.patch", result = "Now with 64 GiB of GPU addresses: windows of 1 GiB for 55 apps. Dusklight, which stopped at its first buffers with 384 MiB, draws its title scene in tmp/v598-sway.img (2026-12-28). fetch.py makes the same tree." },
   { kind = "source", reference = "sources/Adreno830.patch", result = "v601's driver patch: the GPU's temperature sensors on niobe and the governor's window. fetch.py builds the same tree from the public base." },
   { kind = "source", reference = "sources/sources.toml", result = "Adreno830.patch and QcomIris.patch renewed on 2026-12-30; fetch.py rebuilds both from their public bases to the same trees." },
+  { kind = "source", reference = "sources/QcomIris.patch", result = "VtHost keeps the device session open after a dfin: the host test scrubs through 24 pictures without a new session, where the 18th was dropped before." },
 ]
 
 [[area]]
@@ -305,6 +306,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckVideoIris.cpp", result = "On 2026-12-26 five test films (H.264, HEVC, HEVC with 10 bits, VP9, AV1) decoded to the same bytes as in software, and H.264 and HEVC encoded 90 of 90 pictures (47.7 and 51.5 dB at least). The fault register's table format bits are no fault." },
   { kind = "source", reference = "scripts/axrpuck_video.py", result = "Takes a QcomIris checkout with changes on top of the pinned revision, and says how many." },
   { kind = "source", reference = "sources/QcomIris.patch", result = "An encoder's refusal of a picture (-12902) made visionOS's recorder delete its film and begin anew. Two programs sending at once shared a record of vt_paravirt_log and read each other's surfaces; they come from the call now. About every second recording was short before; none of 39 has been refused since." },
+  { kind = "source", reference = "sources/QcomIris.patch", result = "VtHost keeps the device session open after a dfin: the host test scrubs through 24 pictures without a new session, where the 18th was dropped before." },
 ]
 
 [[area]]
