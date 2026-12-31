@@ -322,9 +322,9 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            ScreenView(feed: feed, curved: curved).opacity(feed.state == .runs ? 1 : 0)
+            ScreenView(feed: feed, curved: curved).handlesGameControllerEvents(matching: kind == .off ? [] : .gamepad).opacity(feed.state == .runs ? 1 : 0)
             if controlling {
-                Pad(remote: feed.remote, curved: curved, typing: $typing).offset(z: 6)
+                Pad(remote: feed.remote, curved: curved, plays: kind != .off, typing: $typing).offset(z: 6)
             } else if feed.state == .runs {
                 // Takes the taps and carries the pointer, which visionOS draws neither over an entity nor over a clear view.
                 Rectangle().fill(.black.opacity(0.01)).contentShape(.rect).onTapGesture {withAnimation {controls.toggle()}}.offset(z: 6)

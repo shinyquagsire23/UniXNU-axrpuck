@@ -165,6 +165,12 @@ final class PadView: KeyView {
         addGestureRecognizer(pan)
     }
     required init?(coder: NSCoder) {nil}
+    // visionOS asks the view that is looked at who gets a gamepad's events, and that is this one.
+    private let gamepad = GCEventInteraction()
+    func claim(_ on: Bool) {
+        gamepad.handledEventTypes = on ? .gamepad : []
+        if on, gamepad.view == nil {addInteraction(gamepad)} else if !on, gamepad.view != nil {removeInteraction(gamepad)}
+    }
     override func didMoveToWindow() {if window != nil {becomeFirstResponder()} else {finish()}}
 
     private func to(_ p: CGPoint) -> CGPoint {
@@ -234,6 +240,7 @@ final class PadView: KeyView {
 struct Pad: UIViewRepresentable {
     let remote: Remote
     let curved: Bool
+    let plays: Bool                                    // a console's controller
     @Binding var typing: Bool
     func makeUIView(context: Context) -> PadView {
         let v = PadView()
@@ -244,6 +251,7 @@ struct Pad: UIViewRepresentable {
     }
     func updateUIView(_ v: PadView, context: Context) {
         v.place = curved ? flatToBent : {$0}
+        v.claim(plays)
         let typing = $typing
         v.text.ended = {DispatchQueue.main.async {typing.wrappedValue = false}}
         if self.typing != v.text.isFirstResponder {

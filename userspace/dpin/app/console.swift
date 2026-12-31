@@ -67,6 +67,16 @@ struct Buttons: OptionSet {
         if g.rightTrigger.value > deep {all.insert(kind == .gamecube ? .r : .zr)}
         return all
     }
+    // What arrives, for the log: the first changes only.
+    private var told = 0, before: Set<String> = []
+    private func tell(_ g: GCExtendedGamepad) {
+        guard told < 80 else {return}
+        let now = Set(g.allButtons.filter(\.isPressed).map {$0.localizedName ?? $0.sfSymbolsName ?? "?"})
+        if now != before {
+            before = now; told += 1
+            say("gamepad \(g.controller?.productCategory ?? "?"): \(now.sorted().joined(separator: ", "))")
+        }
+    }
     // The trackpad of a DualSense or DualShock 4 moves the Joy-Con's pointer. Its click is R, with two fingers ZR; on the others Capture.
     private var finger: CGPoint?
     private func trackpad(_ g: GCExtendedGamepad) -> Buttons {
@@ -96,6 +106,7 @@ struct Buttons: OptionSet {
         // The keys and buttons that stand for a trigger press it all the way.
         var triggers = [shown.contains(.l) ? 1.0 : 0, shown.contains(.r) ? 1.0 : 0]
         if let g = GCController.current?.extendedGamepad ?? GCController.controllers().lazy.compactMap({$0.extendedGamepad}).first {
+            tell(g)
             buttons.formUnion(self.buttons(g))
             buttons.formUnion(trackpad(g))
             triggers = [max(triggers[0], Double(g.leftTrigger.value)), max(triggers[1], Double(g.rightTrigger.value))]

@@ -29,8 +29,8 @@ visionOS has nothing of the kind, so the app is our own.
 - A console has no use for a mouse and keyboard, but takes a controller on the same cable (`app/console.swift`; a Switch 2 takes both kinds, with pairing and buttons, 2026-12-30). The menu with the gamepad
   offers the right Joy-Con 2, which is a mouse too, the Pro Controller 2 or the GameCube controller with its analog triggers (not tried yet); none at first, as it takes a player's place. As a Joy-Con: moving moves its pointer,
   a click is R, a right click ZR, scrolling the stick. A gamepad connected to the puck plays any of them, its buttons by place; the trackpad
-  of a DualSense or DualShock 4 is the Joy-Con's mouse, pressed R, with two fingers ZR. The app has to claim the gamepad (`handlesGameControllerEvents`), or visionOS makes
-  pinches and directions of it. Two Joy-Cons at once are not possible: a charging grip is a USB hub with both behind it, three addresses, and the port's controller has one. Keys: return and space A, escape
+  of a DualSense or DualShock 4 is the Joy-Con's mouse, pressed R, with two fingers ZR. The app has to claim the gamepad, or visionOS makes
+  pinches and directions of it: `GCSupportsControllerUserInteraction` and `GCSupportedGameControllers` in Info.plist, and a `GCEventInteraction` on the view that is looked at. Two Joy-Cons at once are not possible: a charging grip is a USB hub with both behind it, three addresses, and the port's controller has one. Keys: return and space A, escape
   and backspace B, X, Y, C, H Home, P Capture, `[` `]` L and R, 1 2 ZL and ZR, 3 4 SL and SR, `-` `=` Minus and Plus; arrows the stick, or on the Pro Controller the cross, with WASD
   and IJKL as its sticks. `defaults`' "padgain" (1.5) is the mouse's speed.
 - The program is on NativeMetal's list of the image (`puck_dpin NATIVE_METAL_WAIT_SHARED=1`).

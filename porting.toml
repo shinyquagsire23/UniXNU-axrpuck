@@ -386,6 +386,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/picture.swift", result = "A button saves the picture as it was sent to Photos." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "RealityKeyboard shows a password as it is typed (ShouldRedactSecureCharacters off): only the wearer sees it." },
   { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v660 a Switch 2 took the mouse from the trackpad and from pinches, and asked for no update (user, 2026-12-30). A DualSense pairs and reaches apps; this app now claims it from visionOS." },
+  { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "On v662 the trackpad of a DualSense moves the Joy-Con's pointer, but its face buttons still went to visionOS; the view on top of the picture claims the gamepad now, and Info.plist says that the app takes one. Not confirmed yet." },
 ]
 
 [[area]]
