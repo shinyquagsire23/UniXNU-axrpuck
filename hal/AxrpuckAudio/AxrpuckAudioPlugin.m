@@ -21,18 +21,25 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "AxrpuckAudioAbi.h"
 #include "AxrpuckAudioMix.h"
 #include "AxrpuckAudioRing.h"
+#include "AxrpuckMicReader.h"
 #include "VPVirtIOSoundClock.h"
 
 static NSString *const kDeviceUID = @"PuffinOutput";
+/// The one name under which VirtualAudio builds a built-in microphone from a device it does not know (vphone-cli's finding).
+static NSString *const kMicUID = @"Digital Mic";
 static const double kRate = 48000;
 static const uint32_t kChannels = 4;
+static const uint32_t kMicChannels = 2;
 /// 260 ms, the period of Apple's virtual sound device.
 static const uint32_t kTimestampPeriodFrames = 12480;
 static const UInt32 kSafetyOffsetFrames = 100;
+/// What AxrpuckMicReader keeps back beyond a read (AX_MIC_SLACK), in 48 kHz frames.
+static const UInt32 kMicLatencyFrames = (UInt32)AX_MIC_SLACK * 3;
 static const float kMinimumDecibels = -36.0f;
 static const int64_t kReportSeconds = 10;
 
@@ -42,12 +49,15 @@ static const UInt32 kPropertyNominalRate = 'nsrt';
 static const UInt32 kPropertyDevices = 'dev#';
 static const UInt32 kPropertyDeviceUID = 'duid';
 static const UInt32 kDataSourceInternalSpeaker = 'ispk';
+static const UInt32 kDataSourceInternalMicrophone = 'imic';
 
 // MARK: - Kernel service
 
 static io_connect_t gConnection = IO_OBJECT_NULL;
 /// The DisplayPort driver's sound ring, or NULL; set once, before the device exists, and mapped as long as audiomxd runs.
 static AxRing *gRing = NULL;
+/// The microphones' ring, or NULL.
+static AxMicRing *gMicRing = NULL;
 
 static os_log_t AXLogHandle(void) {
     static os_log_t log;
@@ -102,6 +112,23 @@ static void AXMapRing(void) {
         return;
     }
     gRing = ring;
+}
+
+static void AXMapMicRing(void) {
+    mach_vm_address_t address = 0;
+    mach_vm_size_t size = 0;
+    kern_return_t result = IOConnectMapMemory64(gConnection, AXRPUCK_AUDIO_MEMORY_MIC, mach_task_self(), &address, &size, kIOMapAnywhere);
+    if (result != KERN_SUCCESS) {
+        AXLog("no microphones' ring (%#x)", result);
+        return;
+    }
+    AxMicRing *ring = (AxMicRing *)address;
+    if (size < AX_MIC_BYTES || ring->magic != AX_MIC_MAGIC || ring->frames != AX_MIC_FRAMES || ring->channels != AX_MIC_CHANNELS
+        || ring->rate != AX_MIC_RATE) {
+        AXLog("the microphones' ring is of another version");
+        return;
+    }
+    gMicRing = ring;
 }
 
 /// CoreAudio takes the host clock for 24 MHz and this board's runs at 19.2 MHz (AxrpuckAudio.cpp, setHostClock). The constant is found
@@ -276,15 +303,15 @@ static void AXAlignRatesSoon(void) {
 
 // MARK: - Stream
 
-static ASDStreamFormat *AXFormat(void) {
+static ASDStreamFormat *AXFormat(uint32_t channels) {
     AudioStreamBasicDescription description = {
         .mSampleRate = kRate,
         .mFormatID = kAudioFormatLinearPCM,
         .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-        .mBytesPerPacket = kChannels * sizeof(float),
+        .mBytesPerPacket = channels * sizeof(float),
         .mFramesPerPacket = 1,
-        .mBytesPerFrame = kChannels * sizeof(float),
-        .mChannelsPerFrame = kChannels,
+        .mBytesPerFrame = channels * sizeof(float),
+        .mChannelsPerFrame = channels,
         .mBitsPerChannel = 8 * sizeof(float),
     };
     ASDStreamFormat *format = [[ASDStreamFormat alloc] initWithAudioStreamBasicDescription:&description];
@@ -293,13 +320,65 @@ static ASDStreamFormat *AXFormat(void) {
     return format;
 }
 
+/// What both directions share: one format, and a set of it.
 @interface AXAudioStream : ASDStream
 @property (weak, nonatomic) ASDAudioDevice *device;
-- (instancetype)initWithPlugin:(ASDPlugin *)plugin;
+- (instancetype)initWithDirection:(ASDStreamDirection)direction channels:(uint32_t)channels plugin:(ASDPlugin *)plugin;
 - (void)setGain:(float)gain;
 @end
 
-@implementation AXAudioStream {
+@interface AXSpeakerStream : AXAudioStream
+- (instancetype)initWithPlugin:(ASDPlugin *)plugin;
+@end
+
+@interface AXMicStream : AXAudioStream
+- (instancetype)initWithPlugin:(ASDPlugin *)plugin;
+@end
+
+@implementation AXAudioStream
+
+- (instancetype)initWithDirection:(ASDStreamDirection)direction channels:(uint32_t)channels plugin:(ASDPlugin *)plugin {
+    self = [super initWithDirection:direction withPlugin:plugin];
+    if (!self) {
+        return nil;
+    }
+    ASDStreamFormat *format = AXFormat(channels);
+    self.streamName = direction == ASDStreamDirectionInput ? @"Input Stream" : @"Output Stream";
+    self.physicalFormat = format;
+    self.physicalFormats = @[format];
+    return self;
+}
+
+- (void)setGain:(float)gain {
+    (void)gain;
+}
+
+- (BOOL)deviceChangedToSamplingRate:(double)rate {
+    return rate == kRate && [super deviceChangedToSamplingRate:rate];
+}
+
+/// ASDStream refuses a plug-in stream's format. There is one format here, so a set of it is the device's rate change.
+- (BOOL)setProperty:(AudioObjectPropertyAddress *)address withQualifierSize:(UInt32)qualifierSize
+      qualifierData:(const void *)qualifierData dataSize:(UInt32)dataSize andData:(const void *)data forClient:(UInt32)clientID {
+    if ([super setProperty:address withQualifierSize:qualifierSize qualifierData:qualifierData dataSize:dataSize andData:data
+                 forClient:clientID]) {
+        return YES;
+    }
+    if ((address->mSelector == kAudioStreamPropertyPhysicalFormat || address->mSelector == kAudioStreamPropertyVirtualFormat)
+        && data && dataSize >= sizeof(AudioStreamBasicDescription)) {
+        double rate = ((const AudioStreamBasicDescription *)data)->mSampleRate;
+        ASDAudioDevice *device = self.device;
+        if ([device supportsSamplingRate:rate]) {
+            device.samplingRate = rate;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+@end
+
+@implementation AXSpeakerStream {
     AXAudioMix _mix;
     dispatch_queue_t _queue;
     dispatch_source_t _timer;
@@ -308,16 +387,12 @@ static ASDStreamFormat *AXFormat(void) {
 }
 
 - (instancetype)initWithPlugin:(ASDPlugin *)plugin {
-    self = [super initWithDirection:ASDStreamDirectionOutput withPlugin:plugin];
+    self = [super initWithDirection:ASDStreamDirectionOutput channels:kChannels plugin:plugin];
     if (!self) {
         return nil;
     }
     AXAudioMixInit(&_mix, AXMakeupGain());
     _queue = dispatch_queue_create("org.unixnu.axrpuck.audio.stream", DISPATCH_QUEUE_SERIAL);
-    ASDStreamFormat *format = AXFormat();
-    self.streamName = @"Output Stream";
-    self.physicalFormat = format;
-    self.physicalFormats = @[format];
     [self installMixBlock];
     return self;
 }
@@ -367,7 +442,7 @@ static ASDStreamFormat *AXFormat(void) {
         self->_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self->_queue);
         dispatch_source_set_timer(self->_timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
             (uint64_t)kReportSeconds * NSEC_PER_SEC, NSEC_PER_SEC / 10);
-        __weak AXAudioStream *weakSelf = self;
+        __weak AXSpeakerStream *weakSelf = self;
         dispatch_source_set_event_handler(self->_timer, ^{
             [weakSelf report:"sink"];
         });
@@ -390,27 +465,122 @@ static ASDStreamFormat *AXFormat(void) {
     [super stopStream];
 }
 
-- (BOOL)deviceChangedToSamplingRate:(double)rate {
-    return rate == kRate && [super deviceChangedToSamplingRate:rate];
+@end
+
+// MARK: - Microphone
+
+/// VirtualAudio's only route on visionOS plays and records, so this input runs whenever there is sound at all, with nobody listening. Who records is
+/// known to MediaExperience, which lives in this process.
+@protocol AXSystemController
+- (instancetype)initWithPID:(int)pid;
+- (int)copyAttributeForKey:(NSString *)key withValueOut:(id __strong *)value;
+@end
+
+static NSUInteger AXRecordingClients(void) {
+    static id<AXSystemController> controller;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class kind = NSClassFromString(@"MXSystemController");
+        if ([kind instancesRespondToSelector:@selector(initWithPID:)]
+            && [kind instancesRespondToSelector:@selector(copyAttributeForKey:withValueOut:)]) {
+            controller = [(id<AXSystemController>)[kind alloc] initWithPID:getpid()];
+        }
+        if (!controller) {
+            AXLog("microphone: nobody to ask who records, it stays off");
+        }
+    });
+    id value = nil;
+    if (!controller || [controller copyAttributeForKey:@"RecordingClientPIDs" withValueOut:&value] != 0) {
+        return 0;
+    }
+    return [value isKindOfClass:[NSArray class]] ? [(NSArray *)value count] : 0;
 }
 
-/// ASDStream refuses a plug-in stream's format. There is one format here, so a set of it is the device's rate change.
-- (BOOL)setProperty:(AudioObjectPropertyAddress *)address withQualifierSize:(UInt32)qualifierSize
-      qualifierData:(const void *)qualifierData dataSize:(UInt32)dataSize andData:(const void *)data forClient:(UInt32)clientID {
-    if ([super setProperty:address withQualifierSize:qualifierSize qualifierData:qualifierData dataSize:dataSize andData:data
-                 forClient:clientID]) {
-        return YES;
+/// The stream runs almost always; the driver has the microphones on while the ring is wanted and for half a second more, which is while somebody records.
+@implementation AXMicStream {
+    AxMicReader _reader;
+    dispatch_queue_t _queue;
+    dispatch_source_t _asks;
+    _Atomic BOOL _recorded;
+    BOOL _running;
+}
+
+- (instancetype)initWithPlugin:(ASDPlugin *)plugin {
+    self = [super initWithDirection:ASDStreamDirectionInput channels:kMicChannels plugin:plugin];
+    if (!self) {
+        return nil;
     }
-    if ((address->mSelector == kAudioStreamPropertyPhysicalFormat || address->mSelector == kAudioStreamPropertyVirtualFormat)
-        && data && dataSize >= sizeof(AudioStreamBasicDescription)) {
-        double rate = ((const AudioStreamBasicDescription *)data)->mSampleRate;
-        ASDAudioDevice *device = self.device;
-        if ([device supportsSamplingRate:rate]) {
-            device.samplingRate = rate;
-            return YES;
+    static const float weight[AX_MIC_CHANNELS] = {0.25f, 0.25f, 0.25f, 0.25f};
+    axMicReaderInit(&_reader, weight);
+    _queue = dispatch_queue_create("org.unixnu.axrpuck.audio.microphone", DISPATCH_QUEUE_SERIAL);
+    // On a queue of its own: MediaExperience may be waiting for this device while it is asked.
+    _asks = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+        dispatch_queue_create("org.unixnu.axrpuck.audio.recorders", DISPATCH_QUEUE_SERIAL));
+    dispatch_source_set_timer(_asks, DISPATCH_TIME_NOW, NSEC_PER_SEC / 4, NSEC_PER_SEC / 50);
+    __weak AXMicStream *weak = self;
+    dispatch_source_set_event_handler(_asks, ^{
+        AXMicStream *stream = weak;
+        if (stream) {
+            [stream askWhoRecords];
         }
+    });
+    dispatch_resume(_asks);
+    [self installReadBlock];
+    return self;
+}
+
+- (void)setGain:(float)gain {
+    atomic_store(&_reader.gain, gain);
+}
+
+- (void)askWhoRecords {
+    const NSUInteger clients = AXRecordingClients();
+    const BOOL recorded = clients != 0;
+    if (atomic_exchange(&_recorded, recorded) != recorded) {
+        AXLog("microphone: %lu programs record", (unsigned long)clients);
     }
-    return NO;
+}
+
+- (void)installReadBlock {
+    _Atomic BOOL *recorded = &_recorded;
+    AxMicReader *reader = &_reader;
+    AxMicRing *ring = gMicRing;
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    self.readInputBlock = ^int(UInt32 frames, const AudioServerPlugInIOCycleInfo *cycle, void *main, void *secondary, UInt32 client) {
+        (void)cycle;
+        (void)secondary;
+        (void)client;
+        if (atomic_load_explicit(recorded, memory_order_relaxed)) {
+            __atomic_store_n(&ring->wanted, mach_absolute_time() * timebase.numer / timebase.denom, __ATOMIC_RELEASE);
+        }
+        axMicRead(reader, ring, main, frames, kMicChannels);
+        return kAudioHardwareNoError;
+    };
+}
+
+- (void)startStream {
+    dispatch_sync(_queue, ^{
+        if (!self->_running) {
+            self->_running = YES;
+            axMicReaderStart(&self->_reader);
+        }
+    });
+    [self installReadBlock];
+    [super startStream];
+    AXLog("microphone stream on");
+}
+
+- (void)stopStream {
+    [super stopStream];
+    dispatch_sync(_queue, ^{
+        if (self->_running) {
+            self->_running = NO;
+            const AxMicReader *r = &self->_reader;
+            AXLog("microphone stream off: %llu frames, %llu of them silent, starts %u, dry %u, peak %.4f", (unsigned long long)r->frames,
+                (unsigned long long)r->silent, r->starts, r->dry, (double)r->peak);
+        }
+    });
 }
 
 @end
@@ -429,7 +599,8 @@ static ASDStreamFormat *AXFormat(void) {
 @end
 
 @interface AXAudioDevice : ASDAudioDevice
-- (instancetype)initWithPlugin:(ASDPlugin *)plugin;
+- (instancetype)initSpeakerWithPlugin:(ASDPlugin *)plugin;
+- (instancetype)initMicrophoneWithPlugin:(ASDPlugin *)plugin;
 - (void)addControls;
 - (void)applyGain;
 - (void)setMuted:(BOOL)muted;
@@ -461,34 +632,55 @@ static ASDStreamFormat *AXFormat(void) {
 @implementation AXAudioDevice {
     VPVirtIOSoundClock _clock;
     AXAudioStream *_stream;
+    ASDStreamDirection _direction;
     AXAudioVolume *_volume;
     AXAudioMute *_mute;
     _Atomic UInt32 _muted;
 }
 
-- (instancetype)initWithPlugin:(ASDPlugin *)plugin {
-    self = [super initWithDeviceUID:kDeviceUID withPlugin:plugin];
-    if (!self) {
-        return nil;
-    }
-    _stream = [[AXAudioStream alloc] initWithPlugin:plugin];
-    if (!_stream) {
-        return nil;
-    }
-    _stream.device = self;
-    [self addOutputStream:_stream];
-    VPVirtIOSoundClockConfigure(&_clock, kTimestampPeriodFrames, kRate, mach_absolute_time());
-    self.deviceName = @"Puck Speaker";
-    self.modelName = @"Puck Speaker";
-    self.manufacturerName = @"UniXNU";
+- (instancetype)initSpeakerWithPlugin:(ASDPlugin *)plugin {
+    self = [self initWithUID:kDeviceUID name:@"Puck Speaker" stream:[[AXSpeakerStream alloc] initWithPlugin:plugin]
+                   direction:ASDStreamDirectionOutput plugin:plugin];
     self.canBeDefaultOutputDevice = YES;
     self.canBeDefaultSystemDevice = YES;
     self.canBeDefaultInputDevice = NO;
+    self.outputSafetyOffset = kSafetyOffsetFrames;
+    self.outputLatency = 0;
+    return self;
+}
+
+- (instancetype)initMicrophoneWithPlugin:(ASDPlugin *)plugin {
+    self = [self initWithUID:kMicUID name:@"Glasses Microphone" stream:[[AXMicStream alloc] initWithPlugin:plugin]
+                   direction:ASDStreamDirectionInput plugin:plugin];
+    self.canBeDefaultOutputDevice = NO;
+    self.canBeDefaultSystemDevice = NO;
+    self.canBeDefaultInputDevice = YES;
+    self.inputSafetyOffset = kSafetyOffsetFrames;
+    self.inputLatency = kMicLatencyFrames;
+    return self;
+}
+
+- (instancetype)initWithUID:(NSString *)uid name:(NSString *)name stream:(AXAudioStream *)stream direction:(ASDStreamDirection)direction
+                     plugin:(ASDPlugin *)plugin {
+    self = [super initWithDeviceUID:uid withPlugin:plugin];
+    if (!self || !stream) {
+        return nil;
+    }
+    _stream = stream;
+    _direction = direction;
+    _stream.device = self;
+    if (direction == ASDStreamDirectionInput) {
+        [self addInputStream:_stream];
+    } else {
+        [self addOutputStream:_stream];
+    }
+    VPVirtIOSoundClockConfigure(&_clock, kTimestampPeriodFrames, kRate, mach_absolute_time());
+    self.deviceName = name;
+    self.modelName = name;
+    self.manufacturerName = @"UniXNU";
     self.canChangeDeviceName = NO;
     self.samplingRates = @[@(kRate)];
     self.samplingRate = kRate;
-    self.outputSafetyOffset = kSafetyOffsetFrames;
-    self.outputLatency = 0;
     self.transportType = kAudioDeviceTransportTypeUSB;
     self.timestampPeriod = kTimestampPeriodFrames;
     [self installIOBlocks];
@@ -498,6 +690,7 @@ static ASDStreamFormat *AXFormat(void) {
 /// ASDAudioDevice drops these at every stop, as the stream does its block.
 - (void)installIOBlocks {
     VPVirtIOSoundClock *clock = &_clock;
+    const Boolean reads = _direction == ASDStreamDirectionInput;
     self.getZeroTimestampBlock = ^int(Float64 *sampleTime, UInt64 *hostTime, UInt64 *seed, UInt32 client) {
         (void)client;
         return VPVirtIOSoundClockZeroTimestamp(clock, mach_absolute_time(), sampleTime, hostTime, seed)
@@ -505,13 +698,13 @@ static ASDStreamFormat *AXFormat(void) {
     };
     self.willDoReadInputBlock = ^int(UInt32 operation, Boolean *willDo, Boolean *inPlace) {
         (void)operation;
-        *willDo = false;
+        *willDo = reads;
         *inPlace = true;
         return kAudioHardwareNoError;
     };
     self.willDoWriteMixBlock = ^int(UInt32 operation, Boolean *willDo, Boolean *inPlace) {
         (void)operation;
-        *willDo = true;
+        *willDo = !reads;
         *inPlace = true;
         return kAudioHardwareNoError;
     };
@@ -524,7 +717,7 @@ static ASDStreamFormat *AXFormat(void) {
     if (result == kAudioHardwareNoError) {
         VPVirtIOSoundClockAnchor(&_clock, mach_absolute_time());
     }
-    AXLog("start I/O: %d", result);
+    AXLog("%s: start I/O: %d", _direction == ASDStreamDirectionInput ? "microphone" : "speaker", result);
     return result;
 }
 
@@ -536,9 +729,9 @@ static ASDStreamFormat *AXFormat(void) {
 
 /// The device's 'mute', which VirtualAudio's speaker route sets and reads back, has no case in ASDAudioDevice; its 'nsrt' set ends in a
 /// refusal even for the current rate.
-static BOOL AXIsMute(const AudioObjectPropertyAddress *address) {
+static BOOL AXIsMute(const AudioObjectPropertyAddress *address, ASDStreamDirection direction) {
     return address->mSelector == kPropertyMute && address->mElement == 0
-        && (address->mScope == kAudioObjectPropertyScopeOutput || address->mScope == kAudioObjectPropertyScopeGlobal);
+        && (address->mScope == direction || address->mScope == kAudioObjectPropertyScopeGlobal);
 }
 
 static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
@@ -547,22 +740,22 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
 }
 
 - (BOOL)hasProperty:(AudioObjectPropertyAddress *)address {
-    return AXIsMute(address) || [super hasProperty:address];
+    return AXIsMute(address, _direction) || [super hasProperty:address];
 }
 
 - (BOOL)isPropertySettable:(AudioObjectPropertyAddress *)address {
-    return AXIsMute(address) || AXIsRate(address) || [super isPropertySettable:address];
+    return AXIsMute(address, _direction) || AXIsRate(address) || [super isPropertySettable:address];
 }
 
 - (UInt32)dataSizeForProperty:(AudioObjectPropertyAddress *)address withQualifierSize:(UInt32)qualifierSize
              andQualifierData:(const void *)qualifierData {
-    return AXIsMute(address) ? (UInt32)sizeof(UInt32)
+    return AXIsMute(address, _direction) ? (UInt32)sizeof(UInt32)
         : [super dataSizeForProperty:address withQualifierSize:qualifierSize andQualifierData:qualifierData];
 }
 
 - (BOOL)getProperty:(AudioObjectPropertyAddress *)address withQualifierSize:(UInt32)qualifierSize
       qualifierData:(const void *)qualifierData dataSize:(UInt32 *)dataSize andData:(void *)data forClient:(UInt32)clientID {
-    if (AXIsMute(address)) {
+    if (AXIsMute(address, _direction)) {
         if (!dataSize || *dataSize < sizeof(UInt32) || !data) {
             return NO;
         }
@@ -576,7 +769,7 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
 
 - (BOOL)setProperty:(AudioObjectPropertyAddress *)address withQualifierSize:(UInt32)qualifierSize
       qualifierData:(const void *)qualifierData dataSize:(UInt32)dataSize andData:(const void *)data forClient:(UInt32)clientID {
-    if (AXIsMute(address)) {
+    if (AXIsMute(address, _direction)) {
         if (dataSize < sizeof(UInt32) || !data) {
             return NO;
         }
@@ -608,7 +801,7 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
     float position = fminf(fmaxf(1 - _volume.decibelValue / kMinimumDecibels, 0), 1);
     float gain = atomic_load(&_muted) ? 0 : position * position;
     [_stream setGain:gain];
-    AXLog("%s, %.1f dB, gain %.3f", atomic_load(&_muted) ? "muted" : "unmuted", (double)_volume.decibelValue, (double)gain);
+    AXLog("%s%s, %.1f dB, gain %.3f", _direction == ASDStreamDirectionInput ? "microphone " : "", atomic_load(&_muted) ? "muted" : "unmuted", (double)_volume.decibelValue, (double)gain);
     AXAlignRatesSoon();
 }
 
@@ -621,19 +814,20 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
 /// device. Through the initializers that name the class, as the framework's factories do not give a control that answers 'mute'.
 - (void)addControls {
     ASDPlugin *plugin = self.plugin;
-    ASDSelectorValue *speaker = [[ASDSelectorValue alloc] init];
-    [speaker setValue:kDataSourceInternalSpeaker];
-    [speaker setName:@"Speakers"];
-    ASDSelectorControl *source = [[ASDSelectorControl alloc] initWithIsSettable:YES forElement:0 inScope:ASDStreamDirectionOutput
+    const BOOL input = _direction == ASDStreamDirectionInput;
+    ASDSelectorValue *value = [[ASDSelectorValue alloc] init];
+    [value setValue:input ? kDataSourceInternalMicrophone : kDataSourceInternalSpeaker];
+    [value setName:input ? @"Microphone" : @"Speakers"];
+    ASDSelectorControl *source = [[ASDSelectorControl alloc] initWithIsSettable:YES forElement:0 inScope:_direction
         withPlugin:plugin andObjectClassID:kAudioDataSourceControlClassID];
-    [source addValue:speaker];
-    [source setSelectedValues:@[speaker]];
+    [source addValue:value];
+    [source setSelectedValues:@[value]];
     [self addControl:source];
 
-    _mute = [[AXAudioMute alloc] initWithValue:NO isSettable:YES forElement:0 inScope:ASDStreamDirectionOutput withPlugin:plugin
+    _mute = [[AXAudioMute alloc] initWithValue:NO isSettable:YES forElement:0 inScope:_direction withPlugin:plugin
         andObjectClassID:kAudioMuteControlClassID];
     _volume = [[AXAudioVolume alloc] initWithDecibelValue:0 minimumValue:kMinimumDecibels maximumValue:0 isSettable:YES forElement:0
-        inScope:ASDStreamDirectionOutput withPlugin:plugin andObjectClassID:kAudioVolumeControlClassID];
+        inScope:_direction withPlugin:plugin andObjectClassID:kAudioVolumeControlClassID];
     _mute.device = self;
     _volume.device = self;
     [self addControl:_mute];
@@ -658,7 +852,8 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
     AXMapRing();
     AXSetVirtualAudioProduct();
     AXCorrectHostClock();
-    AXAudioDevice *device = [[AXAudioDevice alloc] initWithPlugin:self];
+    AXMapMicRing();
+    AXAudioDevice *device = [[AXAudioDevice alloc] initSpeakerWithPlugin:self];
     if (!device) {
         AXLog("no device");
         return;
@@ -667,6 +862,12 @@ static BOOL AXIsRate(const AudioObjectPropertyAddress *address) {
     [self addAudioDevice:device];
     AXLog("device %s added: %.0f Hz, %u channels, %s", kDeviceUID.UTF8String, kRate, kChannels,
         gRing ? "to DisplayPort" : "null sink");
+    AXAudioDevice *microphone = gMicRing ? [[AXAudioDevice alloc] initMicrophoneWithPlugin:self] : nil;
+    if (microphone) {
+        [microphone addControls];
+        [self addAudioDevice:microphone];
+        AXLog("device %s added", kMicUID.UTF8String);
+    }
 }
 
 @end

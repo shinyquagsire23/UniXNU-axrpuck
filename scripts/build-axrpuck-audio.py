@@ -70,9 +70,10 @@ def sign(path, identifier):
 
 def host_tests(tmp):
     for name, sources in (('mix', ('tests/AxrpuckAudioMixTests.c', 'AxrpuckAudioMix.c')),
-                          ('clock', ('tests/VirtIOSoundClockTests.c', 'VPVirtIOSoundClock.c'))):
+                          ('clock', ('tests/VirtIOSoundClockTests.c', 'VPVirtIOSoundClock.c')),
+                          ('mic', ('tests/AxrpuckMicReaderTests.c', 'AxrpuckMicReader.c'))):
         program = tmp / name
-        run('xcrun', 'clang', *WARNINGS, '-O2', '-I', HAL, *(HAL / s for s in sources), '-o', program)
+        run('xcrun', 'clang', *WARNINGS, '-O2', '-I', HAL, '-I', DEVICE / 'package', *(HAL / s for s in sources), '-o', program)
         run(program)
 
 
@@ -81,7 +82,7 @@ def plugin(bundle):
     bundle.mkdir(parents=True)
     run('xcrun', '--sdk', 'xros', 'clang', '-target', TARGET, '-isysroot', sdk, '-Os', '-g0', '-fobjc-arc', '-fvisibility=hidden',
         *WARNINGS, '-I', HAL, '-I', DEVICE / 'package', '-bundle', HAL / 'AxrpuckAudioPlugin.m', HAL / 'AxrpuckAudioMix.c',
-        HAL / 'VPVirtIOSoundClock.c', HAL / 'AudioServerDriver.tbd', '-framework', 'Foundation', '-framework', 'IOKit',
+        HAL / 'AxrpuckMicReader.c', HAL / 'VPVirtIOSoundClock.c', HAL / 'AudioServerDriver.tbd', '-framework', 'Foundation', '-framework', 'IOKit',
         '-Wl,-not_for_dyld_shared_cache', '-o', bundle / 'AxrpuckAudio')
     shutil.copyfile(HAL / 'Info.plist', bundle / 'Info.plist')
     return sign(bundle, 'org.unixnu.axrpuck.audio')
