@@ -395,6 +395,7 @@ evidence = [
   { kind = "source", reference = "host/tools/puck_dev/worn.py", result = "Whether somebody wears the glasses is read from the whole log and from the tracker's line too; try.sh with FORCE=1 ignores hands but never a sensor that says worn" },
   { kind = "source", reference = "host/puck.sh", result = "puck.sh collects the log through any number of cable reconnects, as the DisplayPort input causes them; worn.py reads all logs of a start; abscene.sh compares two images in the same scene; visionos.txt lists the Display Input app for the Metal driver. All four used on 2026-12-28 and 2026-12-29 with v617 to v637." },
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the table of an earlier add-on, and the build scripts of xr and userspace/apps keep the programs they patched before, so an image can be built without the volume of visionOS at hand; the table is byte for byte the one it had." },
+  { kind = "source", reference = "host/tools/puck_dev/image.sh", result = "The Mac tools as of v655: image.sh without the volume of visionOS and with variables for single programs, recscene.sh for the cost of a recording, a2s.py for names from the index alone." },
 ]
 
 [[area]]

@@ -45,8 +45,9 @@ fi
 python3 $S/add-addon-dir.py $T2/$ADDON $T2/gpuaddon-xros-tools.bin tools $TOOLS/tools | tail -1
 ADDON=gpuaddon-xros-tools.bin
 # Apple's libraries take the clock to run at 24 MHz; the puck's runs at 19.2 MHz.
-python3 $S/add-clock-fixups.py $T2/$ADDON $T2/gpuaddon-xros-clock.bin /Volumes/EclipseB24N124.N301OS/System/Library/Caches/com.apple.dyld | tail -1 || exit 1
-[ $pipestatus[1] = 0 ] || exit 1; ADDON=gpuaddon-xros-clock.bin
+CACHE=/Volumes/EclipseB24N124.N301OS/System/Library/Caches/com.apple.dyld; [ -d $CACHE ] || CACHE="--earlier $W/tmp/dev/addon-clock.bin"
+python3 $S/add-clock-fixups.py $T2/$ADDON $T2/gpuaddon-xros-clock.bin ${=CACHE} | tail -1 || exit 1
+[ $pipestatus[1] = 0 ] || exit 1; ADDON=gpuaddon-xros-clock.bin; cp $T2/$ADDON $W/tmp/dev/addon-clock.bin
 python3 $S/add-addon-dir.py $T2/$ADDON $T2/gpuaddon-xros-royad.bin royad $ROYAD/royad | tail -1; ADDON=gpuaddon-xros-royad.bin
 if [ -z "$NOXR" ]; then
   python3 $S/add-addon-dir.py $T2/$ADDON $T2/gpuaddon-xros-xr.bin addons/NativeAdrenoMetal.bundle out/axrpuck/xr/bundle --keep | tail -1
