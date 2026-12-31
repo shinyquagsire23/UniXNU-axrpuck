@@ -52,6 +52,12 @@ OTHERS = [
     # (ARCSLAMRequestTravelModeRecentering) and goes on in its answer. Without that service there is none: the windows stayed away. `cbz x0` becomes
     # `b`, to the same block's way for an object that has gone: to go on at once.
     (0x25f19e2c8, 0xb40006c0, 0x14000036, 'recentring without ARKit\'s tracking service'),
+    # FigPartialSampleTableBuildFromFigSampleCursorAndWriteToBlockBuffer. For a step backwards the table of samples starts 15 before the one asked for.
+    # If that one does not fit in, the function starts over with room for a single group of evenly spaced samples, but still 15 too early: with
+    # times like 16, 17, 17, 16 it never gets there and never returns. A seek in such a film (every recording of ours: 36 pictures a second in 600ths)
+    # ended after 10 s with the death of mediaplaybackd. `str xzr, [sp, #0x50]` (how many before) becomes `stp xzr, xzr, [sp, #0x50]`, which
+    # clears the direction in [sp, #0x5c] too: the second try starts at the sample itself. Nothing uses the word between them.
+    (0x198b05a28, 0xf9002bff, 0xa9057fff, 'films with uneven times: a step backwards'),
 ]
 M64 = (1 << 64) - 1
 WINDOW = 16      # instructions of a conversion before its division, at most

@@ -22,6 +22,9 @@ UniXNU's `native-text-fixup.patch` does for its boot arguments. A page that is d
 any time. For that a changed page must not get its bit in the file's validation bitmap: XNU takes a page with that bit as checked and skips the step that
 changes it. Until 2026-12-27 it got the bit, and the fault came back for all programs once the pages had been dropped (`vfs_purge`; low memory can do it too). The log says `clock fixups: N words for HASH` per file.
 
+The same table takes single words that have nothing to do with the clock (`OTHERS` in the script), for code of Apple's that no program can replace from outside. So far:
+holding the Crown without ARKit's tracking service, and a step backwards in a film with uneven picture times, which never returned (`VIDEO_CODEC.md`).
+
 `setHostClock` in `package/AxrpuckAudio.cpp`, which changed one of these numbers at run time, finds it changed already. It stays for images without the table.
 
 The bring-up workspace's `tools/puck_clock` is a check app: timers, `Task.sleep` on both clocks, `AVAudioTime`, and the sound clock against the host clock.

@@ -222,3 +222,14 @@ that pictures come late; `capture: told of 360 pictures, left out 12 so far` how
 - QcomIris's core is GPL-2.0-only and is linked only when `AXRPUCK_IRIS` names a checkout. Such a kernel holds GPL code next to Apple's: build it for
   yourself, do not pass it on.
 - The firmware is Qualcomm's and signed for this device. It stays out of Git, and out of anything that is passed on.
+
+## Seeking in films with uneven picture times
+
+visionOS's recorder writes times in 600ths of a second: at 36 pictures a second they are 16, 17 and 17 apart, over and over. To seek, `mediaplaybackd` looks for the next key
+frame picture by picture, and asks `mediaparserd` for a table of the pictures around each. For a step backwards that table begins 15 pictures before the one asked for.
+If that one does not fit in, MediaToolbox starts over with room for one group of evenly spaced pictures, but still 15 too early. With even times one group
+covers them; with ours it never got there, and never returned. After ten seconds `mediaplaybackd` ended itself, and Photos showed a crossed-out play sign. Films from
+elsewhere were not affected, unless their times are as uneven. One word in `scripts/add-clock-fixups.py` (`OTHERS`) makes the second try begin at the picture itself.
+
+Measured with `tools/puck_seek` of the bring-up workspace: one step backwards in such a film did not return within 9 s, now 100 take 66 ms; a seek in a recording of the puck's own
+takes 70 to 150 ms.

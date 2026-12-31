@@ -76,6 +76,7 @@ evidence = [
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "The table also takes single words that are not about the clock. The first lets a recentre go on without ARKit's tracking service: on 2026-12-28 holding the Crown left an empty picture on v577 and brought the windows back on v578." },
   { kind = "source", reference = "package/AxrpuckCpuFreq.cpp", result = "While the display is black for want of use, the cores stay at 1.1 GHz and the memory votes are given back; on 2026-12-28 they went from 2707 to 1094 MHz and came back at the first movement." },
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the clock table of an earlier add-on for a Mac without the volume of visionOS at hand; the table is byte for byte the one it had, and the Clock app shows a second as a second on images built so (v645 to v655)." },
+  { kind = "source", reference = "scripts/add-clock-fixups.py", result = "Another single word: a step backwards in a film with uneven picture times (every recording of the puck's own) never returned, and mediaplaybackd ended itself after 10 s; Photos showed a crossed-out play sign. On v670 100 steps take 66 ms, seeks 70 to 150 ms, and dragging in Photos keeps playing (VIDEO_CODEC.md)." },
 ]
 
 [[area]]
