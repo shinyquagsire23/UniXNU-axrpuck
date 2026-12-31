@@ -7,8 +7,11 @@ visionOS has nothing of the kind, so the app is our own.
     ./puck.sh install out/Display.app
     ./puck.sh open org.unixnu.puck.dpin
 
-- The input is on while the app asks for pictures (`kern.axrpuck_dpin`, `package/AxrpuckDpInView.h`). Closed or in the background it asks for none;
+- The input is on while the app asks for pictures (`kern.axrpuck_dpin`, `package/AxrpuckDpInView.h`). An app that ended asks for none;
   the kernel then gives the lanes back, and the cable is USB 3 again some seconds later. While the input is on it is USB 2.
+  A clock of the app's own asks every half second, besides the display's ticks: those stop when visionOS's whole interface stands still, and after
+  three seconds without a question the computer lost its display. A window closed with its X only puts the app in the background: the input then stays on
+  for 25 s more, so opening it again at once finds the picture still there.
 - The picture: 1920x1080 at 72 Hz, YCbCr 4:2:2. Each one is copied out of the kernel's ring (0.6 ms), turned into colours by `app/unpack.metal` and handed to
   RealityKit as a `LowLevelTexture` on a flat or curved screen.
 - A tap on the screen shows and hides the button for the curved screen and the window's bar.

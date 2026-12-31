@@ -190,6 +190,7 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckPace.h", result = "visionOS's recorder is told of a picture only while it owes at most one, by the kernel's count of its GPU jobs. Before, films under load ran ahead of their sound by up to 1.5 s in 26 s (20 s in 103 on v643); on v655 five films in a row are within 0.06 s, with 36 pictures a second in a plain scene and 33 beside a video page. The simulation in VisionOSXRTests has the same behaviour." },
   { kind = "source", reference = "xr/AxrpuckMove.metal", result = "depth_tiles reads the small depth picture instead of 1156 places of the large one: 0.03 instead of 2.7 ms per picture while recording, and the picture of the seat test is the same to the pixel." },
   { kind = "source", reference = "xr/AxrpuckCapture.h", result = "The recorder's view is drawn for every second of the display's pictures only. With an environment and one window, while recording: GPU 77 instead of 96 percent busy, windows 36 instead of 25 times a second new, films with 36 pictures a second (v655 against v643)." },
+  { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input asks from a clock of its own, not only from the display's ticks: at three drops of 2026-12-30 the interface had stood still for 3.4 to 7.9 s, longer than the 3 s after which the driver switches off. On v655 with a Mac: a made-up standstill of 6 s keeps the picture; closing with the X switches off after 25 s, opening again before that keeps it; ending the app switches off." },
 ]
 
 [[area]]
@@ -374,6 +375,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "v643 with a Mac: places correct to a few pixels on the curved screen, with the side bars of a mirrored 1512x982 screen taken out. Pinches and the visionOS keyboard not tried." },
   { kind = "source", reference = "userspace/dpin/README.md", result = "v643 with a Mac, by hand (2026-12-30): clicks land where one looks, scrolling, right click and visionOS's keyboard work. The signal dropped once during that session; not explained yet." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "keepClock sets the date forward at most once per boot from the counter and the kept offset; afterwards whoever sets it, usually the network, wins and the offset is kept anew." },
+  { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input asks the driver every half second from a timer, besides its display link, and keeps the input for 25 s in the background. Tried on v655 with a Mac: a standstill of 6 s made on purpose, closing with the X, opening again, ending the app." },
 ]
 
 [[area]]

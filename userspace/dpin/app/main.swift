@@ -4,6 +4,7 @@ import Metal
 import QuartzCore
 import RealityKit
 import SwiftUI
+import os
 
 // Smaller copies of the picture for the window, which shows fewer dots than the picture has: `defaults`' "levels", for comparisons.
 let levels = max(1, min(4, UserDefaults.standard.object(forKey: "levels") as? Int ?? 1))
@@ -53,10 +54,57 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         d.textureUsage = [.shaderRead, .renderTarget]
         do {texture = try LowLevelTexture(descriptor: d)} catch {say("no texture: \(error)"); texture = nil}
         super.init()
+        watch()
+    }
+
+    // The driver switches the input off three seconds after the last question. The display's ticks alone do not keep it on: they stop with the whole
+    // interface when that stands still for some seconds (8 on v643, with a screenshot), and the computer lost its display. So a clock of its own asks too.
+    private struct Beat {var asks = false, ticked = 0.0, quiet = false}
+    @ObservationIgnored private let beat = OSAllocatedUnfairLock(initialState: Beat())
+    @ObservationIgnored private var clock: DispatchSourceTimer?
+    private func watch() {
+        for name in [UIScene.didEnterBackgroundNotification, UIScene.willEnterForegroundNotification, UIScene.didDisconnectNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) {say("\($0.name.rawValue)")}
+        }
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated)), beat = beat
+        t.schedule(deadline: .now(), repeating: 0.5)
+        t.setEventHandler {
+            let now = CACurrentMediaTime(), (asks, gap, told) = beat.withLock {(b: inout Beat) -> (Bool, Double, Bool) in
+                let gap = now - b.ticked, quiet = b.asks && gap > 1, told = quiet != b.quiet
+                b.quiet = quiet
+                return (b.asks, gap, told)
+            }
+            if told {say(gap > 1 ? "no display tick for \(String(format: "%.1f", gap)) s, asks all the same" : "the display ticks again")}
+            guard asks else {return}
+            var view = AxrpuckDpInView(), size = MemoryLayout<AxrpuckDpInView>.size
+            _ = sysctlbyname("kern.axrpuck_dpin", &view, &size, nil, 0)
+        }
+        t.resume()
+        clock = t
+    }
+
+    // In the background, which can be another app's doing, the input stays on for a while without pictures being drawn. A window that is closed for
+    // good says so itself (onDisappear), and an app that is stopped asks no more.
+    @ObservationIgnored private var leaving: Task<Void, Never>?
+    @ObservationIgnored private var permit = UIBackgroundTaskIdentifier.invalid
+    func background() {
+        guard link != nil, leaving == nil else {return}
+        say("in the background; the input stays on for now")
+        permit = UIApplication.shared.beginBackgroundTask {[weak self] in self?.run(false)}
+        leaving = Task {[weak self] in
+            if (try? await Task.sleep(for: .seconds(25))) != nil {self?.run(false)}
+        }
+    }
+    private func stay() {
+        leaving?.cancel()
+        leaving = nil
+        if permit != .invalid {UIApplication.shared.endBackgroundTask(permit); permit = .invalid}
     }
 
     func run(_ on: Bool) {
+        defer {stay()}
         if on == (link != nil) {return}
+        beat.withLock {$0.asks = on; $0.ticked = CACurrentMediaTime(); $0.quiet = false}
         say(on ? "asks for pictures" : "asks no more")
         if on {
             let l = CADisplayLink(target: self, selector: #selector(tick))
@@ -81,6 +129,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
     }
 
     @objc private func tick() {
+        beat.withLock {$0.ticked = CACurrentMediaTime()}
         var view = AxrpuckDpInView(), size = MemoryLayout<AxrpuckDpInView>.size
         if sysctlbyname("kern.axrpuck_dpin", &view, &size, nil, 0) != 0 {return set(.unavailable(errno))}
         guard view.magic == UInt32(AXRPUCK_DPIN_MAGIC), Int(view.bytes) == size, size >= Int(AXRPUCK_DPIN_VIEW_OLD), Int(view.row_bytes) == rowBytes else {return set(.unavailable(0))}
@@ -278,7 +327,7 @@ struct ContentView: View {
             guard controls, !controlling, feed.state == .runs, (try? await Task.sleep(for: .seconds(8))) != nil else {return}
             withAnimation {controls = false}
         }
-        .onChange(of: phase, initial: true) {_, now in feed.run(now != .background)}
+        .onChange(of: phase, initial: true) {_, now in if now == .background {feed.background()} else {feed.run(true)}}
         .onDisappear {feed.run(false)}
     }
 }
