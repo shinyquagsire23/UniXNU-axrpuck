@@ -569,9 +569,10 @@ void connectTo(const std::string &address, const std::string &interface) {
 }  // namespace
 
 // One of visionOS's own preferences, for the user its interface runs as.
-void prefer(CFStringRef domain, CFStringRef key, int number) {
+void prefer(CFStringRef domain, CFStringRef key, double number) {
     const CFStringRef user = CFSTR("mobile");
-    CFPreferencesSetValue(key, (__bridge CFNumberRef)@(number), domain, user, kCFPreferencesAnyHost);
+    NSNumber *const is = number == int(number) ? @(int(number)) : @(number);
+    CFPreferencesSetValue(key, (__bridge CFNumberRef)is, domain, user, kCFPreferencesAnyHost);
     const bool kept = CFPreferencesSynchronize(domain, user, kCFPreferencesAnyHost);
     id value = CFBridgingRelease(CFPreferencesCopyValue(key, domain, user, kCFPreferencesAnyHost));
     say("preference %s: %s, %s", ((__bridge NSString *)key).UTF8String, kept ? "set" : "refused", [value description].UTF8String ?: "none");
@@ -605,6 +606,9 @@ void setPreferences() {
     // wrong. RealityKeyboard reads this for every text field; an app's own field keeps its dots.
     prefer(CFSTR("com.apple.RealityKeyboard"), CFSTR("ShouldRedactSecureCharacters"), 0);
     prefer(kCFPreferencesAnyApplication, CFSTR("ShouldRedactSecureCharacters"), 0);
+    // The hand menu's button for Control Center takes a pinch of up to 0.1 s for a tap; a longer one holds it, for the volume. Apple's trackers see
+    // a pinch end sooner than ours: nearly every one was too long, and only dropped pictures made some short enough. Home has 0.4 s.
+    prefer(CFSTR("com.apple.RealityHUD"), CFSTR("HandUIStatusButtonTapGestureDuration"), 0.5);
 }
 // Does the keychain keep an item over a restart? wifid keeps the networks' passwords there, some of them in the system keychain. A made-up
 // item is looked for, then stored if it is missing.

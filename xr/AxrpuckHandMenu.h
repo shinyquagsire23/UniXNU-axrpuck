@@ -42,6 +42,12 @@ static int vp_hand_menu_step(vp_hand_menu_t *m, bool tracked, bool pinched, bool
     if (++m->lost > (near && look > 0.85f ? 36 : 12)) *m = (vp_hand_menu_t){ 0 };     /* half a second for turning it over */
     return m->state;
 }
+/* Whether visionOS is told that this hand's fingers are VP_MENU_ASIDE lower than they are, in the lap. Home hangs a few centimetres beside the
+ * fingertips: for visionOS they touched it, and the pinch that should press it from afar was cancelled as a direct one. No hand touches its own menu.
+ * (Further away instead of lower is no way out: that is a finger pushed through the button.) Not with the back of the hand up, which is also how one
+ * types. A pinch ends where it began: a jump in between would be a drag. */
+#define VP_MENU_ASIDE 0.5f
+static bool vp_hand_menu_aside(bool aside, int state, bool pinched) { return pinched ? aside : state == VP_MENU_PALM; }
 /* Where the menu hangs and how it is turned, as in Apple's own input session (nis::MauiAnchorPose::update_anchor_pose and its defaults in
  * 24N124): from the index finger's knuckle, in the hand's own axes and for a finger of 10 cm; beside the fingertips for an open palm, above
  * the knuckles for the back of the hand. It faces the head; its top is where the fingers point. angle: between palm and head, degrees. */
@@ -77,7 +83,7 @@ static simd_float4 vp_turn_towards(simd_float4 q, simd_float3 from, simd_float3 
     return (simd_float4){ r[0], r[1], r[2], r[3] };
 }
 
-static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int press[2], deaf[2]; bool down[2], ignored[2]; simd_float3 palm[2], speed[2]; } s_menu;
+static struct { id handler; bool tried; int told; vp_hand_menu_t hand[2]; simd_float4x4 place[2]; int aims; simd_float3 aim; int press[2], deaf[2]; bool down[2], ignored[2], aside[2]; simd_float3 palm[2], speed[2]; } s_menu;
 
 static bool vp_peek(uint64_t at, void *out, size_t size) {
     vm_size_t got = 0;
@@ -177,7 +183,7 @@ static void vp_hand_menu(id driver, simd_float4 base, const float head_q[4], con
 }
 
 /* A pinch while the menu is there, and meant for it, presses it, wherever the fingers are (Apple: mauiInputRayOverride). So the gaze goes to the
- * menu first, and the pinch is told when it has arrived there. Not before: the menu turns away under a resting gaze. How long the fingers really
+ * menu first, and the pinch is told when it has arrived there. Not before: the menu turns away under a resting gaze (vp_menu_beside). How long the fingers really
  * touch, a tenth of a second for many, must not matter: with two pictures for the gaze and the rest for the pinch, Control Center mostly missed
  * its press and wanted dropped pictures (user, 2026-12-30). So a press takes its course: AIM pictures of gaze, then HOLD of pinch, or more. */
 static bool vp_hand_menu_pinch(int h, bool pinched) {
@@ -216,13 +222,34 @@ static bool vp_hand_menu_pinch(int h, bool pinched) {
 typedef struct { uint64_t unused[2]; simd_float4 place, turn; uint64_t rest[2]; } vp_gaze_state_t;
 _Static_assert(sizeof(vp_gaze_state_t) == 64, "24N124");
 static struct { void (*orig)(id, SEL, id, id); void (*get)(void *, vp_gaze_state_t *); void (*set)(void *, const vp_gaze_state_t *); ptrdiff_t provider; } s_gaze;
+/* Where the gaze goes instead of the menu it rests on, or false if it does not. The menu turns its edge to a gaze that rests on it, and what is
+ * behind it gets the press: one who looked at Control Center's button before pinching never hit it, one who looked past it did (2026-12-31).
+ * So such a gaze waits VP_MENU_BESIDE above it, and only a press (aims) goes there. */
+#define VP_MENU_BESIDE 0.14f            /* radians, 5 cm at arm's length */
+static bool vp_menu_beside(const simd_float4x4 *place, simd_float3 eye, simd_float3 ahead, simd_float3 *aim) {
+    const simd_float3 to = place->columns[3].xyz - eye;
+    const float away = simd_length(to);
+    if (away < 0.05f || simd_dot(ahead, to / away) < cosf(VP_MENU_BESIDE)) return false;
+    *aim = place->columns[3].xyz + away * tanf(VP_MENU_BESIDE) * place->columns[1].xyz;
+    return true;
+}
 static void vp_hook_gaze(id self, SEL _cmd, id headset, id frame) {
     s_gaze.orig(self, _cmd, headset, frame);
-    void *const provider = s_menu.aims ? *(void **)((char *)(void *)self + s_gaze.provider) : NULL;
+    const bool shown = s_menu.hand[0].state != VP_MENU_AWAY || s_menu.hand[1].state != VP_MENU_AWAY;
+    void *const provider = s_menu.aims || shown ? *(void **)((char *)(void *)self + s_gaze.provider) : NULL;
     if (!provider) return;
     vp_gaze_state_t state;
     s_gaze.get(provider, &state);
-    const simd_float3 to = s_menu.aim - state.place.xyz;
+    simd_float3 aim = s_menu.aim;
+    if (!s_menu.aims) {
+        const float now[4] = { state.turn.x, state.turn.y, state.turn.z, state.turn.w };
+        const simd_float3 looks = vp_turn(now, (simd_float3){ 0, 0, -1 });
+        bool beside = false;
+        for (int h = 0; h < 2 && !beside; h++)
+            beside = s_menu.hand[h].state != VP_MENU_AWAY && vp_menu_beside(&s_menu.place[h], state.place.xyz, looks, &aim);
+        if (!beside) return;
+    }
+    const simd_float3 to = aim - state.place.xyz;
     const float q[4] = { state.turn.x, state.turn.y, state.turn.z, state.turn.w };
     const simd_float3 ahead = vp_turn(q, (simd_float3){ 0, 0, -1 });
     if (simd_length(to) < 0.05f || simd_dot(ahead, simd_normalize(to)) < 0.5f) return;

@@ -198,6 +198,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "Display Input asks from a clock of its own, not only from the display's ticks: at three drops of 2026-12-30 the interface had stood still for 3.4 to 7.9 s, longer than the 3 s after which the driver switches off. On v655 with a Mac: a made-up standstill of 6 s keeps the picture; closing with the X switches off after 25 s, opening again before that keeps it; ending the app switches off." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "Reports of type 3 make the port a controller while a console shows its picture, until three seconds after the last." },
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "A press of the hand menu takes its course, 6 pictures of gaze and 8 of pinch, and only counts for an open palm at rest in view (xr/tests)." },
+  { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "A gaze resting on the hand menu waits just above it until a press, and with the palm open visionOS is told of the fingers half a metre lower. Before, the button turned away from whoever looked at it, and Home took the fingertips beside it for a touch and cancelled the pinch. With a simulated hand and the buttons in the line of sight: none of 8 presses of Control Center on v665, all 7 of it and all 6 of Home on v671." },
 ]
 
 [[area]]
@@ -392,6 +393,8 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "On v662 the trackpad of a DualSense moves the Joy-Con's pointer, but its face buttons still went to visionOS; the view on top of the picture claims the gamepad now, and Info.plist says that the app takes one. Not confirmed yet." },
   { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v662 a DualSense plays the Joy-Con, the Pro Controller and the GameCube controller on a Switch 2: buttons, sticks, trackpad as the mouse, analog triggers (user, 2026-12-31)." },
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "On v662 (user, 2026-12-31): the app's screenshot of the DisplayPort input works, and passwords are shown while typed; the bar has only Home, screenshot and C for a console now." },
+  { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "HandUIStatusButtonTapGestureDuration is 0.5 s. RealityHUD's own 0.1 s made nearly every pinch of Control Center's button a hold, for the volume; dropped pictures made some short enough. On v671 pinches of 0.13 and 0.3 s both open and close it." },
+  { kind = "source", reference = "userspace/hands/tests/hands_madeup.cpp", result = "GAZED=1 with MENU=3 holds the hand menu's buttons where the head looks, as a wearer does. Without it the fault did not show." },
 ]
 
 [[area]]

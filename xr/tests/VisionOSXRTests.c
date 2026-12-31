@@ -1569,6 +1569,16 @@ static void test_hand_menu(void) {
     k = (axrpuck_knuckles_hand_t){ .wrist = { 0, -0.09f, -0.4f }, .index = { -0.03f, 0, -0.4f }, .little = { 0.03f, 0, -0.4f }, .finger = 0.1f };
     assert(simd_distance(vp_hand_menu_place(&k, false, 5, (simd_float3){ 0 }).columns[3].xyz, (simd_float3){ -0.08f, 0.065f, -0.34f }) < 1e-5f);
     assert(simd_distance(vp_hand_menu_place(&k, true, 180, (simd_float3){ 0 }).columns[3].xyz, (simd_float3){ -0.0675f, 0.07f, -0.47f }) < 1e-5f);
+    /* a gaze that rests on the menu waits above it, one that looks elsewhere stays; the way back to the menu is a press */
+    const simd_float4x4 menu = vp_hand_menu_place(&k, true, 180, (simd_float3){ 0 });
+    const simd_float3 on = simd_normalize(menu.columns[3].xyz);
+    simd_float3 aim;
+    assert(vp_menu_beside(&menu, (simd_float3){ 0 }, on, &aim));
+    assert(fabsf(acosf(simd_dot(simd_normalize(aim), on)) - VP_MENU_BESIDE) < 1e-3f && simd_dot(aim - menu.columns[3].xyz, menu.columns[1].xyz) > 0.05f);
+    assert(!vp_menu_beside(&menu, (simd_float3){ 0 }, simd_normalize(menu.columns[3].xyz + 0.2f * menu.columns[0].xyz), &aim));
+    /* the hand does not touch its own menu, and nothing jumps while it pinches */
+    assert(vp_hand_menu_aside(false, VP_MENU_PALM, false) && !vp_hand_menu_aside(false, VP_MENU_PALM, true));
+    assert(vp_hand_menu_aside(true, VP_MENU_AWAY, true) && !vp_hand_menu_aside(true, VP_MENU_AWAY, false) && !vp_hand_menu_aside(true, VP_MENU_BACK, false));
     const simd_float4x4 calm = vp_hand_menu_calm(at, at);
     assert(simd_almost_equal_elements(calm, at, 1e-5f));
     /* The gaze turns onto its target. */
