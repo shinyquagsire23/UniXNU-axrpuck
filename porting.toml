@@ -395,6 +395,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "On v662 (user, 2026-12-31): the app's screenshot of the DisplayPort input works, and passwords are shown while typed; the bar has only Home, screenshot and C for a console now." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "HandUIStatusButtonTapGestureDuration is 0.5 s. RealityHUD's own 0.1 s made nearly every pinch of Control Center's button a hold, for the volume; dropped pictures made some short enough. On v671 pinches of 0.13 and 0.3 s both open and close it." },
   { kind = "source", reference = "userspace/hands/tests/hands_madeup.cpp", result = "GAZED=1 with MENU=3 holds the hand menu's buttons where the head looks, as a wearer does. Without it the fault did not show." },
+  { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "The view that takes a keyboard's keys says it is a text field being edited. Full Keyboard Access keeps Space and Tab from any other view: in a test app with three kinds of view (v672) both were missing in a plain one and in one with UIKeyInput alone, and all keys came with the traits. Not yet tried with a computer on the port." },
 ]
 
 [[area]]

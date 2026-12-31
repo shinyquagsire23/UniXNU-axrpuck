@@ -111,10 +111,18 @@ import UIKit
     }()
 }
 
-// A keyboard with keys of its own: they go on as they are.
-class KeyView: UIView {
+// A keyboard with keys of its own: they go on as they are. visionOS's Full Keyboard Access keeps Space and Tab for itself, to press buttons and to go
+// from one to the next, unless one types into a text field. So this is one, with nothing to put up in place of the keys.
+class KeyView: UIView, UIKeyInput {
     var remote: Remote?
     override var canBecomeFirstResponder: Bool {true}
+    private let nothing = UIView(frame: .zero)
+    override var inputView: UIView? {nothing}
+    var hasText: Bool {true}
+    func insertText(_ text: String) {}                 // the keys have gone already
+    func deleteBackward() {}
+    override var isAccessibilityElement: Bool {get {true} set {}}
+    override var accessibilityTraits: UIAccessibilityTraits {get {UIAccessibilityTraits(rawValue: 0x40000 | 0x200000)} set {}}     // a text field, edited
     private func pass(_ presses: Set<UIPress>, _ down: Bool) -> Bool {
         let keys = presses.compactMap {$0.key?.keyCode.rawValue}
         for k in keys {remote?.key(k, down)}
@@ -125,16 +133,16 @@ class KeyView: UIView {
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {if !pass(presses, false) {super.pressesCancelled(presses, with: event)}}
 }
 // visionOS's own keyboard: it gives letters.
-final class TextView: KeyView, UIKeyInput {
+final class TextView: KeyView {
     var ended: (() -> Void)?
-    var hasText: Bool {true}
+    override var inputView: UIView? {nil}
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
     var spellCheckingType: UITextSpellCheckingType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
-    func insertText(_ text: String) {remote?.type(text)}
-    func deleteBackward() {remote?.tap(0x2a)}
+    override func insertText(_ text: String) {remote?.type(text)}
+    override func deleteBackward() {remote?.tap(0x2a)}
     override func resignFirstResponder() -> Bool {
         let done = super.resignFirstResponder()
         if done {ended?()}
