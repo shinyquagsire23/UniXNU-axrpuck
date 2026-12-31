@@ -1539,21 +1539,21 @@ static void test_frames(void) {
 
 static void test_hand_menu(void) {
     vp_hand_menu_t m = { 0 };
-    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, -0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);   /* the back alone: no menu */
-    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.80f, 0.4f) == VP_MENU_AWAY);    /* not looked at */
-    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);     /* busy pinching */
-    for (int i = 0; i < VP_MENU_WAIT - 1; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
-    assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
-    for (int i = 0; i < VP_MENU_SEEN - 1; i++) assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
-    assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);                                   /* a pinch for something else */
-    assert(vp_hand_menu_step(&m, true, true, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
-    for (int i = 0; i < VP_MENU_WAIT + VP_MENU_SEEN; i++) vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f);
-    for (int i = 0; i < 50; i++) assert(vp_hand_menu_step(&m, true, true, 0.0f, 0.5f, 0.4f) == VP_MENU_PALM);       /* a pinch keeps it */
-    for (int i = 0; i < 20; i++) assert(vp_hand_menu_step(&m, true, false, 0.0f, 0.99f, 0.4f) == VP_MENU_PALM);     /* turning over */
-    assert(vp_hand_menu_step(&m, true, false, -0.9f, 0.99f, 0.4f) == VP_MENU_BACK);
-    assert(vp_hand_menu_step(&m, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
-    for (int i = 0; i < 12; i++) assert(vp_hand_menu_step(&m, false, false, 0, 0, 0) == VP_MENU_PALM);
-    assert(vp_hand_menu_step(&m, false, false, 0, 0, 0) == VP_MENU_AWAY);
+    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, false, -0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);   /* the back alone: no menu */
+    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, false, false, 0.9f, 0.80f, 0.4f) == VP_MENU_AWAY);    /* not looked at */
+    for (int i = 0; i < 100; i++) assert(vp_hand_menu_step(&m, true, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);     /* busy pinching */
+    for (int i = 0; i < VP_MENU_WAIT - 1; i++) assert(vp_hand_menu_step(&m, true, false, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
+    assert(vp_hand_menu_step(&m, true, false, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    for (int i = 0; i < VP_MENU_SEEN - 1; i++) assert(vp_hand_menu_step(&m, true, false, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    assert(vp_hand_menu_step(&m, true, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);                                   /* a pinch for something else */
+    assert(vp_hand_menu_step(&m, true, true, false, 0.9f, 0.99f, 0.4f) == VP_MENU_AWAY);
+    for (int i = 0; i < VP_MENU_WAIT + VP_MENU_SEEN; i++) vp_hand_menu_step(&m, true, false, false, 0.9f, 0.99f, 0.4f);
+    for (int i = 0; i < 50; i++) assert(vp_hand_menu_step(&m, true, true, true, 0.0f, 0.5f, 0.4f) == VP_MENU_PALM);  /* a press keeps it */
+    for (int i = 0; i < 20; i++) assert(vp_hand_menu_step(&m, true, false, false, 0.0f, 0.99f, 0.4f) == VP_MENU_PALM);     /* turning over */
+    assert(vp_hand_menu_step(&m, true, false, false, -0.9f, 0.99f, 0.4f) == VP_MENU_BACK);
+    assert(vp_hand_menu_step(&m, true, false, false, 0.9f, 0.99f, 0.4f) == VP_MENU_PALM);
+    for (int i = 0; i < 12; i++) assert(vp_hand_menu_step(&m, false, false, false, 0, 0, 0) == VP_MENU_PALM);
+    assert(vp_hand_menu_step(&m, false, false, false, 0, 0, 0) == VP_MENU_AWAY);
     /* A palm held up before the face: turned a quarter about x, its -Y points back at the head. */
     const float up[4] = { -0.70710678f, 0, 0, 0.70710678f };
     const simd_float3 n = vp_turn(up, (simd_float3){ 0, -1, 0 });
@@ -1576,19 +1576,32 @@ static void test_hand_menu(void) {
     const simd_float4 turned = vp_turn_towards((simd_float4){ 0, 0, 0, 1 }, (simd_float3){ 0, 0, -1 }, want);
     const float tq[4] = { turned.x, turned.y, turned.z, turned.w };
     assert(simd_distance(vp_turn(tq, (simd_float3){ 0, 0, -1 }), want) < 1e-5f);
-    /* A pinch counts at once without the menu, and in the third picture with it. */
+    /* A pinch counts at once without the menu, and with a menu that it is not meant for. */
+    const vp_hand_menu_t good = { .state = VP_MENU_PALM, .shown = VP_MENU_SEEN, .facing = 0.9f, .look = 0.98f, .moves = 0.05f };
+    vp_hand_menu_t *const hand = &s_menu.hand[1];
     assert(vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
-    s_menu.hand[1].state = VP_MENU_PALM;
-    assert(!vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false));
-    /* That was a press that did not count as one: the menu had only just come. This one does, and fingers that touch again right after it do not. */
-    s_menu.hand[1].shown = VP_MENU_SEEN;
-    for (int i = 0; i < 20; i++) assert(vp_hand_menu_pinch(1, true) == (i >= 2));
-    for (int i = 0; i < 4; i++) assert(!vp_hand_menu_pinch(1, false));
-    for (int i = 0; i < 100; i++) assert(!vp_hand_menu_pinch(1, true));         /* however long */
-    assert(!vp_hand_menu_pinch(1, false) && !vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true));
-    assert(!vp_hand_menu_pinch(0, false) && vp_hand_menu_pinch(0, true) && !vp_hand_menu_pinch(0, false));      /* the other hand hears */
-    s_menu.hand[1] = (vp_hand_menu_t){ 0 };
-    for (int i = 0; i < VP_MENU_DEAF; i++) assert(!vp_hand_menu_pinch(1, false));
+    for (int i = 0; i < 4; i++) {
+        *hand = good;
+        if (i == 0) hand->shown--;
+        if (i == 1) hand->look = 0.9f;
+        if (i == 2) hand->facing = 0.5f;
+        if (i == 3) hand->moves = 0.5f;
+        assert(!vp_hand_menu_meant(hand) && vp_hand_menu_pinch(1, true) && vp_hand_menu_pinch(1, true) && !vp_hand_menu_pinch(1, false) && !s_menu.press[1]);
+    }
+    /* A press takes its course, however short the pinch: the gaze first, then the pinch. Fingers that touch again right after it do not count. */
+    for (int back = 0; back < 2; back++) {
+        *hand = good;
+        if (back) { hand->state = VP_MENU_BACK; hand->facing = -0.9f; }
+        for (int i = 0; i < VP_MENU_AIM + VP_MENU_HOLD; i++) assert(vp_hand_menu_pinch(1, i < 3) == (i >= VP_MENU_AIM));
+        for (int i = 0; i < 4; i++) assert(!vp_hand_menu_pinch(1, false));
+        for (int i = 0; i < 100; i++) assert(!vp_hand_menu_pinch(1, true));     /* however long */
+        assert(!vp_hand_menu_pinch(1, false));
+        for (int i = 0; i < 60; i++) assert(vp_hand_menu_pinch(1, true) == (i >= VP_MENU_AIM));                 /* a long one lasts */
+        assert(!vp_hand_menu_pinch(1, false));
+        assert(!vp_hand_menu_pinch(0, false) && vp_hand_menu_pinch(0, true) && !vp_hand_menu_pinch(0, false));  /* the other hand hears */
+        for (int i = 0; i < VP_MENU_DEAF; i++) assert(!vp_hand_menu_pinch(1, false));
+    }
+    *hand = (vp_hand_menu_t){ 0 };
     /* backboardd's lines: in order, none twice, and the oldest go when there are too many. */
     static vp_news_t news;
     uint32_t seen = 0;

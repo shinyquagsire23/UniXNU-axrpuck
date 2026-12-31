@@ -2430,7 +2430,9 @@ static void vp_update_simulated_hands(id driver) {
                        vphone_openxr_pos_valid(hd->palm_pos);
 
         followed[h] = tracked;
-        if (!vp_hand_menu_pinch((int)h, tracked && (hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u)) {
+        if (vp_hand_menu_pinch((int)h, tracked && (hd->flags & VPHONE_OPENXR_HAND_FLAG_PINCHED) != 0u)) {
+            told.flags |= VPHONE_OPENXR_HAND_FLAG_PINCHED;                      /* a press goes on after the fingers let go */
+        } else {
             told.flags &= ~VPHONE_OPENXR_HAND_FLAG_PINCHED;
         }
         if (tracked) {
