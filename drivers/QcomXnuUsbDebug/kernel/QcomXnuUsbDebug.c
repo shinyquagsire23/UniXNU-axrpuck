@@ -7,6 +7,7 @@
 #include "QcomUsbControl.h"
 #include "QcomUsbScreenshot.h"
 #include "../usb/Dwc3.h"
+#include "../usb/MicRing.h"
 #include "../soc/QcomUsbQualify.h"
 #include "../soc/QcomUsbDmaDomain.h"
 #include <machine/machine_routines.h>
@@ -1158,6 +1159,17 @@ int qcom_usb_debug_hid_send(const void *report, size_t bytes)
     __atomic_store_n(&hid_head, head + 1u, __ATOMIC_RELEASE);
     return 1;
 }
+/* The microphone: sound from one caller to the poll. */
+static struct mic_ring mic_sound;
+static volatile uint32_t mic_state;
+static uint32_t mic_heard;
+static uint64_t mic_heard_at;
+static void mic_take(void *cookie, int16_t *out) { mic_ring_take(cookie, out); }
+int qcom_usb_debug_mic_state(void) { return (int)__atomic_load_n(&mic_state, __ATOMIC_ACQUIRE); }
+void qcom_usb_debug_mic_send(const int16_t *samples, size_t count)
+{
+    if (samples && count && count <= MIC_RING_SAMPLES / 4u) mic_ring_put(&mic_sound, samples, (uint32_t)count);
+}
 static void hid_owned(void)
 {
     const uint32_t head = __atomic_load_n(&hid_head, __ATOMIC_ACQUIRE), tail = hid_tail, at = tail % HID_QUEUE;
@@ -1165,6 +1177,22 @@ static void hid_owned(void)
     dwc3_hid_offer(native.core, (int)__atomic_load_n(&hid_offered, __ATOMIC_ACQUIRE));
     state = dwc3_hid_state(native.core);
     __atomic_store_n(&hid_state, (uint32_t)state, __ATOMIC_RELEASE);
+    {
+        uint32_t counts[3], now;
+        dwc3_mic_source(native.core, mic_take, &mic_sound);
+        now = (uint32_t)dwc3_mic_state(native.core, counts);
+        if (now != mic_state) {
+            if (now == 2u) link_line("the host records, starts so far", counts[1], 0);
+            else if (mic_state == 2u) { link_line("the host records no more, pieces", counts[0], 0); link_line("milliseconds missed", counts[2], 0); link_line("times without sound", mic_sound.dry, 0); }
+            else if (now == ~0u && hid_offered) link_line("no room for a microphone", 0, 0);
+            __atomic_store_n(&mic_state, now, __ATOMIC_RELEASE);
+        }
+        /* The game controller has something in its socket while somebody sends sound: a microphone without ears, so that a console goes on playing
+         * over the cable (bits of its report: Pad2.h; that a console reads them so is not proven). */
+        now = __atomic_load_n(&mic_sound.written, __ATOMIC_ACQUIRE);
+        if (now != mic_heard) { mic_heard = now; mic_heard_at = counter(); }
+        dwc3_pad_headset(native.core, mic_heard_at && counter() - mic_heard_at < native.status.counter_frequency ? 3u : 0u);
+    }
     if (!state) __atomic_store_n(&hid_tail, head, __ATOMIC_RELEASE);
     else if (state == 2 && head != tail) {
         (void)dwc3_hid_send(native.core, hid_queue[at].report, hid_queue[at].bytes);

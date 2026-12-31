@@ -168,6 +168,15 @@ int dwc3_hid_state(const struct dwc3 *dev);
 /* Copies the report. Returns 0, -1 not ready or a bad length, -4 controller command failure. */
 int dwc3_hid_send(struct dwc3 *dev, const void *report, size_t bytes);
 
+/* Optional microphone (USB Audio 1.0, interfaces 4 and 5, isochronous EP 0x85): 48 kHz, 16 bit, one channel. It comes and goes with the mouse and
+ * keyboard, on a controller with a sixth IN endpoint and its TX FIFO. take is called from dwc3_poll while a host records, for DWC3_MIC_PIECE
+ * samples (4 ms) each time; without it the host hears silence. The caller has to poll every 12 ms at least.
+ * dwc3_mic_state: -1 the controller has no room for it, 0 not part of the connection, 1 there, 2 a host records; counts: pieces sent, starts of the
+ * stream, milliseconds that the controller missed. */
+#define DWC3_MIC_PIECE 192u
+void dwc3_mic_source(struct dwc3 *dev, void (*take)(void *cookie, int16_t *samples), void *cookie);
+int dwc3_mic_state(const struct dwc3 *dev, uint32_t counts[3]);
+
 /* A Switch 2 controller (Pad2.h) in place of the whole composite device, for a console; full speed only. dwc3_pad chooses the kind (0: the device
  * this was before) between dwc3_soft_disconnect and dwc3_reinit(dev, full_speed), and fails when the controller cannot. While it is on, dwc3_ready
  * and the vendor function say no, and what is queued for the console port waits.
@@ -177,6 +186,9 @@ int dwc3_hid_send(struct dwc3 *dev, const void *report, size_t bytes);
 int dwc3_pad(struct dwc3 *dev, unsigned kind);
 int dwc3_pad_state(const struct dwc3 *dev, uint32_t counts[3]);
 const uint8_t *dwc3_pad_question(const struct dwc3 *dev);
+/* The Pro Controller has a socket for a headset, on a controller whose third IN FIFO is large enough. state: 0 empty; bits: 1 something is in it, 2 with a
+ * microphone, 4 for the ears. What the console records comes from dwc3_mic_source and shows in dwc3_mic_state; what it plays there is lost. */
+void dwc3_pad_headset(struct dwc3 *dev, unsigned state);
 int dwc3_pad_input(struct dwc3 *dev, const uint8_t report[DWC3_PAD_INPUT_BYTES]);
 
 /* Descriptor view for host conformance tests and the firmware USB backend.

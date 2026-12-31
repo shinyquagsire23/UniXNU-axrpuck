@@ -135,13 +135,13 @@ int main(void)
     assert(pad2_setup(PAD2_PRO, s, reply, &n) && !n);
     bytes("8006000100001200", s);
     assert(!pad2_setup(PAD2_PRO, s, reply, &n));
-    for (unsigned k = 1; k <= 3; k++) {
+    for (unsigned k = 1; k <= 4; k++) {
         const uint8_t *d = pad2_descriptor(k, 2, 0, reply, &n), *h;
         size_t at = 0, m;
-        assert(n == 64 && d[2] == 64);
+        assert(n == (k == PAD2_PRO ? 252u : 64u) && d[2] == n && d[4] == (k == PAD2_PRO ? 5 : 2));
         while (at < n) { assert(d[at]); at += d[at]; }
         assert(at == n);
-        h = pad2_hid_report(k, &m);
+        h = pad2_hid_report(k == PAD2_PRO_MUTE ? PAD2_PRO : k, &m);
         assert(d[9 + 9 + 7] == m && h[0] == 5 && h[m - 1] == 0xc0);
         for (unsigned i = 0; i <= 6; i++) assert(pad2_descriptor(k, 3, i, reply, &n) && n >= 4 && n <= 64);
         assert(!pad2_descriptor(k, 3, 7, reply, &n) && !pad2_descriptor(k, 6, 0, reply, &n));

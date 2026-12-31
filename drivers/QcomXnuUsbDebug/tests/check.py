@@ -49,6 +49,10 @@ def main():
     exe = out / 'generic-hid'
     run([host, *base, ROOT / 'tests/test_hid.c', ROOT / 'usb/Dwc3.c', '-o', exe])
     checks['generic-hid'] = run([exe])
+    # The optional microphone: descriptors, the isochronous ring, and the sound ring between two clocks.
+    exe = out / 'generic-mic'
+    run([host, *base, ROOT / 'tests/test_mic.c', ROOT / 'usb/Dwc3.c', '-lm', '-o', exe])
+    checks['generic-mic'] = run([exe])
     # The game controller for a console: its protocol against recordings, and the device on the bus.
     exe = out / 'generic-pad2'
     run([host, *base, ROOT / 'tests/test_pad2.c', '-o', exe])

@@ -26,7 +26,7 @@ static void write32(void *c, uint32_t reg, uint32_t value)
     }
     if (reg >= DWC3_DEPCMD(0) && reg <= DWC3_DEPCMD(9) && (reg & 15) == 12) {
         unsigned ep = (reg - DWC3_DEPCMD(0)) / 16, cmd = value & 15;
-        assert(ep != 8 && (pad ? ep < 6 : ep != 2));
+        assert(ep != 8 && (pad ? ep < 6 || (pad == 2 && ep == 7) : ep != 2));
         commands[ep][cmd]++;
         regs[reg / 4] = cmd;
         if (cmd == DWC3_DEPCMD_SETEPCONFIG && ep == 9) assert(((regs[DWC3_DEPCMDPAR0(9) / 4] >> 17) & 15) == 4);
@@ -108,6 +108,7 @@ static void question(const uint8_t *q, unsigned n)
     memcpy(dma + (eptrb(4)->bpl - dma_bus), q, n);
     complete(4, 64 - n, 0);
 }
+static void tone(void *c, int16_t *out) { (void)c; for (unsigned i = 0; i < DWC3_MIC_PIECE; i++) out[i] = (int16_t)i; }
 int main(void)
 {
     static const uint8_t start[16] = {3, 0x91, 0, 13, 0, 8, 0, 0, 1}, unknown[8] = {0x7f, 0x91, 0, 1};
@@ -153,6 +154,25 @@ int main(void)
     /* Unplugged and plugged: from the beginning. */
     connect(); assert(dwc3_pad_state(dev, 0) == 1);
     restart(2); connect(); setup(0x80, 6, 0x100, 0, 18); assert(answer() == 18 && r[10] == 0x69);
+    /* Its headset: five interfaces, the microphone's sound twice over (one channel here, two there), and mute and volume. */
+    setup(0x80, 6, 0x200, 0, 255); assert(answer() == 252 && r[2] == 252 && r[4] == 5);
+    setup(0, 9, 1, 0, 0); status_in();
+    assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x3f && dwc3_mic_state(dev, 0) == 1);
+    setup(1, 11, 1, 3, 0); status_in(); assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x3f);
+    dwc3_mic_source(dev, tone, 0);
+    setup(1, 11, 1, 4, 0); status_in(); dwc3_poll(dev, 32);
+    assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0xbf && dwc3_mic_state(dev, 0) == 2);
+    setup(0x81, 10, 0, 4, 1); assert(answer() == 1 && r[0] == 1);
+    setup(0xa1, 0x81, 0x100, 0x502, 1); assert(answer() == 1 && !r[0]);
+    setup(0xa1, 0x82, 0x200, 0x502, 2); assert(answer() == 2 && !r[0] && r[1] == 0xc4);
+    setup(0xa1, 0x84, 0x200, 0x202, 2); assert(answer() == 2 && !r[0] && r[1] == 1);
+    setup(1, 11, 0, 4, 0); status_in(); assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x3f && dwc3_mic_state(dev, 0) == 1);
+    /* What is in the socket is in the reports, and stays there when the buttons change. */
+    question(start, 16); dwc3_poll(dev, 32);
+    dwc3_pad_headset(dev, 7);
+    in[1] = 2; assert(dwc3_pad_input(dev, in) == 2);
+    complete(3, 0, 0); dwc3_poll(dev, 32);
+    assert((dma[eptrb(3)->bpl - dma_bus + 14] & 7) == 7 && dma[eptrb(3)->bpl - dma_bus] == 9);
     /* And back: the composite device, all of it. */
     restart(0); connect();
     const uint8_t *c = dwc3_descriptor(dev, 2, 0, 0, &n);

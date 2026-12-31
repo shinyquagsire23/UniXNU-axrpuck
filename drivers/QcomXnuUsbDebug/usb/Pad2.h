@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { PAD2_NONE = 0, PAD2_JOYCON_R = 1, PAD2_PRO = 2, PAD2_GC = 3 };
+enum { PAD2_NONE = 0, PAD2_JOYCON_R = 1, PAD2_PRO = 2, PAD2_GC = 3, PAD2_PRO_MUTE = 4 /* for pad2_descriptor: the Pro Controller without its sound */ };
 enum { PAD2_BYTES = 64, PAD2_REPLY_MAX = 80, PAD2_INPUT_BYTES = 19 };
 /* What the player does. buttons as in the controllers' own reports, right half, left half, middle:
  *   0: B 1, A 2, Y 4, X 8, R 0x10, ZR 0x20, Plus 0x40, right stick 0x80
@@ -37,6 +37,7 @@ enum { PAD2_BYTES = 64, PAD2_REPLY_MAX = 80, PAD2_INPUT_BYTES = 19 };
 #define PAD2_REST 8000u                                                 /* ms */
 struct pad2_input { uint8_t buttons[3], trigger[2]; uint16_t stick[4]; int32_t dx, dy; };
 struct pad2 {
+    uint8_t headset;                                                    /* 0 none; bits: 1 there, 2 a microphone, 4 ears */
     uint8_t kind, started, features, report, counter, swallow, reply_bytes;
     uint8_t key[16], reply[PAD2_REPLY_MAX], asked[26]; /* asked: how the last question began, and the last unknown one, for a log */
     uint8_t tick_left;                                                  /* of the motion's clock, 0.25 ms */
@@ -82,6 +83,25 @@ static const uint8_t pad2_hid_gc[] = {
 static const uint8_t pad2_config_joycon[] = PAD2_CONFIG(pad2_hid_joycon), pad2_config_pro[] = PAD2_CONFIG(pad2_hid_pro), pad2_config_gc[] = PAD2_CONFIG(pad2_hid_gc);
 _Static_assert(sizeof(pad2_config_joycon) == 64, "configuration length");
 _Static_assert(sizeof(pad2_hid_joycon) < 256 && sizeof(pad2_hid_pro) < 256, "report descriptor lengths");
+/* The Pro Controller's socket for a headset: USB Audio 1.0, interfaces 2 to 4, both ways 48 kHz, 16 bit, two channels, though the microphone is one. */
+#define PAD2_STREAM(interface, terminal, endpoint) \
+    9, 4, interface, 0, 0, 1, 2, 0, 0, 9, 4, interface, 1, 1, 1, 2, 0, 0, \
+    7, 0x24, 1, terminal, 0, 1, 0, 11, 0x24, 2, 1, 2, 2, 16, 1, 0x80, 0xbb, 0, \
+    7, 5, endpoint, 0x0d, 192, 0, 1, 7, 0x25, 1, 0, 0, 0, 0
+static const uint8_t pad2_config_pro_sound[] = {
+    9, 2, 252, 0, 5, 1, 4, 0x40 | 0x80, 250,
+    9, 4, 0, 0, 2, 3, 0, 0, 5,
+    9, 0x21, 0x11, 1, 0, 1, 0x22, sizeof(pad2_hid_pro), 0,
+    7, 5, 0x81, 3, 64, 0, 4, 7, 5, 0x01, 3, 64, 0, 4,
+    9, 4, 1, 0, 2, 0xff, 0, 0, 6,
+    7, 5, 0x02, 2, 64, 0, 0, 7, 5, 0x82, 2, 64, 0, 0,
+    8, 0x0b, 2, 3, 1, 1, 0, 0,
+    9, 4, 2, 0, 0, 1, 1, 0, 0,
+    10, 0x24, 1, 0, 1, 71, 0, 2, 3, 4,
+    12, 0x24, 2, 1, 1, 1, 0, 2, 3, 0, 0, 0, 10, 0x24, 6, 2, 1, 1, 3, 0, 0, 0, 9, 0x24, 3, 3, 2, 3, 0, 2, 0,
+    12, 0x24, 2, 4, 1, 2, 0, 1, 0, 0, 0, 0, 9, 0x24, 6, 5, 4, 1, 3, 0, 0, 9, 0x24, 3, 6, 1, 1, 0, 5, 0,
+    PAD2_STREAM(3, 1, 0x03), PAD2_STREAM(4, 6, 0x83)};
+_Static_assert(sizeof(pad2_config_pro_sound) == 252, "configuration length");
 #define PAD2_DEVICE(product) {18, 1, 0, 2, 0xef, 2, 1, 64, 0x7e, 5, product, 0x20, 0, 1, 1, 2, 3, 1}
 static const uint8_t pad2_device_joycon[] = PAD2_DEVICE(0x66), pad2_device_pro[] = PAD2_DEVICE(0x69), pad2_device_gc[] = PAD2_DEVICE(0x73);
 
@@ -93,6 +113,8 @@ PAD2_FN const uint8_t *pad2_descriptor(unsigned kind, unsigned type, unsigned in
     const char *s;
     size_t i;
     *n = 0;
+    if (type == 2 && !index && kind == PAD2_PRO) { *n = 252; return pad2_config_pro_sound; }
+    if (kind == PAD2_PRO_MUTE) kind = PAD2_PRO;
     if (type == 1 && !index) { *n = 18; return kind == PAD2_GC ? pad2_device_gc : kind == PAD2_PRO ? pad2_device_pro : pad2_device_joycon; }
     if (type == 2 && !index) { *n = 64; return kind == PAD2_GC ? pad2_config_gc : kind == PAD2_PRO ? pad2_config_pro : pad2_config_joycon; }
     if (type != 3 || index > 6) return 0;
@@ -355,6 +377,7 @@ PAD2_FN void pad2_input_report(struct pad2 *p, unsigned ms, uint8_t r[PAD2_BYTES
         PAD2_STICK(6, s[0], s[1]);
         PAD2_STICK(9, s[2], s[3]);
         r[12] = valid;
+        if (p->headset && p->kind == PAD2_PRO) r[14] = (uint8_t)(p->headset | (p->reports & 1u) << 3);
         if (p->kind == PAD2_GC)
             for (unsigned i = 0; i < 2; i++) r[13 + i] = (uint8_t)(PAD2_TRIGGER + p->in.trigger[i] * (0xe9u - PAD2_TRIGGER) / 255);
         return;

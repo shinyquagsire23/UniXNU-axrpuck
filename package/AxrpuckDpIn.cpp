@@ -28,6 +28,8 @@ extern "C" boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
 extern "C" void qcom_usb_debug_lanes_back(void) __attribute__((weak_import));
 extern "C" void qcom_usb_debug_hid_offer(int on) __attribute__((weak_import));
 extern "C" int qcom_usb_debug_hid_ready(void) __attribute__((weak_import));
+extern "C" int qcom_usb_debug_mic_state(void) __attribute__((weak_import));
+extern "C" void qcom_usb_debug_mic_send(const int16_t *samples, size_t count) __attribute__((weak_import));
 extern "C" int qcom_usb_debug_hid_send(const void *report, size_t bytes) __attribute__((weak_import));
 extern "C" void qcom_usb_debug_pad_offer(unsigned kind) __attribute__((weak_import));
 extern "C" int qcom_usb_debug_pad_state(void) __attribute__((weak_import));
@@ -304,6 +306,17 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     if (!IOTaskHasEntitlement(current_task(), "com.unixnu.puck.dpin")) return EPERM;
     if (!gViewLock) return ENXIO;
     if (req->newptr) {
+        if (req->newlen > 19) {        // sound; no other report is as long
+            static struct {uint8_t kind, zero; int16_t samples[AXRPUCK_DPIN_SOUND_SAMPLES];} s;       // under the lock
+            if (req->newlen > sizeof s || req->newlen % 2) return EINVAL;
+            if (!qcom_usb_debug_mic_send || qcom_usb_debug_mic_state() < 1) return ENOTCONN;
+            IOLockLock(gViewLock);
+            int error = SYSCTL_IN(req, &s, req->newlen);
+            if (!error && (s.kind != AXRPUCK_DPIN_SOUND || s.zero)) error = EINVAL;
+            if (!error) qcom_usb_debug_mic_send(s.samples, req->newlen / 2 - 1);
+            IOLockUnlock(gViewLock);
+            return error;
+        }
         uint8_t b[19];
         if (!req->newlen || req->newlen > sizeof b) return EINVAL;
         if (const int error = SYSCTL_IN(req, b, req->newlen)) return error;
@@ -339,6 +352,7 @@ static int dpinView SYSCTL_HANDLER_ARGS {
     v.takes = __atomic_load_n(&gConsole, __ATOMIC_ACQUIRE) && qcom_usb_debug_pad_state
         ? qcom_usb_debug_pad_state() == 3 ? AXRPUCK_DPIN_HAS_PAD : AXRPUCK_DPIN_TAKES_PAD
         : qcom_usb_debug_hid_ready && qcom_usb_debug_hid_ready() ? AXRPUCK_DPIN_TAKES_HID : 0;
+    if (const int mic = qcom_usb_debug_mic_state ? qcom_usb_debug_mic_state() : 0; mic > 0) v.mic = uint32_t(mic);
     v.slot_bytes = AXRPUCK_DPIN_SLOT;
     v.slots = AXRPUCK_DPIN_SLOTS;
     v.row_bytes = AXRPUCK_DPIN_WIDTH * 2;
