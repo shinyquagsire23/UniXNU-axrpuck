@@ -2,6 +2,7 @@
 """Make Apple's libraries convert clock ticks at this board's rate: a table of changed words for the dyld shared cache, in the GPU addon.
 
   add-clock-fixups.py ADDON_IN ADDON_OUT DYLD_CACHE_DIR [--hz 19200000] [--list]
+  add-clock-fixups.py ADDON_IN ADDON_OUT --earlier ADDON      the table that ADDON has, for a Mac without visionOS's files at hand
 
 Why: every Apple device ticks at 24 MHz, so Apple's compiler folds the conversion into the libraries: nanoseconds = ticks * 125 / 3. This
 board's timer runs at 19.2 MHz (625 / 12). mach_timebase_info says so, and what asks it is right (libdispatch even compares it with
@@ -397,10 +398,20 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('source', type=Path)
     p.add_argument('target', type=Path)
-    p.add_argument('cache', type=Path)
+    p.add_argument('cache', type=Path, nargs='?')
+    p.add_argument('--earlier', type=Path)
     p.add_argument('--hz', type=int, default=19_200_000)
     p.add_argument('--list', action='store_true')
     a = p.parse_args()
+    if bool(a.cache) == bool(a.earlier):
+        p.error('either DYLD_CACHE_DIR or --earlier')
+    if a.earlier:
+        tables = pack_entries(a.earlier.read_bytes(), tables=True)
+        if not tables:
+            raise SystemExit(f'{a.earlier} has no table')
+        write(a.target, pack_entries(a.source.read_bytes()) + tables)
+        print(f'{a.target}: the table of {a.earlier}, {len(tables)} cache files')
+        return
     cache = Cache(a.cache)
     finder = Finder(cache, a.hz)
     finder.run()
@@ -431,16 +442,20 @@ def main():
         name = f'native4k/{cdhash.hex()}.fix'.encode() + b'\0'
         entries.append(struct.pack('<IIQQ', len(name), 0o644, len(table), len(table)) + pack.pad(name) + pack.pad(table))
         added += 1
+    write(a.target, entries)
+    print(f'{a.target}: clock at {a.hz} Hz, {len(finder.fix)} words in {added} cache files, {sum(finder.kinds.values())} places')
+
+
+def write(target, entries):
     body = b''.join(entries)
     out = b'NGPUADD2' + struct.pack('<IIQ', len(entries), 0, 24 + len(body)) + body
     if len(out) > pack.LIMIT:
         raise SystemExit(f'addon would be {len(out) >> 20} MiB; the loader takes at most {pack.LIMIT >> 20} MiB')
-    a.target.write_bytes(out)
-    print(f'{a.target}: clock at {a.hz} Hz, {len(finder.fix)} words in {added} cache files, {sum(finder.kinds.values())} places')
+    target.write_bytes(out)
 
 
-def pack_entries(addon):
-    """The addon's entries without an earlier table of this script."""
+def pack_entries(addon, tables=False):
+    """The addon's entries without an earlier table of this script, or only that."""
     if addon[:8] != b'NGPUADD2' or struct.unpack_from('<Q', addon, 16)[0] != len(addon):
         raise SystemExit('ADDON_IN is not a make-gpu-addon.py addon')
     at, out = 24, []
@@ -448,7 +463,7 @@ def pack_entries(addon):
         name_bytes, _, _, packed = struct.unpack_from('<IIQQ', addon, at)
         end = at + 24 + ((name_bytes + 7) & ~7) + ((packed + 7) & ~7)
         name = addon[at + 24:at + 24 + name_bytes - 1]
-        if not (name.startswith(b'native4k/') and name.endswith(b'.fix')):
+        if (name.startswith(b'native4k/') and name.endswith(b'.fix')) == tables:
             out.append(addon[at:end])
         at = end
     return out
