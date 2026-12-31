@@ -4,10 +4,11 @@
 set -eu
 cd "$(dirname "$0")"
 MK=${MKMETALLIB:-../../../../tools/puck_nativemetal/out/mac/mkmetallib}
-A=out/Display.app
+A=out/Display.app; F=
+[ "${1:-}" != cycle ] || { A=out/cycle/Display.app; F="-D CYCLE"; }       # for looking at every shape without a hand
 rm -rf $A; mkdir -p $A; cp app/Info.plist $A/
 "$MK" app/unpack.metal $A/unpack.metallib
-xcrun --sdk xros swiftc -target arm64-apple-xros26.0 -O -parse-as-library -warnings-as-errors -module-name Display \
-  -import-objc-header app/bridge.h app/main.swift app/remote.swift app/console.swift app/picture.swift app/sound.swift -o $A/puck_dpin
+xcrun --sdk xros swiftc -target arm64-apple-xros26.0 -O -parse-as-library -warnings-as-errors $F -module-name Display \
+  -import-objc-header app/bridge.h app/main.swift app/remote.swift app/console.swift app/shape.swift app/picture.swift app/sound.swift app/mic.swift -o $A/puck_dpin
 codesign -f -s - --entitlements app/dpin.entitlements $A 2>/dev/null
 echo "built $A"

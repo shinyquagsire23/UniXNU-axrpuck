@@ -248,6 +248,7 @@ final class PadView: KeyView {
 struct Pad: UIViewRepresentable {
     let remote: Remote
     let curved: Bool
+    let shape: Shape
     let plays: Bool                                    // a console's controller
     @Binding var typing: Bool
     func makeUIView(context: Context) -> PadView {
@@ -258,7 +259,7 @@ struct Pad: UIViewRepresentable {
         return v
     }
     func updateUIView(_ v: PadView, context: Context) {
-        v.place = curved ? flatToBent : {$0}
+        v.place = {[shape, curved] in shape.inPicture(curved ? flatToBent($0) : $0)}
         v.claim(plays)
         let typing = $typing
         v.text.ended = {DispatchQueue.main.async {typing.wrappedValue = false}}

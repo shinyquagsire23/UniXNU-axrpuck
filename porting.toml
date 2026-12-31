@@ -407,6 +407,7 @@ evidence = [
   { kind = "source", reference = "userspace/hands/main.cpp", result = "RECORD=1 keeps the joints of the last four minutes in a file, for doing a wearer's movements again. TILT and CURL make the made-up hand more like a real one; it no longer pinches before the menu is up, which opened an app." },
   { kind = "source", reference = "userspace/hands/main.cpp", result = "RECORD=1 writes the joints as lines of the USB log: the sandbox refused every folder tried on v675. Encoded and read back on the Mac; no wearer yet." },
   { kind = "source", reference = "userspace/hands/tests/hands_madeup.cpp", result = "BEHIND=1 puts the made-up fingertips where a wearer's were measured: the first made-up hand that brought the fault of Control Center back." },
+  { kind = "source", reference = "userspace/dpin/app/shape.swift", result = "Parts of the computer's picture: 4:3, 21:9, 32:9 and side-by-side 3D with an eye each, looked at on v676 with the cycle build. The microphone button and the pointer in a cropped picture are not yet tried by hand." },
 ]
 
 [[area]]

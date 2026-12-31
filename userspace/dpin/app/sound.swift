@@ -41,11 +41,19 @@ final class Sound: Sendable {
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
     }
+    // One session for both directions; the microphone (mic.swift) changes it, and the player starts again by itself.
+    @MainActor private(set) static var records = false
+    @MainActor static func session(records now: Bool) throws {
+        let s = AVAudioSession.sharedInstance()
+        records = now
+        if now {try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])}
+        else {try s.setCategory(.playback, mode: .moviePlayback)}
+        try s.setPreferredIOBufferDuration(0.01)
+        try s.setActive(true)
+    }
     @MainActor func start() -> Bool {
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.01)
-            try AVAudioSession.sharedInstance().setActive(true)
+            try Sound.session(records: Sound.records)
             try engine.start()
             say("sound on")
             return true

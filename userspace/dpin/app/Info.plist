@@ -33,6 +33,8 @@
 	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The computer whose screen is shown gets your voice as from a USB microphone, while the microphone button is on.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Saves the pictures of the other screen that you ask for.</string>
 	<key>MinimumOSVersion</key>

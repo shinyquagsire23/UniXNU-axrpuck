@@ -19,6 +19,10 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
     private(set) var takes = false                        // the computer has taken our mouse and keyboard
     private(set) var console = false                      // it is a console
     private(set) var played = false                       // which reads our controller
+    enum Voice {case none, off, asks, on, refused, failed}
+    private(set) var voice = Voice.none                   // the microphone: there is none for the other side, or what ours does
+    private(set) var recorded = false                     // the computer records it
+    @ObservationIgnored private var mic: Mic?
     @ObservationIgnored let remote = Remote()
     @ObservationIgnored let texture: LowLevelTexture?
     @ObservationIgnored private let queue: MTLCommandQueue?
@@ -119,6 +123,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
             last = 0
             state = .waiting
             take(0)
+            hears(0)
             sound?.stop()
             sound = nil
         }
@@ -129,6 +134,31 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         if c != console {console = c; say(c ? "a console" : "no console")}
         if p != played {played = p; say(p ? "the console reads the controller" : "the console reads no controller")}
         if on != takes {takes = on; remote.takes = on; say(on ? "the computer takes the mouse and keyboard" : "no mouse and keyboard")}
+    }
+    // Off until the button is pressed, each time the app opens.
+    func speak(_ on: Bool) {
+        if !on {
+            mic?.stop()
+            mic = nil
+            if voice != .none {voice = .off}
+            return
+        }
+        guard voice != .none, voice != .on, voice != .asks else {return}
+        voice = .asks
+        Task {
+            let may = await Mic.allowed()
+            guard voice == .asks else {return}                 // the computer went meanwhile, or the button
+            guard may else {voice = .refused; say("the microphone is refused"); return}
+            mic = Mic()
+            voice = mic == nil ? .failed : .on
+        }
+    }
+    private func hears(_ what: Int) {
+        if what == 0 {
+            if voice != .none {speak(false); voice = .none}
+        } else if voice == .none {voice = .off; say("the other side has our microphone")}
+        if recorded != (what == 2) {recorded = what == 2; say(recorded ? "the other side records" : "the other side records no more")}
+        if voice == .on, mic?.runs == false {speak(false); speak(true)}      // another route, or an interruption
     }
     private func set(_ new: State) {
         if new != state {state = new; say("\(new)")}
@@ -146,6 +176,7 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         default: set(.waiting)
         }
         take(Int(view.takes))
+        hears(state == .runs ? Int(view.mic) : 0)
         remote.flush()
         let number = view.latest >> 2
         if view.latest != 0, view.address != 0, view.latest != last {
@@ -244,9 +275,12 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
 }
 
 let bend: Float = 0.7
-// A screen `w` metres wide, bent around an upright axis in front of it; `bend` is the angle it covers, 0 flat.
-func screen(_ w: Float, bend: Float) throws -> MeshResource {
-    let h = w * Float(height) / Float(width), steps = bend > 0 ? 48 : 1
+// A screen `w` metres wide with a part of the picture, bent around an upright axis in front of it; `bend` is the angle it covers, 0 flat.
+func screen(_ w: Float, _ shape: Shape, bend: Float) throws -> MeshResource {
+    let h = w / Float(shape.aspect), steps = bend > 0 ? 48 : 1, part = shape.part
+    // Half a dot in from the edge, where the other eye's picture or a bar begins.
+    let inX = part.width < 1 ? 0.5 / Double(width) : 0, inY = part.height < 1 ? 0.5 / Double(height) : 0
+    let left = Float(part.minX + inX), wide = Float(part.width - 2 * inX), low = Float(1 - part.maxY + inY), high = Float(1 - part.minY - inY)
     var m = MeshDescriptor(name: "screen")
     var positions: [SIMD3<Float>] = [], places: [SIMD2<Float>] = [], triangles: [UInt32] = []
     for i in 0...steps {
@@ -254,7 +288,7 @@ func screen(_ w: Float, bend: Float) throws -> MeshResource {
         let a = (u - 0.5) * bend, r = bend > 0 ? w / bend : 0
         let x = bend > 0 ? r * sin(a) : (u - 0.5) * w, z = bend > 0 ? r * (1 - cos(a)) : 0
         positions += [SIMD3(x, -h / 2, z), SIMD3(x, h / 2, z)]
-        places += [SIMD2(u, 0), SIMD2(u, 1)]
+        places += [SIMD2(left + u * wide, low), SIMD2(left + u * wide, high)]
         if i < steps {
             let n = UInt32(2 * i)
             triangles += [n, n + 2, n + 1, n + 1, n + 2, n + 3]
@@ -269,7 +303,10 @@ func screen(_ w: Float, bend: Float) throws -> MeshResource {
 struct ScreenView: View {
     let feed: Feed
     let curved: Bool
+    let shape: Shape
     @State private var panel = ModelEntity()
+    @State private var flat: UnlitMaterial?
+    @State private var deep: ShaderGraphMaterial?          // for 3D
 
     var body: some View {
         GeometryReader3D {space in
@@ -281,14 +318,17 @@ struct ScreenView: View {
                     sampler.maxAnisotropy = 4
                     material.color = .init(tint: .white, texture: .init(resource, sampler: .init(sampler)))
                     panel.model = ModelComponent(mesh: .generatePlane(width: 0.1, height: 0.1), materials: [material])
+                    flat = material
                     say("the screen has its texture")
+                    do {deep = try await stereoMaterial(resource, shift: Shape.half.shift)} catch {say("no 3D: \(error)")}
                 }
                 content.add(panel)
             } update: {content in
                 let box = content.convert(space.frame(in: .local), from: .local, to: .scene)
-                let w = min(box.extents.x, box.extents.y * Float(width) / Float(height))
-                if w > 0, let mesh = try? screen(w, bend: curved ? bend : 0) {
+                let w = min(box.extents.x, box.extents.y * Float(shape.aspect))
+                if w > 0, let mesh = try? screen(w, shape, bend: curved ? bend : 0) {
                     panel.model?.mesh = mesh
+                    if shape.stereo, let deep {panel.model?.materials = [deep]} else if let flat {panel.model?.materials = [flat]}
                     // The bent screen's sides stay in the window's plane and its middle lies behind: what takes the taps is in front of all of it.
                     panel.position = SIMD3(box.center.x, box.center.y, curved ? -w / bend * (1 - cos(bend / 2)) : 0)
                 }
@@ -301,6 +341,7 @@ struct ScreenView: View {
 struct ContentView: View {
     @State private var feed = Feed()
     @AppStorage("curved") private var curved = false
+    @State private var shape = Shape.whole
     @Environment(\.scenePhase) private var phase
     @State private var controls = true            // the button and the window's bar; a tap on the screen shows and hides them, as with a film
     @AppStorage("control") private var control = false     // the hands and keyboards are the computer's; then the buttons stay
@@ -308,7 +349,11 @@ struct ContentView: View {
     @State private var hardware = Hardware()
     @AppStorage("controller") private var controller = 0   // for a console: none, a Joy-Con, a Pro Controller, a GameCube controller. None at first: it takes a player's place
     private var kind: Pad2 {feed.console && feed.state == .runs ? Pad2(rawValue: controller) ?? .off : .off}
+#if CYCLE                                                   // build.sh cycle: one shape after the other, and nothing goes to the computer
+    private var controlling: Bool {false}
+#else
     private var controlling: Bool {feed.state == .runs && (feed.console ? kind != .off : control && feed.takes)}
+#endif
 
     private var words: (String, String, String)? {
         switch feed.state {
@@ -322,9 +367,9 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            ScreenView(feed: feed, curved: curved).handlesGameControllerEvents(matching: kind == .off ? [] : .gamepad).opacity(feed.state == .runs ? 1 : 0)
+            ScreenView(feed: feed, curved: curved, shape: shape).handlesGameControllerEvents(matching: kind == .off ? [] : .gamepad).opacity(feed.state == .runs ? 1 : 0)
             if controlling {
-                Pad(remote: feed.remote, curved: curved, plays: kind != .off, typing: $typing).offset(z: 6)
+                Pad(remote: feed.remote, curved: curved, shape: shape, plays: kind != .off, typing: $typing).offset(z: 6)
             } else if feed.state == .runs {
                 // Takes the taps and carries the pointer, which visionOS draws neither over an entity nor over a clear view.
                 Rectangle().fill(.black.opacity(0.01)).contentShape(.rect).onTapGesture {withAnimation {controls.toggle()}}.offset(z: 6)
@@ -340,6 +385,9 @@ struct ContentView: View {
         .ornament(visibility: controls || feed.state != .runs ? .visible : .hidden, attachmentAnchor: .scene(.bottom), contentAlignment: .top) {
             HStack(spacing: 10) {
                 Toggle(isOn: $curved) {Label("Curved", systemImage: "pano")}
+                Menu {
+                    Picker("Picture", selection: $shape) {ForEach(Shape.allCases) {Label($0.name, systemImage: $0.symbol).tag($0)}}
+                } label: {Label("Picture", systemImage: shape.symbol)}
                 if feed.state == .runs {
                     Button {feed.take()} label: {
                         switch feed.shot {
@@ -347,6 +395,16 @@ struct ContentView: View {
                         case .saved: Label("Saved in Photos", systemImage: "checkmark")
                         case .refused: Label("Photos Refused: See Settings", systemImage: "hand.raised")
                         case .failed: Label("Not Saved", systemImage: "exclamationmark.triangle")
+                        }
+                    }
+                }
+                if feed.voice != .none {
+                    Toggle(isOn: Binding(get: {feed.voice == .on || feed.voice == .asks}, set: {feed.speak($0)})) {
+                        switch feed.voice {
+                        case .refused: Label("Microphone Refused: See Settings", systemImage: "hand.raised")
+                        case .failed: Label("No Microphone", systemImage: "exclamationmark.triangle")
+                        case .on: Label(feed.recorded ? "Microphone: the Computer Listens" : "Microphone", systemImage: feed.recorded ? "mic.fill" : "mic")
+                        default: Label("Microphone", systemImage: "mic.slash")
                         }
                     }
                 }
@@ -388,12 +446,24 @@ struct ContentView: View {
         }
         .onChange(of: phase, initial: true) {_, now in if now == .background {feed.background()} else {feed.run(true)}}
         .onDisappear {feed.run(false)}
+        .onChange(of: shape) {_, now in say("shape \(now.rawValue)")}
+#if CYCLE
+        .task {
+            while (try? await Task.sleep(for: .seconds(12))) != nil {
+                if feed.voice == .off {feed.speak(true)}
+                shape = Shape.allCases[(Shape.allCases.firstIndex(of: shape)! + 1) % Shape.allCases.count]
+                if shape == .whole {curved.toggle()}
+            }
+        }
+#endif
+        .frame(minWidth: 360 * shape.aspect, maxWidth: 2560, minHeight: 360, maxHeight: 2560 / shape.aspect)
+        .aspectRatio(shape.aspect, contentMode: .fit)
     }
 }
 
 @main struct DisplayInput: App {
     var body: some SwiftUI.Scene {
-        WindowGroup {ContentView().frame(minWidth: 640, maxWidth: 2560, minHeight: 360, maxHeight: 1440).aspectRatio(16 / 9, contentMode: .fit)}
+        WindowGroup {ContentView()}
             .windowStyle(.plain)
             .windowResizability(.contentSize)
             .defaultSize(width: 1280, height: 720)
