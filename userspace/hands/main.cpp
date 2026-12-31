@@ -1,6 +1,7 @@
 // The hand program: waits for glassesd's pictures (hands_shared.h), finds the hands in them and writes them back. Started by glassesd out
 // of the installed app org.unixnu.puck.hands, whose folder also holds the runtime and the models. It is the app's own program, because
 // visionOS's installer leaves no other file executable. Needs no rights: it gives up root first.
+#include <cmath>
 #include <fcntl.h>
 #include <arpa/inet.h>
 #include <cstdio>
@@ -102,20 +103,19 @@ static void likeTheHeadTracker() {
     fprintf(stderr, "hands: %u of %u threads at a fixed priority\n", raised, count);
 }
 #ifdef RECORD
-// RECORD=1 sh build.sh: the joints of the last four minutes with a hand in view, for tests/hands_madeup.cpp to do the same again (REPLAY). Numbers
-// only, no pictures: ./puck.sh pull /private/var/tmp/puck_hands.rec. A ring; `ns` tells where it begins.
+// RECORD=1 sh build.sh: every hand's joints in the USB log, for doing a wearer's movements again. Numbers only, no pictures: "hands: rec NS HAND",
+// then in hexadecimal, 16 bits each, 26 places in tenths of a millimetre and the turns of palm, thumb tip and index tip in 1/32767. The sandbox lets
+// this program write no files.
 static void record(const HandsResult &r) {
-    enum : uint32_t {KEPT = 7200};
-    static HandsResult *ring;
-    static uint32_t next;
-    static bool tried;
-    if (!tried) {
-        tried = true;
-        const int fd = open("/private/var/tmp/puck_hands.rec", O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
-        void *const m = fd < 0 || ftruncate(fd, KEPT * sizeof *ring) ? MAP_FAILED : mmap(nullptr, KEPT * sizeof *ring, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (m == MAP_FAILED) perror("hands: no recording"); else ring = static_cast<HandsResult *>(m), fprintf(stderr, "hands: the joints are recorded\n");
+    for (int h = 0; h < 2; ++h) {
+        if (!r.hand[h].tracked) continue;
+        char line[480];
+        size_t n = size_t(snprintf(line, sizeof line, "hands: rec %llu %d ", static_cast<unsigned long long>(r.ns), h));
+        const auto put = [&](float v) {n += size_t(snprintf(line + n, sizeof line - n, "%04x", unsigned(uint16_t(int16_t(std::fmax(-32767.f, std::fmin(32767.f, v)))))));};
+        for (const HandsJoint &j : r.hand[h].joint) for (float v : j.p) put(v * 1e4f);
+        for (int j : {int(HANDS_PALM), int(HANDS_THUMB_TIP), int(HANDS_INDEX_TIP)}) for (float v : r.hand[h].joint[j].q) put(v * 32767);
+        fprintf(stderr, "%s\n", line);
     }
-    if (ring && (r.hand[0].tracked || r.hand[1].tracked)) ring[next++ % KEPT] = r;
 }
 #endif
 extern "C" int handsRun(int threads) {

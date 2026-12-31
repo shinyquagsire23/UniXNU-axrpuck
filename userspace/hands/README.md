@@ -14,8 +14,8 @@ so that a new version or another model needs no new image and no restart.
   touches the key with the index finger instead, along the line of sight; `MENU=3 GAZED=1`: it is held up open, then turned over, with the hand menu's
   button where the head looks, and pinches for 0.13 and 0.3 s on each side. Needs `head-sway=0`; `TILT=45`: turned over only that far, as people do;
   `CURL=1`: the index finger opens and closes, too).
-- `RECORD=1 sh build.sh`: the real app, which also keeps the joints of the last four minutes in `/private/var/tmp/puck_hands.rec`. Numbers, no pictures. To
-  see what a real hand does that the made-up one does not.
+- `RECORD=1 sh build.sh`: the real app, which also puts the joints of every hand it sees into the USB log (`hands: rec`, about 11 KB a second for each hand).
+  Numbers, no pictures. To see what a real hand does that the made-up one does not.
 - `../glassesd/handfeed.c` starts the program (it looks for the app every five seconds), gives it every second picture, or all 30 a second while a hand is in view, and puts index
   finger, thumb and palm where the stereo library takes visionOS's simulated hands from. `handworld.h`: the turn into the world and the pinch.
   A pinching hand stands still for visionOS until it moved 5 mm (`HAND_PINCH_HOLD`), or taps would scroll: visionOS follows the index finger's tip.

@@ -400,6 +400,7 @@ evidence = [
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "HandUITapGestureTranslationLimit is 99999.5 points. With RealityHUD's own 80 a pinch that moves further is one for the volume at once. A wearer had the volume reliably and Control Center never, with pinches of 100 to 266 ms (v672); whether this was the cause is not proven." },
   { kind = "source", reference = "userspace/apps/installer.m", result = "Control Center's program is started again if visionOS ended it in the busy time after the start (0x8BADF00D after 10 s, seen in 1 of 3 boots on 2026-12-31)." },
   { kind = "source", reference = "userspace/hands/main.cpp", result = "RECORD=1 keeps the joints of the last four minutes in a file, for doing a wearer's movements again. TILT and CURL make the made-up hand more like a real one; it no longer pinches before the menu is up, which opened an app." },
+  { kind = "source", reference = "userspace/hands/main.cpp", result = "RECORD=1 writes the joints as lines of the USB log: the sandbox refused every folder tried on v675. Encoded and read back on the Mac; no wearer yet." },
 ]
 
 [[area]]
