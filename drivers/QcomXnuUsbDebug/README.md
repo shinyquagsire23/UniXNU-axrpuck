@@ -63,13 +63,13 @@ Pieces:
 ## Game controller for a console (optional)
 
 `dwc3_pad` makes the port a Switch 2 controller in place of the whole debug device (`usb/Pad2.h`): the right Joy-Con 2, whose sensor is a mouse, the Pro
-Controller 2, or the GameCube controller with its analog triggers (not tried on a console yet). Two interfaces at full speed: HID (EP1 IN and OUT) and the vendor pair (EP2) on which the console asks for calibration, pairing, features and firmware.
+Controller 2, or the GameCube controller with its analog triggers. Two interfaces at full speed: HID (EP1 IN and OUT) and the vendor pair (EP2) on which the console asks for calibration, pairing, features and firmware.
 The answers are those of real controllers between a recorder and a console, with a made-up serial number, address and calibration. No vibration or NFC; the motion is a Joy-Con at rest, lying flat or on its rail,
 which the console wants to see before it takes the mouse. New firmware is refused, and the version is above all known ones.
 The board asks with `qcom_usb_debug_pad_offer`, for as long as a console is there: the cable watch rests meanwhile, because a board that feeds the console sees no supply
 on its own port and would take that for a pulled cable. Questions are logged (`QCOM USB LINK game controller asked`), those of the pairing without their data.
 `tests/test_pad2.c` has recorded questions and made-up pairings; `tests/test_pad.c` plays a console's start on the register model and the way back.
-A Switch 2 on 23.6.0 pairs with both kinds and takes the buttons (2026-12-30). The mouse works since it gets the motion data (v660), and
+A Switch 2 on 23.6.0 takes all three kinds, the triggers included (2026-12-31). The mouse works since it gets the motion data (v660), and
 the console no longer asks to update the controller.
 
 ## Mouse and keyboard (optional)

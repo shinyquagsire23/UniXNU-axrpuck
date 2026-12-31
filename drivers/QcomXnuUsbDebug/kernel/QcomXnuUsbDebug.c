@@ -1447,7 +1447,7 @@ static __attribute__((noinline, minsize)) int pad_owned(void)
     }
     state = (uint32_t)dwc3_pad_state(native.core, counts);
     if (state != pad_state) {
-        if (state > 1u || pad_state > 1u) link_line("game controller: state", state, (now - since) * 1000u / frequency);
+        if (state > 1u || pad_state > 1u) link_line("game controller: state", state, now > since ? (now - since) * 1000u / frequency : 0);
         __atomic_store_n(&pad_state, state, __ATOMIC_RELEASE);
     }
     if (!pad_now) return 0;

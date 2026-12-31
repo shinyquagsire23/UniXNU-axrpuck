@@ -26,8 +26,8 @@ visionOS has nothing of the kind, so the app is our own.
   macOS opens its Keyboard Setup Assistant for a keyboard it does not know; it can be quit.
 - A keyboard connected to the puck goes to the computer by itself, and visionOS's own stays away; the button takes the hands and keys off again.
 - The camera button saves the next picture as it was sent, 1920x1080 as a PNG, to Photos (`app/picture.swift`). visionOS asks once.
-- A console has no use for a mouse and keyboard, but takes a controller on the same cable (`app/console.swift`; a Switch 2 takes both kinds, with pairing and buttons, 2026-12-30). The menu with the gamepad
-  offers the right Joy-Con 2, which is a mouse too, the Pro Controller 2 or the GameCube controller with its analog triggers (not tried yet); none at first, as it takes a player's place. As a Joy-Con: moving moves its pointer,
+- A console has no use for a mouse and keyboard, but takes a controller on the same cable (`app/console.swift`; a Switch 2 takes all three kinds, 2026-12-31). The menu with the gamepad
+  offers the right Joy-Con 2, which is a mouse too, the Pro Controller 2 or the GameCube controller with its analog triggers; none at first, as it takes a player's place. As a Joy-Con: moving moves its pointer,
   a click is R, a right click ZR, scrolling the stick. A gamepad connected to the puck plays any of them, its buttons by place; the trackpad
   of a DualSense or DualShock 4 is the Joy-Con's mouse, pressed R, with two fingers ZR. The app has to claim the gamepad, or visionOS makes
   pinches and directions of it: `GCSupportsControllerUserInteraction` and `GCSupportedGameControllers` in Info.plist, and a `GCEventInteraction` on the view that is looked at. Two Joy-Cons at once are not possible: a charging grip is a USB hub with both behind it, three addresses, and the port's controller has one. Keys: return and space A, escape

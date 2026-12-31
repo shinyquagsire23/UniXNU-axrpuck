@@ -387,6 +387,7 @@ evidence = [
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "RealityKeyboard shows a password as it is typed (ShouldRedactSecureCharacters off): only the wearer sees it." },
   { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v660 a Switch 2 took the mouse from the trackpad and from pinches, and asked for no update (user, 2026-12-30). A DualSense pairs and reaches apps; this app now claims it from visionOS." },
   { kind = "source", reference = "userspace/dpin/app/remote.swift", result = "On v662 the trackpad of a DualSense moves the Joy-Con's pointer, but its face buttons still went to visionOS; the view on top of the picture claims the gamepad now, and Info.plist says that the app takes one. Not confirmed yet." },
+  { kind = "source", reference = "userspace/dpin/app/console.swift", result = "On v662 a DualSense plays the Joy-Con, the Pro Controller and the GameCube controller on a Switch 2: buttons, sticks, trackpad as the mouse, analog triggers (user, 2026-12-31)." },
 ]
 
 [[area]]
@@ -443,4 +444,5 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/kernel/QcomXnuUsbDebug.c", result = "At high speed already, lending the lanes makes no new connection, so the adapter reconnects once for the mouse and keyboard (v642). A plain reconnect enumerated but moved no bulk data and needed a hard reset (v641); with the core programmed again it held each time the app was opened again on v642." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Pad2.h", result = "The Switch 2 controller's protocol passes its tests (tests/test_pad2.c, tests/test_pad.c), and a Switch 2 on 23.6.0 paired with it and took its buttons on 2026-12-30." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Pad2.h", result = "The GameCube controller's descriptors, calibration and triggers pass tests/test_pad2.c. Not tried on a console." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Pad2.h", result = "A Switch 2 on 23.6.0 takes the GameCube controller with its analog triggers (user, 2026-12-31, v662)." },
 ]

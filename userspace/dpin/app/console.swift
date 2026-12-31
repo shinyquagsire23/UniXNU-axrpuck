@@ -49,11 +49,10 @@ struct Buttons: OptionSet {
         CGPoint(x: Double((keys.contains(k[0]) ? 1 : 0) - (keys.contains(k[1]) ? 1 : 0)), y: Double((keys.contains(k[3]) ? 1 : 0) - (keys.contains(k[2]) ? 1 : 0)))
     }
 
-    // The bits by place, not by name: the lower button is B on Nintendo's controllers, and the large A in the middle on the GameCube's.
+    // The bits by place, not by name: the lower button is B on Nintendo's controllers. The same for the GameCube's (user, 2026-12-31).
     private func buttons(_ g: GCExtendedGamepad) -> Buttons {
-        let faces: [Buttons] = kind == .gamecube ? [.a, .x, .b, .y] : [.b, .a, .y, .x]
         var bits: [(GCControllerButtonInput?, Buttons)] = [
-            (g.buttonA, faces[0]), (g.buttonB, faces[1]), (g.buttonX, faces[2]), (g.buttonY, faces[3]), (g.buttonMenu, .plus), (g.buttonOptions, .minus),
+            (g.buttonA, .b), (g.buttonB, .a), (g.buttonX, .y), (g.buttonY, .x), (g.buttonMenu, .plus), (g.buttonOptions, .minus),
             (g.buttonHome, .home), (g.dpad.down, .down), (g.dpad.right, .right), (g.dpad.left, .left), (g.dpad.up, .up)]
         switch kind {
         case .joycon: bits += [(g.leftShoulder, .sl), (g.rightShoulder, .r), (g.rightThumbstickButton, .rightStick), (g.leftThumbstickButton, .rightStick)]
