@@ -117,7 +117,7 @@ static void send(unsigned n, unsigned status)
         assert(!!(t->ctrl & DWC3_TRB_CTRL_IOC) == (place % 4 == 3));
         for (unsigned i = 0; i < 48; i++) assert(pcm[i] == heard++);
         t->ctrl &= ~DWC3_TRB_CTRL_HWO; t->size = status << 28;
-        if (++place == 16) { assert((ring[16].ctrl & (63u << 4)) == DWC3_TRBCTL_LINK_TRB && ring[16].ctrl & DWC3_TRB_CTRL_HWO && ring[16].bpl == dma_bus + 5120); place = 0; }
+        if (++place == 12) { assert((ring[12].ctrl & (63u << 4)) == DWC3_TRBCTL_LINK_TRB && ring[12].ctrl & DWC3_TRB_CTRL_HWO && ring[12].bpl == dma_bus + 5120); place = 0; }
     }
 }
 static struct mic_ring sound;
@@ -126,18 +126,21 @@ static void drift(double ppm, unsigned piece)
 {
     int16_t in[2048], out[MIC_RING_PIECE], before = 0;
     double due = 0; unsigned long long n = 0, quiet = 0;
-    const unsigned starts = sound.starts, dry = sound.dry;
+    unsigned starts = sound.starts, dry = sound.dry;
     for (unsigned k = 0; k < 60 * 250; k++) {
         for (due += MIC_RING_PIECE * (1 + ppm / 1e6); due >= piece; due -= piece) {
             for (unsigned i = 0; i < piece; i++) in[i] = (int16_t)lrint(10000 * sin((double)n++ * 0.05));
             mic_ring_put(&sound, in, piece);
         }
         mic_ring_take(&sound, out);
+        /* Large pieces may ask for more distance in the first second, never later. */
+        if (k == 250) { assert(sound.starts - starts <= 4 && sound.starts - starts == sound.dry - dry + 1); starts = sound.starts - 1; dry = sound.dry; }
         if (!sound.playing) { quiet++; continue; }
-        for (unsigned i = 0; i < MIC_RING_PIECE; before = out[i++]) if (k > 100) assert(abs(out[i] - before) < 520);
+        for (unsigned i = 0; i < MIC_RING_PIECE; before = out[i++]) if (k > 250) assert(abs(out[i] - before) < 520);
     }
-    assert(sound.starts == starts + 1 && sound.dry == dry && quiet < 40);
-    for (unsigned k = 0; k < 50; k++) mic_ring_take(&sound, out);
+    assert(sound.starts == starts + 1 && sound.dry == dry && quiet < 80);
+    printf("mic: %+.0f ppm, pieces of %u: %.0f ms behind\n", ppm, piece, sound.distance / 48.0);
+    for (unsigned k = 0; k < 90; k++) mic_ring_take(&sound, out);
     assert(!sound.playing && sound.dry == dry + 1 && !out[0] && !out[MIC_RING_PIECE - 1]);
 }
 int main(void)
@@ -169,7 +172,7 @@ int main(void)
     setup(1, 11, 1, 5, 0); status_in(); assert(dwc3_mic_state(dev, 0) == 2 && regs[DWC3_DALEPENA / 4] & on);
     setup(0x81, 10, 0, 5, 1); assert(answer() == 1 && dma[8192 + 4096] == 1);
     /* The stream: from a microframe ahead of now, a multiple of eight, also when it was refused once and when the short counter went round. */
-    refuse = 1; ask(0x7ffe); assert(commands[11][DWC3_DEPCMD_STARTTRANSFER] == 2 && taken == 4 && last_frame == ((0x7ffe + 48) & ~7u));
+    refuse = 1; ask(0x7ffe); assert(commands[11][DWC3_DEPCMD_STARTTRANSFER] == 2 && taken == 3 && last_frame == ((0x7ffe + 48) & ~7u));
     regs[DWC3_DSTS / 4] = connected | 5u << 3;
     for (unsigned k = 0; k < 40; k++) { send(k % 7 + 1, 0); assert(dwc3_poll(dev, 32) == 0); }
     assert(commands[11][DWC3_DEPCMD_UPDATETRANSFER] && !commands[11][DWC3_DEPCMD_ENDTRANSFER]);

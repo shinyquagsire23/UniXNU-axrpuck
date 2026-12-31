@@ -1170,6 +1170,22 @@ void qcom_usb_debug_mic_send(const int16_t *samples, size_t count)
 {
     if (samples && count && count <= MIC_RING_SAMPLES / 4u) mic_ring_put(&mic_sound, samples, (uint32_t)count);
 }
+__attribute__((weak)) void qcom_usb_debug_board_sound(const int16_t *samples, uint32_t frames, uint32_t gain) { (void)samples; (void)frames; (void)gain; }
+static void ear_give(void *cookie, const int16_t *samples, uint32_t frames, uint32_t gain) { (void)cookie; qcom_usb_debug_board_sound(samples, frames, gain); }
+static int ear_plays, ear_volume;
+static void ears_owned(void)
+{
+    uint32_t counts[3] = {0};
+    int volume = 0, now;
+    dwc3_ear_sink(native.core, ear_give, 0);
+    now = dwc3_ear_state(native.core, counts, &volume);
+    if (volume != ear_volume) link_line(volume < -16384 ? "the headset is muted" : "the headset's volume, dB down", volume < -16384 ? 0 : (uint32_t)(-volume / 256), 0);
+    ear_volume = volume;
+    if (now == ear_plays) return;
+    ear_plays = now;
+    link_line(now ? "the console plays on the headset, starts so far" : "the console plays there no more, packets", counts[now ? 1 : 0], 0);
+    if (!now) link_line("milliseconds without one", counts[2], 0);
+}
 static void hid_owned(void)
 {
     const uint32_t head = __atomic_load_n(&hid_head, __ATOMIC_ACQUIRE), tail = hid_tail, at = tail % HID_QUEUE;
@@ -1187,11 +1203,12 @@ static void hid_owned(void)
             else if (now == ~0u && hid_offered) link_line("no room for a microphone", 0, 0);
             __atomic_store_n(&mic_state, now, __ATOMIC_RELEASE);
         }
-        /* The game controller has something in its socket while somebody sends sound: a microphone without ears, so that a console goes on playing
-         * over the cable (bits of its report: Pad2.h; that a console reads them so is not proven). */
+        /* The game controller has something in its socket while somebody sends sound: a headset, as the real controller says it. The console then
+         * plays there instead of over the cable, whatever the bits say (3, a microphone without ears, did not keep it from that), and the board gets that sound. */
         now = __atomic_load_n(&mic_sound.written, __ATOMIC_ACQUIRE);
         if (now != mic_heard) { mic_heard = now; mic_heard_at = counter(); }
-        dwc3_pad_headset(native.core, mic_heard_at && counter() - mic_heard_at < native.status.counter_frequency ? 3u : 0u);
+        dwc3_pad_headset(native.core, mic_heard_at && counter() - mic_heard_at < native.status.counter_frequency ? 7u : 0u);
+        ears_owned();
     }
     if (!state) __atomic_store_n(&hid_tail, head, __ATOMIC_RELEASE);
     else if (state == 2 && head != tail) {

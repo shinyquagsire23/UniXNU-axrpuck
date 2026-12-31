@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 MK=${MKMETALLIB:-../../../../tools/puck_nativemetal/out/mac/mkmetallib}
 A=out/Display.app; F=
 [ "${1:-}" != cycle ] || { A=out/cycle/Display.app; F="-D CYCLE"; }       # for looking at every shape without a hand
+[ "${1:-}" != listen ] || { A=out/listen/Display.app; F="-D LISTEN"; }    # the microphone is on from the start, for measuring its delay
 rm -rf $A; mkdir -p $A; cp app/Info.plist $A/
 "$MK" app/unpack.metal $A/unpack.metallib
 xcrun --sdk xros swiftc -target arm64-apple-xros26.0 -O -parse-as-library -warnings-as-errors $F -module-name Display \

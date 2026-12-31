@@ -16,7 +16,7 @@ enum {AXRPUCK_DPIN_MAGIC = 0x32495044};                /* "DPI2" */
  * the bits are in drivers/QcomXnuUsbDebug/usb/Pad2.h. The port is that controller for as long as these reports come, one every second at least. */
 enum {AXRPUCK_DPIN_POINT = 1, AXRPUCK_DPIN_KEYS = 2, AXRPUCK_DPIN_PAD = 3};
 /* 4: sound of a microphone: a byte 0, then 48 kHz samples of one channel (16 bits each, 1 to AXRPUCK_DPIN_SOUND_SAMPLES of them). It is what the other
- * machine records from a USB microphone, 50 ms later; silence when nothing comes. ENOTCONN: there is no such microphone at the other end. */
+ * machine records from a USB microphone, 20 ms later or more; silence when nothing comes. ENOTCONN: there is no such microphone at the other end. */
 enum {AXRPUCK_DPIN_SOUND = 4, AXRPUCK_DPIN_SOUND_SAMPLES = 960};
 enum {AXRPUCK_DPIN_TAKES_HID = 1, AXRPUCK_DPIN_TAKES_PAD = 2, AXRPUCK_DPIN_HAS_PAD = 3};
 static inline uint32_t axrpuck_dpin_report_bytes(uint32_t report) {

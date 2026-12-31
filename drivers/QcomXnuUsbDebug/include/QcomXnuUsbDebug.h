@@ -115,6 +115,9 @@ size_t qcom_usb_debug_write(const void *bytes, size_t count);
 size_t qcom_usb_debug_enqueue(const void *bytes, size_t count);
 /* At most one USB event and a bounded pump; schedule externally if needed. */
 void qcom_usb_debug_poll(void);
+/* The board may define this: sound that a console plays on the emulated controller's headset (usb/Dwc3.h), 48 kHz, two channels; gain 65536 is as it
+ * is. Called from within the poll with interrupts off: copy and return. */
+void qcom_usb_debug_board_sound(const int16_t *samples, uint32_t frames, uint32_t gain);
 /* Worker-only opt-in. A qualified SoC profile may install the final PSCI
  * restart callback once, only when PE_halt_restart is NULL. No command runs. */
 /* The POINTER command: synthetic pointer input from the host, for tests. Bits 63..48 dx, 47..32 dy (signed), 31..24 buttons,

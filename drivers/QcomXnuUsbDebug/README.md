@@ -82,13 +82,14 @@ bus differs before. `tests/test_hid.c` covers descriptors, requests, reports and
 ## Microphone (optional)
 
 On a controller with a sixth IN endpoint the mouse and keyboard bring a USB Audio 1.0 microphone along (interfaces 4 and 5, isochronous EP 0x85, FIFO 5): 48 kHz, 16 bit, one channel, a packet every
-millisecond. `qcom_usb_debug_mic_send` takes the sound; the host hears silence without it. `usb/MicRing.h` keeps 50 ms of distance between the sender's clock and the bus's.
-Four times four TRBs go round in a ring, given back by the cache line; a poll that comes more than 12 ms late costs a gap and a new start.
+millisecond. `qcom_usb_debug_mic_send` takes the sound; the host hears silence without it. `usb/MicRing.h` keeps 20 ms of distance, more after a gap, between the sender's clock and the bus's.
+Three times four TRBs go round in a ring, given back by the cache line; a poll that comes more than 8 ms late costs a gap and a new start.
 `tests/test_mic.c` covers descriptors, the ring, refused starts and a stopped poll. On the puck a Mac recorded a
 440 Hz tone for a minute without a break, at the level that was sent (2026-12-31).
 
 The emulated Pro Controller 2 (`usb/Pad2.h`) has the headset socket of the real one: interfaces 2 to 4, the same sound on both channels of EP 0x83, and a headset in its reports while
-sound comes in. What the console plays there is lost. Host tests only so far; not yet tried on a console.
+sound comes in. A Switch 2 takes the microphone (v679), and plays its own sound there as
+long as a headset is in the reports: EP 0x03 receives it, and `qcom_usb_debug_board_sound` hands it to the board with the volume the console set.
 
 The Mac side lives in the bring-up workspace at `tools/puck_usbdisk/`, together with the protocol description, run
 procedure and risks. `tests/test_block.c` covers the descriptors, the endpoints and the codec, and `tests/check.py`

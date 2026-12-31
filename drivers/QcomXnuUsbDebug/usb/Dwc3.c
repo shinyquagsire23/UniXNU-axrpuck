@@ -22,17 +22,23 @@
 /* The optional mouse and keyboard: physical endpoint 9 = EP4 IN (FIFO 4). Its reports lie behind the TRBs. */
 #define EP_HID 9u
 #define HID_OFFSET (TRB_OFFSET + 2048u)
-/* The optional microphone: physical endpoint 11 = EP5 IN (FIFO 5), isochronous. A ring of 16 TRBs, one for each millisecond, and a link back to the
+/* The optional microphone: physical endpoint 11 = EP5 IN (FIFO 5), isochronous. A ring of 12 TRBs, one for each millisecond, and a link back to the
  * first; they are given and taken back by the cache line, four at a time. The ring lies behind the other endpoints' TRBs, the sound in the part of
  * the buffers of endpoints 2 and 3 that those never use. */
 #define EP_MIC 11u
 /* The Pro Controller's own microphone: physical endpoint 7 = EP3 IN (FIFO 3), two channels. */
 #define EP_PAD_MIC 7u
 #define MIC_TRB_OFFSET (TRB_OFFSET + 1024u)
-#define MIC_GROUPS 4u
+#define MIC_GROUPS 3u
 #define MIC_PACKET 96u                     /* one channel; the controller's has two */
 #define MIC_ROOM 192u
 #define MIC_OFFSET (BUFFER_OFFSET + 2u * EP_BUFFER_BYTES + 1024u)
+/* The Pro Controller's headset: physical endpoint 6 = EP3 OUT, 48 kHz, two channels, up to 192 bytes a millisecond. The same kind of ring, 16 ms long;
+ * its sound lies behind the short answers in the buffer of endpoint 5. */
+#define EP_EAR 6u
+#define EAR_GROUPS 4u
+#define EAR_TRB_OFFSET (MIC_TRB_OFFSET + 512u)
+#define EAR_OFFSET (BUFFER_OFFSET + 5u * EP_BUFFER_BYTES + 1024u)
 #define EVENT_BYTES 4096u
 #define TRB_OFFSET 4096u
 #define BUFFER_OFFSET 8192u
@@ -81,6 +87,11 @@ struct dwc3 {
     uint8_t hid_able, hid_wanted, hid; /* the controller can; asked for; part of the present connection */
     uint8_t pad_able, pad; /* the game controller: the controller can; the kind that is on the bus now instead of everything else */
     uint8_t pad_mic, mic_able, mic, mic_alt, mic_group; /* the microphone, next to the mouse and keyboard: the controller can; part of the connection; streaming; the next four TRBs */
+    uint8_t ear_alt, ear_group, ear_mute, ear_set; /* the headset: streaming; the next four TRBs; muted; what a SET_CUR is about to change */
+    int16_t ear_volume; /* 1/256 dB */
+    uint32_t ear_counts[3]; /* packets heard, starts, milliseconds missed or empty */
+    void (*ear_give)(void *, const int16_t *, uint32_t, uint32_t);
+    void *ear_cookie;
     uint32_t mic_counts[3]; /* pieces sent, starts, milliseconds missed */
     void (*mic_take)(void *, int16_t *);
     void *mic_cookie;
@@ -386,16 +397,16 @@ static int configure_ep(struct dwc3 *d, unsigned ep, unsigned type,
 }
 static int ep_used(const struct dwc3 *d, unsigned ep)
 {
-    if (d->pad) return ep < EP_LEGACY_COUNT || (ep == EP_PAD_MIC && d->pad_mic && d->pad == PAD2_PRO);
+    if (d->pad) return ep < EP_LEGACY_COUNT || ((ep == EP_PAD_MIC || ep == EP_EAR) && d->pad_mic && d->pad == PAD2_PRO);
     return ep < d->ep_limit && ep != EP_TOLD && (ep < EP_VENDOR_COUNT || (ep & 1u));
 }
 /* What an endpoint is when the controller is programmed anew, before a connection says more; 0 for one that is not used. */
 static int ep_kind(const struct dwc3 *d, unsigned ep, unsigned *type, unsigned *packet)
 {
     if (!ep_used(d, ep)) return 0;
-    *type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL : ep == mic_ep(d) ? DWC3_DEPCMD_TYPE_ISOC :
+    *type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL : ep == mic_ep(d) || (d->pad && ep == EP_EAR) ? DWC3_DEPCMD_TYPE_ISOC :
             ep == EP_TOLD || ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-    *packet = ep < 2 ? d->control_packet : ep == mic_ep(d) ? d->pad ? MIC_ROOM : MIC_PACKET : d->pad ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
+    *packet = ep < 2 ? d->control_packet : d->pad && ep >= EP_EAR ? MIC_ROOM : ep == mic_ep(d) ? MIC_PACKET : d->pad ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
     return 1;
 }
 /* One TRB for a buffer that is clean in memory. The TRB is cleaned last, then the command orders after both. */
@@ -501,7 +512,7 @@ static void vendor_reset(struct dwc3 *d)
 static int ep_known(const struct dwc3 *d, unsigned index)
 {
     /* USB endpoint addresses of this configuration (CLEAR_FEATURE / GET_STATUS). */
-    return index == 0 || index == 0x81 || index == 2 || index == 0x82 || (d->pad && index == 1) || (d->pad && d->mic && index == 0x83) ||
+    return index == 0 || index == 0x81 || index == 2 || index == 0x82 || (d->pad && index == 1) || (d->pad && d->mic && (index == 3 || index == 0x83)) ||
            (d->vendor && (index == 3 || index == 0x83)) || (d->hid && index == 0x84) || (!d->pad && d->mic && index == 0x85);
 }
 static int set_configuration(struct dwc3 *d, unsigned value)
@@ -509,7 +520,7 @@ static int set_configuration(struct dwc3 *d, unsigned value)
     if (value > 1) return -1;
     if (d->configured && end_noncontrol(d)) return -4;
     d->configured = (uint8_t)value;
-    d->dtr = d->mic_alt = 0;
+    d->dtr = d->mic_alt = d->ear_alt = 0;
     vendor_reset(d);
     if (d->pad) {
         struct pad2_input in;                  /* copied by hand: no memcpy here */
@@ -536,14 +547,47 @@ static int set_configuration(struct dwc3 *d, unsigned value)
                                        (d->vendor ? (1u << EP_VOUT) | (1u << EP_VIN) : 0u) | (d->hid ? 1u << EP_HID : 0u)) : 0u));
     return 0;
 }
-/* The microphone's interface: alternate setting 1 has the stream. The endpoint is off without it. */
-static int set_microphone(struct dwc3 *d, unsigned alt)
+/* The interface of the microphone or the headset: alternate setting 1 has the stream. The endpoint is off without it. */
+static int set_stream(struct dwc3 *d, unsigned ep, uint8_t *setting, unsigned alt)
 {
-    if (end_transfer(d, mic_ep(d))) return -4;
-    d->mic_alt = (uint8_t)alt;
-    if (alt && configure_ep(d, mic_ep(d), DWC3_DEPCMD_TYPE_ISOC, d->pad ? MIC_ROOM : MIC_PACKET, CONFIGURE_AGAIN)) return -4;
-    wr(d, DWC3_DALEPENA, (rd(d, DWC3_DALEPENA) & ~(1u << mic_ep(d))) | (alt ? 1u << mic_ep(d) : 0u));
+    if (end_transfer(d, ep)) return -4;
+    *setting = (uint8_t)alt;
+    if (alt && configure_ep(d, ep, DWC3_DEPCMD_TYPE_ISOC, d->pad ? MIC_ROOM : MIC_PACKET, CONFIGURE_AGAIN)) return -4;
+    wr(d, DWC3_DALEPENA, (rd(d, DWC3_DALEPENA) & ~(1u << ep)) | (alt ? 1u << ep : 0u));
     return 0;
+}
+/* The host is ready and there is no transfer: the ring from a (micro)frame a little ahead. `asked` is the one of the event, which may be some time ago. */
+static int start_stream(struct dwc3 *d, unsigned ep, uint32_t offset, unsigned groups, uint32_t asked)
+{
+    const uint32_t interval = d->full_speed ? 1u : 8u, now = (rd(d, DWC3_DSTS) >> 3) & 0x3fffu;
+    const uint64_t ring = d->dma_device + offset;
+    struct dwc3_trb *const link = (struct dwc3_trb *)(void *)(d->dma_cpu + offset) + 4u * groups;
+    uint32_t frame = (asked & 0xc000u) | now;
+    unsigned i;
+    if (now < (asked & 0x3fffu)) frame += 0x4000u;
+    link->bpl = (uint32_t)ring; link->bph = (uint32_t)(ring >> 32); link->size = 0;
+    link->ctrl = DWC3_TRBCTL_LINK_TRB | DWC3_TRB_CTRL_HWO;
+    sync(d, link, 64, DWC3_TO_DEVICE);
+    for (i = 3; i <= 9; i += 3) {
+        const uint32_t from = (frame + i * interval) & ~(interval - 1u) & 0xffffu;
+        if (ep_command(d, ep, DWC3_DEPCMD_STARTTRANSFER | DWC3_DEPCMD_PARAM(from), (uint32_t)(ring >> 32), (uint32_t)ring, 0) == 0) {
+            d->active[ep] = 1;
+            return 1;
+        }
+    }
+    /* Too late each time. Ending it makes the controller ask again. */
+    d->active[ep] = 1;
+    (void)end_transfer(d, ep);
+    d->active[ep] = 0;
+    return 0;
+}
+/* Four TRBs of a ring: 1 when the controller is done with all of them. */
+static int group_done(struct dwc3 *d, struct dwc3_trb *t)
+{
+    unsigned i;
+    sync(d, t, 64, DWC3_FROM_DEVICE);
+    for (i = 0; i < 4 && !(t[i].ctrl & DWC3_TRB_CTRL_HWO); i++) { }
+    return i == 4;
 }
 static struct dwc3_trb *mic_trb(struct dwc3 *d, unsigned n) { return (struct dwc3_trb *)(void *)(d->dma_cpu + MIC_TRB_OFFSET) + n; }
 /* Four milliseconds of sound and their TRBs. */
@@ -568,31 +612,12 @@ static void mic_fill(struct dwc3 *d)
     d->mic_group = (uint8_t)((d->mic_group + 1u) % MIC_GROUPS);
     d->mic_counts[0]++;
 }
-/* The host asks and there is no transfer: one from a (micro)frame a little ahead. `asked` is the one of the question, which may be some time ago. */
 static int mic_start(struct dwc3 *d, uint32_t asked)
 {
-    const uint32_t interval = d->full_speed ? 1u : 8u, now = (rd(d, DWC3_DSTS) >> 3) & 0x3fffu;
-    const uint64_t ring = d->dma_device + MIC_TRB_OFFSET;
-    struct dwc3_trb *const link = mic_trb(d, 4u * MIC_GROUPS);
-    uint32_t frame = (asked & 0xc000u) | now;
     unsigned i;
-    if (now < (asked & 0x3fffu)) frame += 0x4000u;
     d->mic_group = 0;
     for (i = 0; i < MIC_GROUPS; i++) mic_fill(d);
-    link->bpl = (uint32_t)ring; link->bph = (uint32_t)(ring >> 32); link->size = 0;
-    link->ctrl = DWC3_TRBCTL_LINK_TRB | DWC3_TRB_CTRL_HWO;
-    sync(d, link, 64, DWC3_TO_DEVICE);
-    for (i = 3; i <= 9; i += 3) {
-        const uint32_t from = (frame + i * interval) & ~(interval - 1u) & 0xffffu;
-        if (ep_command(d, mic_ep(d), DWC3_DEPCMD_STARTTRANSFER | DWC3_DEPCMD_PARAM(from), (uint32_t)(ring >> 32), (uint32_t)ring, 0) == 0) {
-            d->active[mic_ep(d)] = 1; d->mic_counts[1]++;
-            return 0;
-        }
-    }
-    /* Too late each time. Ending it makes the controller ask again. */
-    d->active[mic_ep(d)] = 1;
-    (void)end_transfer(d, mic_ep(d));
-    d->active[mic_ep(d)] = 0;
+    d->mic_counts[1] += (uint32_t)start_stream(d, mic_ep(d), MIC_TRB_OFFSET, MIC_GROUPS, asked);
     return 0;
 }
 static int mic_pump(struct dwc3 *d)
@@ -600,16 +625,66 @@ static int mic_pump(struct dwc3 *d)
     unsigned done = 0, i;
     if (!d->active[mic_ep(d)]) return 0;
     while (done < MIC_GROUPS) {
-        const struct dwc3_trb *const t = mic_trb(d, d->mic_group * 4u);
-        sync(d, mic_trb(d, d->mic_group * 4u), 64, DWC3_FROM_DEVICE);
-        for (i = 0; i < 4 && !(t[i].ctrl & DWC3_TRB_CTRL_HWO); i++) { }
-        if (i < 4) break;
+        struct dwc3_trb *const t = mic_trb(d, d->mic_group * 4u);
+        if (!group_done(d, t)) break;
         for (i = 0; i < 4; i++) d->mic_counts[2] += DWC3_TRB_SIZE_TRBSTS(t[i].size) == DWC3_TRBSTS_MISSED_ISOC;
         mic_fill(d); done++;
     }
-    /* All of it gone: this was away for 16 ms, and the controller's schedule is in the past. From the start, when it asks. */
+    /* All of it gone: this was away for 12 ms, and the controller's schedule is in the past. From the start, when it asks. */
     if (done == MIC_GROUPS) return end_transfer(d, mic_ep(d));
     return done ? ep_command(d, mic_ep(d), DWC3_DEPCMD_UPDATETRANSFER | DWC3_DEPCMD_PARAM(d->resource[mic_ep(d)]), 0, 0, 0) : 0;
+}
+/* The headset's four next milliseconds are free for the console. */
+static void ear_arm(struct dwc3 *d)
+{
+    const unsigned first = d->ear_group * 4u;
+    struct dwc3_trb *const t = (struct dwc3_trb *)(void *)(d->dma_cpu + EAR_TRB_OFFSET) + first;
+    unsigned i;
+    for (i = 0; i < 4; i++) {
+        const uint64_t at = d->dma_device + EAR_OFFSET + (first + i) * MIC_ROOM;
+        t[i].bpl = (uint32_t)at; t[i].bph = (uint32_t)(at >> 32); t[i].size = MIC_ROOM;
+        t[i].ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_ISP_IMI | (i == 3 ? DWC3_TRB_CTRL_IOC : 0u);
+    }
+    sync(d, t, 64, DWC3_TO_DEVICE);
+    d->ear_group = (uint8_t)((d->ear_group + 1u) % EAR_GROUPS);
+}
+static int ear_start(struct dwc3 *d, uint32_t asked)
+{
+    unsigned i;
+    d->ear_group = 0;
+    for (i = 0; i < EAR_GROUPS; i++) ear_arm(d);
+    d->ear_counts[1] += (uint32_t)start_stream(d, EP_EAR, EAR_TRB_OFFSET, EAR_GROUPS, asked);
+    return 0;
+}
+/* What the volume makes of a sample, 65536 as it is: whole dB. */
+static uint32_t ear_gain(const struct dwc3 *d)
+{
+    uint32_t gain = 65536u;
+    int v = d->ear_volume;
+    if (d->ear_mute || v < -60 * 256) return 0;
+    for (; v <= -256; v += 256) gain = gain * 58409u >> 16;
+    return gain;
+}
+static int ear_pump(struct dwc3 *d)
+{
+    unsigned done = 0, i;
+    if (!d->active[EP_EAR]) return 0;
+    while (done < EAR_GROUPS) {
+        const unsigned first = d->ear_group * 4u;
+        struct dwc3_trb *const t = (struct dwc3_trb *)(void *)(d->dma_cpu + EAR_TRB_OFFSET) + first;
+        uint8_t *const sound = d->dma_cpu + EAR_OFFSET + first * MIC_ROOM;
+        if (!group_done(d, t)) break;
+        sync(d, sound, 4u * MIC_ROOM, DWC3_FROM_DEVICE);
+        for (i = 0; i < 4; i++) {
+            const uint32_t left = t[i].size & DWC3_TRB_SIZE_MASK;
+            if (DWC3_TRB_SIZE_TRBSTS(t[i].size) != DWC3_TRBSTS_OK || left > MIC_ROOM - 4u) { d->ear_counts[2]++; continue; }
+            d->ear_counts[0]++;
+            if (d->ear_give) d->ear_give(d->ear_cookie, (const int16_t *)(const void *)(sound + i * MIC_ROOM), (MIC_ROOM - left) / 4u, ear_gain(d));
+        }
+        ear_arm(d); done++;
+    }
+    if (done == EAR_GROUPS) return end_transfer(d, EP_EAR);
+    return done ? ep_command(d, EP_EAR, DWC3_DEPCMD_UPDATETRANSFER | DWC3_DEPCMD_PARAM(d->resource[EP_EAR]), 0, 0, 0) : 0;
 }
 static int setup_request(struct dwc3 *d)
 {
@@ -621,7 +696,7 @@ static int setup_request(struct dwc3 *d)
           ((uint32_t)index << 16) | length);
     d->control_three_stage = length != 0;
     d->control_length = 0;
-    d->sel_request = 0;
+    d->sel_request = d->ear_set = 0;
     if (s[0] == 0x80 && s[1] == 6) {
         reply = dwc3_descriptor(d, value >> 8, value & 255, d->super_speed ? 2 : d->full_speed, &n);
         ok = reply != 0;
@@ -633,12 +708,21 @@ static int setup_request(struct dwc3 *d)
         ok = 1;
     } else if (d->pad && d->mic && (s[0] == 0xa1 || s[0] == 0x21) && (index == 0x202 || index == 0x502) && (value == 0x100 || value == 0x200) &&
                length == value >> 8 && s[1] >= (s[0] >> 7 ? 0x81 : 1) && s[1] <= (s[0] >> 7 ? 0x84 : 1)) {
-        /* Mute and volume of the headset and its microphone: -60 to 0 dB in steps of one, at 0. What the console sets changes nothing. */
-        if (s[0] == 0x21) { d->sel_request = 1; d->control_length = length; d->control_state = CTRL_OUT_WAIT; return 0; }
+        /* Mute and volume of the headset and its microphone: -60 to 0 dB in steps of one. The microphone stays at 0 whatever the console sets. */
+        const int ears = index == 0x202;
+        if (s[0] == 0x21) {
+            d->sel_request = 1; d->ear_set = ears ? (uint8_t)length : 0;
+            d->control_length = length; d->control_state = CTRL_OUT_WAIT; return 0;
+        }
         d->control_reply[0] = 0; d->control_reply[1] = length == 1 ? 0 : s[1] == 0x82 ? 0xc4 : s[1] == 0x84 ? 1 : 0;
+        if (ears && s[1] == 0x81) {
+            d->control_reply[0] = length == 1 ? d->ear_mute : (uint8_t)d->ear_volume;
+            d->control_reply[1] = (uint8_t)((uint16_t)d->ear_volume >> 8);
+        }
         reply = d->control_reply; n = length; ok = 1;
-    } else if (d->pad && d->mic && s[0] == 1 && s[1] == 11 && value <= 1 && index == 3 && length == 0) {
-        ok = 1; /* the headset's sound: its endpoint stays off, and what the console sends there is lost */
+    } else if (d->pad && d->mic && d->configured && s[0] == 1 && s[1] == 11 && value <= 1 && index == 3 && length == 0) {
+        if (set_stream(d, EP_EAR, &d->ear_alt, value)) return -4;
+        ok = 1;
     } else if (d->pad && (s[0] & 0x60)) {
         ok = s[0] == 0x21 && s[1] == 10 && length == 0; /* SET_IDLE; no other class request, and none of the console port's below */
     } else if (d->hid && index == 3 && s[0] == 0x81 && s[1] == 6 && (value == 0x2100 || value == 0x2200)) {
@@ -665,9 +749,9 @@ static int setup_request(struct dwc3 *d)
     } else if (s[0] == 0x80 && s[1] == 8 && value == 0 && index == 0 && length == 1) {
         d->control_reply[0] = d->configured; reply = d->control_reply; n = 1; ok = 1;
     } else if (s[0] == 0x81 && s[1] == 10 && value == 0 && index < d->interfaces && length == 1) {
-        d->control_reply[0] = d->mic && index == (d->pad ? 4 : 5) ? d->mic_alt : 0; reply = d->control_reply; n = 1; ok = 1;
+        d->control_reply[0] = d->mic && index == (d->pad ? 4 : 5) ? d->mic_alt : d->mic && d->pad && index == 3 ? d->ear_alt : 0; reply = d->control_reply; n = 1; ok = 1;
     } else if (d->mic && d->configured && s[0] == 1 && s[1] == 11 && value <= 1 && index == (d->pad ? 4 : 5) && length == 0) {
-        if (set_microphone(d, value)) return -4;
+        if (set_stream(d, mic_ep(d), &d->mic_alt, value)) return -4;
         ok = 1;
     } else if (s[0] == 1 && s[1] == 11 && value == 0 && index < d->interfaces && length == 0) {
         ok = 1;
@@ -744,6 +828,8 @@ static int control_complete(struct dwc3 *d, unsigned ep, uint32_t residual)
         if (ep != 0 || residual != (uint32_t)d->control_packet - d->control_length) return stall(d);
         sync(d, buffer(d, 0), EP_BUFFER_BYTES, DWC3_FROM_DEVICE);
         if (!d->sel_request) copy(d->line_coding, buffer(d, 0), 7);
+        if (d->ear_set == 1) d->ear_mute = buffer(d, 0)[0] != 0;
+        if (d->ear_set == 2) d->ear_volume = (int16_t)(buffer(d, 0)[0] | buffer(d, 0)[1] << 8);
         d->control_state = CTRL_STATUS_IN_WAIT; return 0;
     case CTRL_STATUS_IN_ACTIVE:
     case CTRL_STATUS_OUT_ACTIVE: return setup_phase(d);
@@ -753,7 +839,7 @@ static int control_complete(struct dwc3 *d, unsigned ep, uint32_t residual)
 /* The game controller: both OUT endpoints always listen, answers before new questions, and a report whenever the last one is gone. */
 static int pad_pump(struct dwc3 *d)
 {
-    if (mic_pump(d)) return -4;
+    if (mic_pump(d) || ear_pump(d)) return -4;
     if (!d->active[EP_TOLD] && transfer(d, EP_TOLD, DWC3_TRBCTL_NORMAL, PAD2_BYTES)) return -4;
     if (d->pad2.reply_bytes && !d->active[EP_IN]) {
         copy(buffer(d, EP_IN), d->pad2.reply, d->pad2.reply_bytes);
@@ -875,6 +961,8 @@ static int handle_event(struct dwc3 *d, uint32_t event)
     }
     if (ep == mic_ep(d) && d->mic) /* what went out is looked at in mic_pump */
         return type == DWC3_DEPEVT_XFERNOTREADY && d->mic_alt && !d->active[ep] ? mic_start(d, event >> 16) : 0;
+    if (d->pad && ep == EP_EAR)
+        return type == DWC3_DEPEVT_XFERNOTREADY && d->ear_alt && !d->active[ep] ? ear_start(d, event >> 16) : 0;
     if (ep < 2) {
         d->ep0_events++;
         if (type == DWC3_DEPEVT_XFERNOTREADY) d->ep0_not_ready++;
@@ -1350,6 +1438,19 @@ int dwc3_pad_state(const struct dwc3 *d, uint32_t counts[3])
     if (!d || !d->initialized || !d->pad) return 0;
     if (counts) { counts[0] = d->pad2.questions; counts[1] = d->pad2.unknown; counts[2] = d->pad2.reports; }
     return !dwc3_configured(d) ? 1 : d->pad2.started ? 3 : 2;
+}
+void dwc3_ear_sink(struct dwc3 *d, void (*give)(void *, const int16_t *, uint32_t, uint32_t), void *cookie)
+{
+    if (!d || !d->initialized) return;
+    d->ear_cookie = cookie; d->ear_give = give;
+}
+int dwc3_ear_state(const struct dwc3 *d, uint32_t counts[3], int *volume)
+{
+    unsigned i;
+    if (!d || !d->initialized) return 0;
+    for (i = 0; counts && i < 3; i++) counts[i] = d->ear_counts[i];
+    if (volume) *volume = d->ear_mute ? -32768 : d->ear_volume;
+    return d->pad && d->configured && d->ear_alt;
 }
 void dwc3_pad_headset(struct dwc3 *d, unsigned state) { if (d && d->initialized) d->pad2.headset = (uint8_t)state; }
 const uint8_t *dwc3_pad_question(const struct dwc3 *d) { return d && d->initialized && d->pad ? d->pad2.asked : 0; }

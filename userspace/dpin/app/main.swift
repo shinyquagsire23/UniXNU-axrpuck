@@ -156,7 +156,13 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
     private func hears(_ what: Int) {
         if what == 0 {
             if voice != .none {speak(false); voice = .none}
-        } else if voice == .none {voice = .off; say("the other side has our microphone")}
+        } else if voice == .none {
+            voice = .off
+            say("the other side has our microphone")
+#if LISTEN
+            speak(true)
+#endif
+        }
         if recorded != (what == 2) {recorded = what == 2; say(recorded ? "the other side records" : "the other side records no more")}
         if voice == .on, mic?.runs == false {speak(false); speak(true)}      // another route, or an interruption
     }

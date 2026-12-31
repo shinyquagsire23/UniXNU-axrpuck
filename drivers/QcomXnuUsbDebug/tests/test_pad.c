@@ -24,9 +24,10 @@ static void write32(void *c, uint32_t reg, uint32_t value)
         if (value & DWC3_DCTL_CSFTRST) producer = 0;
         regs[DWC3_DSTS / 4] = connected | (value & DWC3_DCTL_RUN_STOP ? 0 : DWC3_DSTS_DEVCTRLHLT);
     }
+    if (reg == DWC3_DEPCMD(6) && (value & 15) == DWC3_DEPCMD_STARTTRANSFER && pad) assert(regs[DWC3_DEPCMDPAR1(6) / 4] == (uint32_t)dma_bus + 4096 + 1024 + 512);
     if (reg >= DWC3_DEPCMD(0) && reg <= DWC3_DEPCMD(9) && (reg & 15) == 12) {
         unsigned ep = (reg - DWC3_DEPCMD(0)) / 16, cmd = value & 15;
-        assert(ep != 8 && (pad ? ep < 6 || (pad == 2 && ep == 7) : ep != 2));
+        assert(ep != 8 && (pad ? ep < 6 || (pad == 2 && ep < 8) : ep != 2));
         commands[ep][cmd]++;
         regs[reg / 4] = cmd;
         if (cmd == DWC3_DEPCMD_SETEPCONFIG && ep == 9) assert(((regs[DWC3_DEPCMDPAR0(9) / 4] >> 17) & 15) == 4);
@@ -108,6 +109,13 @@ static void question(const uint8_t *q, unsigned n)
     memcpy(dma + (eptrb(4)->bpl - dma_bus), q, n);
     complete(4, 64 - n, 0);
 }
+static unsigned ears_frames, ears_gain; static int16_t ears_next;
+static void ears(void *c, const int16_t *s, uint32_t frames, uint32_t gain)
+{
+    assert(c == dma && frames <= 48);
+    for (uint32_t i = 0; i < 2 * frames; i++) assert(s[i] == ears_next++);
+    ears_frames += frames; ears_gain = gain;
+}
 static void tone(void *c, int16_t *out) { (void)c; for (unsigned i = 0; i < DWC3_MIC_PIECE; i++) out[i] = (int16_t)i; }
 int main(void)
 {
@@ -158,7 +166,35 @@ int main(void)
     setup(0x80, 6, 0x200, 0, 255); assert(answer() == 252 && r[2] == 252 && r[4] == 5);
     setup(0, 9, 1, 0, 0); status_in();
     assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x3f && dwc3_mic_state(dev, 0) == 1);
-    setup(1, 11, 1, 3, 0); status_in(); assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x3f);
+    /* What the console plays: whole and short packets, one that was missed, twice round the ring, and a poll that came too late. */
+    dwc3_ear_sink(dev, ears, dma);
+    setup(1, 11, 1, 3, 0); status_in(); assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x7f && dwc3_ear_state(dev, counts, 0) == 1);
+    setup(0x81, 10, 0, 3, 1); assert(answer() == 1 && r[0] == 1);
+    event(6u << 1 | DWC3_DEPEVT_XFERNOTREADY << 6 | 100u << 16); assert(dwc3_poll(dev, 32) == 1 && commands[6][DWC3_DEPCMD_STARTTRANSFER] == 1);
+    struct dwc3_trb *const ring = (void *)(dma + 4096 + 1024 + 512);
+    int16_t wrote = 0; unsigned want = 0;
+    for (unsigned k = 0; k < 36; k++) {
+        struct dwc3_trb *t = ring + k % 16;
+        const unsigned bytes = k == 5 ? 0 : k % 3 == 1 ? 188 : 192;
+        assert(t->ctrl & DWC3_TRB_CTRL_HWO && t->ctrl & DWC3_TRB_CTRL_CSP && t->size == 192 && !(t->ctrl & DWC3_TRB_CTRL_LST));
+        for (unsigned i = 0; i < bytes / 2; i++) ((int16_t *)(void *)(dma + (t->bpl - (uint32_t)dma_bus)))[i] = wrote++;
+        t->ctrl &= ~DWC3_TRB_CTRL_HWO; t->size = (192 - bytes) | (k == 5 ? (unsigned)DWC3_TRBSTS_MISSED_ISOC << 28 : 0); want += bytes / 4;
+        if (k % 4 == 3) { dwc3_poll(dev, 32); assert(ears_frames == want && ears_gain == 65536); }
+    }
+    dwc3_ear_state(dev, counts, 0); assert(counts[0] == 35 && counts[1] == 1 && counts[2] == 1 && commands[6][DWC3_DEPCMD_UPDATETRANSFER] == 9);
+    /* The console's volume: -6 dB is half, and mute is mute. */
+    setup(0x21, 1, 0x200, 0x202, 2); not_ready(0, DEPEVT_STATUS_CONTROL_DATA); dma[8192] = 0; dma[8193] = 0xfa; complete(0, 62, 0); status_in();
+    int volume; dwc3_ear_state(dev, 0, &volume); assert(volume == -6 * 256);
+    setup(0xa1, 0x81, 0x200, 0x202, 2); assert(answer() == 2 && !r[0] && r[1] == 0xfa);
+    ears_next = 0; memset(dma + (ring[4].bpl - (uint32_t)dma_bus), 0, 4 * 192);
+    for (unsigned k = 4; k < 8; k++) { ring[k].ctrl &= ~DWC3_TRB_CTRL_HWO; ring[k].size = 192 - 4; ((int16_t *)(void *)(dma + (ring[k].bpl - (uint32_t)dma_bus)))[0] = (int16_t)(2 * (k - 4)); ((int16_t *)(void *)(dma + (ring[k].bpl - (uint32_t)dma_bus)))[1] = (int16_t)(2 * (k - 4) + 1); }
+    dwc3_poll(dev, 32); assert(ears_gain > 32700 && ears_gain < 33000);
+    setup(0x21, 1, 0x100, 0x202, 1); not_ready(0, DEPEVT_STATUS_CONTROL_DATA); dma[8192] = 1; complete(0, 63, 0); status_in();
+    dwc3_ear_state(dev, 0, &volume); assert(volume == -32768);
+    dwc3_ear_sink(dev, 0, 0);
+    for (unsigned k = 0; k < 16; k++) { ring[k].ctrl &= ~DWC3_TRB_CTRL_HWO; ring[k].size = 0; }
+    dwc3_poll(dev, 32); assert(commands[6][DWC3_DEPCMD_ENDTRANSFER] == 1);
+    setup(1, 11, 0, 3, 0); status_in(); assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0x3f && !dwc3_ear_state(dev, 0, 0));
     dwc3_mic_source(dev, tone, 0);
     setup(1, 11, 1, 4, 0); status_in(); dwc3_poll(dev, 32);
     assert((regs[DWC3_DALEPENA / 4] & 0x3ff) == 0xbf && dwc3_mic_state(dev, 0) == 2);

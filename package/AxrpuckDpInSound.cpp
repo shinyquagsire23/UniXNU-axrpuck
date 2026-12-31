@@ -16,6 +16,7 @@
 #include "AxrpuckDpAudio.h"
 #include "AxrpuckDpInSound.h"
 #include "AxrpuckGpr.h"
+#include "../drivers/QcomXnuUsbDebug/include/QcomXnuUsbDebug.h"
 
 namespace {
 constexpr uint32_t kPeriodBytes = AX_RING_PERIOD * AX_RING_CHANNELS * 2, kSlotBytes = 2048, kSlots = kDpInSoundBytes / kSlotBytes, kInFlight = 4;
@@ -47,6 +48,7 @@ struct State {
     bool driving;                                      // the DSP's own clock could not be ended: its pins stay off the bridge
     uint32_t way;                                      // into kWays; the next one is tried when nothing comes
     int32_t peak;
+    uint64_t ears;                                     // when a console last played on the emulated headset, ms
 };
 State *gS;
 
@@ -140,7 +142,14 @@ void take(const ArAnswer &a, bool keep) {
         if (v > gS->peak) gS->peak = v;
         else if (-v > gS->peak) gS->peak = -v;
     }
-    if (keep) __atomic_store_n(&gS->ring->written, at + frames, __ATOMIC_RELEASE);
+    // A period that a console's headset got in between of is left out.
+    uint64_t was = at;
+    if (keep) (void)__atomic_compare_exchange_n(&gS->ring->written, &was, at + frames, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+// The console plays on the emulated controller's headset: the display's own sound is silent then, and its ring gets this one.
+bool ears() {
+    const uint64_t last = __atomic_load_n(&gS->ears, __ATOMIC_ACQUIRE);
+    return last && nowMs() < last + 100;
 }
 bool wanted() {return __atomic_load_n(&gS->wanted, __ATOMIC_ACQUIRE);}
 
@@ -171,7 +180,7 @@ bool record(const Way &way) {
         }
         ArAnswer a;
         if (nextAnswer(a, 100)) {
-            if (a.opcode == AR_OP_READ_DONE) take(a, !way.own);
+            if (a.opcode == AR_OP_READ_DONE) take(a, !way.own && !ears());
             else if (a.opcode == GPR_OP_BASIC_RESULT && a.status && !gS->errors++) printf("axrpuck dpin sound: refused %#x: %#x\n", a.result_opcode, a.status);
         }
         const uint64_t now = nowMs();
@@ -231,6 +240,17 @@ void axrpuck_dpin_sound_answer(const uint8_t *packet, uint32_t length) {
     }
     IOLockWakeup(s->lock, &s->count, false);
     IOLockUnlock(s->lock);
+}
+// From the USB poll, with interrupts off.
+extern "C" void qcom_usb_debug_board_sound(const int16_t *samples, uint32_t frames, uint32_t gain) {
+    State *s = __atomic_load_n(&gS, __ATOMIC_ACQUIRE);
+    if (!s || frames > AX_RING_PERIOD) return;
+    __atomic_store_n(&s->ears, nowMs(), __ATOMIC_RELEASE);
+    int16_t *const out = axRingSamples(s->ring);
+    uint64_t at = s->ring->written;
+    for (uint32_t i = 0; i < frames * AX_RING_CHANNELS; ++i)
+        out[(at * AX_RING_CHANNELS + i) & (AX_RING_FRAMES * AX_RING_CHANNELS - 1)] = int16_t(int64_t(samples[i]) * gain / 65536);
+    (void)__atomic_compare_exchange_n(&s->ring->written, &at, at + frames, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
 IOBufferMemoryDescriptor *axrpuck_dpin_sound_ring(void) {return gS ? gS->ringMemory : nullptr;}
 void axrpuck_dpin_sound(bool on) {
