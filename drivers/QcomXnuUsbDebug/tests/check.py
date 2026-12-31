@@ -49,6 +49,13 @@ def main():
     exe = out / 'generic-hid'
     run([host, *base, ROOT / 'tests/test_hid.c', ROOT / 'usb/Dwc3.c', '-o', exe])
     checks['generic-hid'] = run([exe])
+    # The game controller for a console: its protocol against recordings, and the device on the bus.
+    exe = out / 'generic-pad2'
+    run([host, *base, ROOT / 'tests/test_pad2.c', '-o', exe])
+    checks['generic-pad2'] = run([exe])
+    exe = out / 'generic-pad'
+    run([host, *base, ROOT / 'tests/test_pad.c', ROOT / 'usb/Dwc3.c', '-o', exe])
+    checks['generic-pad'] = run([exe])
     # The protocol header is shared with the C++ IOKit adapter: it must compile freestanding as C++ too.
     probe_cpp = out / 'uxbk-probe.cpp'
     probe_cpp.write_text('#include "include/UxbkProtocol.h"\nint f(unsigned char *b) { return (int)uxbk_request_encode(b, 2, 1, 0, 0, 1); }\n')

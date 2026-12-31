@@ -1171,7 +1171,22 @@ static void hid_owned(void)
         __atomic_store_n(&hid_tail, tail + 1u, __ATOMIC_RELEASE);
     }
 }
-static int poll_owned(void) { return poll_owned_budget(hid_state ? 8u : 1u); }
+/* The game controller. A change of the buttons waits until the last one went out with a report; the mouse adds up. */
+static struct { uint8_t report[DWC3_PAD_INPUT_BYTES]; } pad_queue[HID_QUEUE];
+static volatile uint32_t pad_head, pad_tail, pad_offered, pad_state;
+static unsigned int pad_now;                             /* what the port is; changed by link_recover_owned */
+void qcom_usb_debug_pad_offer(unsigned int kind) { __atomic_store_n(&pad_offered, kind, __ATOMIC_RELEASE); }
+int qcom_usb_debug_pad_state(void) { return (int)__atomic_load_n(&pad_state, __ATOMIC_ACQUIRE); }
+int qcom_usb_debug_pad_send(const void *report, size_t bytes)
+{
+    const uint32_t head = pad_head;
+    if (!report || bytes != DWC3_PAD_INPUT_BYTES || !qcom_usb_debug_pad_state()) return -1;
+    if (head - __atomic_load_n(&pad_tail, __ATOMIC_ACQUIRE) >= HID_QUEUE) return 0;
+    bytes_copy(pad_queue[head % HID_QUEUE].report, report, bytes);
+    __atomic_store_n(&pad_head, head + 1u, __ATOMIC_RELEASE);
+    return 1;
+}
+static int poll_owned(void) { return poll_owned_budget(hid_state || pad_now ? 8u : 1u); }
 /* Link watchdog. After any physical re-attach of the data port (a cable replug, or the audio DSP's USB-C stack restarting
  * the port when UniXNU-axrpuck adsp=2 starts it) the host sees the device connect but no packet gets through (lab log 54).
  * Once the device has been configured, a link that stays unconfigured, or whose SOF frame number stops, for
@@ -1224,7 +1239,7 @@ __attribute__((weak)) int qcom_usb_debug_board_apsd(uint32_t *status)
     if (status) *status = 0;
     return -1;
 }
-static void link_line(const char *what, uint32_t value, uint64_t ms)
+static __attribute__((noinline, minsize)) void link_line(const char *what, uint32_t value, uint64_t ms)
 {
     char line[160], *p;
     QUSB_U32 dsts = 0;
@@ -1244,7 +1259,7 @@ static char *append_signed(char *to, int value)
     /* Unsigned arithmetic: the build allows no sanitizer overflow imports. */
     return append_decimal(to, value < 0 ? (uint64_t)0 - (uint64_t)(int64_t)value : (uint64_t)value);
 }
-static void link_recover_owned(unsigned int attempt)
+static __attribute__((noinline, minsize)) void link_recover_owned(unsigned int attempt)
 {
     char board[320], line[520], *p;
     unsigned int stage = attempt < 3u ? attempt : 3u;
@@ -1279,9 +1294,10 @@ static void link_recover_owned(unsigned int attempt)
     (void)physical_read(0, QUSB_DWC3_BASE + USB_HS_PHY_CTRL, &vbus_after);
     native.status.io_failed = 0;
     dwc3_link_events(native.core, events);
+    if (dwc3_pad(native.core, pad_now)) { pad_now = 0; (void)dwc3_pad(native.core, 0); }
     /* Stage 2 on: a core soft reset and the device programming again (the firmware's UsbfnDwcCoreInitImpl). */
     if (stage >= 2u) {
-        on = dwc3_reinit(native.core, 0);
+        on = dwc3_reinit(native.core, pad_now != 0);
         if (!on) on = dwc3_start(native.core);
     } else {
         on = dwc3_recover(native.core);
@@ -1402,6 +1418,74 @@ static void link_beacon_owned(uint64_t now, uint64_t frequency)
 /* For a board whose data port lends its fast lanes to something else for a while: they are back. A link that came up at high speed meanwhile is
  * then reconnected once, at SuperSpeed; when that comes up at high speed again, it stays so. */
 static volatile uint32_t link_lanes_back;
+/* 1: the port is a game controller, and nothing below applies. */
+static __attribute__((noinline, minsize)) int pad_owned(void)
+{
+    static uint8_t buttons[3];
+    static uint32_t questions, reports, lines, failed;
+    static uint64_t since;
+    const unsigned int wanted = __atomic_load_n(&pad_offered, __ATOMIC_ACQUIRE);
+    const uint64_t frequency = native.status.counter_frequency, now = counter();
+    uint32_t counts[3] = {0}, head, state;
+    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !frequency || !native.core) return 0;
+    if (!wanted) failed = 0;
+    if (wanted != pad_now && !failed) {
+        const unsigned int was = pad_now;
+        pad_now = wanted;
+        link_line(wanted ? "becomes a game controller," : "is the debug device again, was", wanted ? wanted : was, 0);
+        /* Two at least: the whole device is another. Like an attach: the cable watch may have found "no cable", as this board feeds the console. */
+        link.attempts = 3u;
+        link.detached = link.beaconing = link.observing = link_hold = 0;
+        link.attach_at = link.hid_since = link.data_since = 0;
+        link_recover_owned(link.attempts);
+        link.last_attempt = link.stall_since = since = counter();
+        failed = wanted && !pad_now;
+        if (failed) link_line("cannot be a game controller,", wanted, 0);
+        questions = reports = lines = 0;
+        bytes_zero(buttons, sizeof(buttons));
+        __atomic_store_n(&pad_tail, __atomic_load_n(&pad_head, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    }
+    state = (uint32_t)dwc3_pad_state(native.core, counts);
+    if (state != pad_state) {
+        if (state > 1u || pad_state > 1u) link_line("game controller: state", state, (now - since) * 1000u / frequency);
+        __atomic_store_n(&pad_state, state, __ATOMIC_RELEASE);
+    }
+    if (!pad_now) return 0;
+    if (counts[0] != questions && lines < 120u) {
+        const uint8_t *q = dwc3_pad_question(native.core);
+        char line[160], *p = append_text(line, "QCOM USB LINK game controller asked");
+        unsigned int i;
+        /* Pairing, the console's address and its key: not for a log. */
+        const int private = q && (q[0] == 0x15 || (q[0] == 3 && (q[3] == 7 || q[3] == 0x0d)));
+        for (i = 0; q && i < (private ? 8u : 24u); i++) {
+            *p++ = i & 3u ? '.' : ' ';
+            *p++ = "0123456789abcdef"[q[i] >> 4];
+            *p++ = "0123456789abcdef"[q[i] & 15];
+        }
+        p = append_text(p, " unknown "); p = append_decimal(p, counts[1]);
+        for (i = 24; q && counts[1] && i < 26u; i++) {
+            *p++ = i & 1u ? '.' : ' ';
+            *p++ = "0123456789abcdef"[q[i] >> 4];
+            *p++ = "0123456789abcdef"[q[i] & 15];
+        }
+        *p++ = '\n';
+        (void)backlog_write(line, (size_t)(p - line));
+        qcom_usb_debug_board_link_note(line, (size_t)(p - line));
+        lines++;
+    }
+    questions = counts[0];
+    for (head = __atomic_load_n(&pad_head, __ATOMIC_ACQUIRE); pad_tail != head;) {
+        const uint8_t *const r = pad_queue[pad_tail % HID_QUEUE].report;
+        if (r[2] != buttons[0] || r[3] != buttons[1] || r[4] != buttons[2]) {
+            if (state == 3u && counts[2] == reports) break;
+            reports = counts[2];
+            bytes_copy(buttons, r + 2, sizeof(buttons));
+        }
+        (void)dwc3_pad_input(native.core, r);
+        __atomic_store_n(&pad_tail, pad_tail + 1u, __ATOMIC_RELEASE);
+    }
+    return 1;
+}
 void qcom_usb_debug_lanes_back(void) {__atomic_store_n(&link_lanes_back, 1u, __ATOMIC_RELEASE);}
 static void link_watch_owned(void)
 {
@@ -2032,7 +2116,7 @@ void qcom_usb_debug_poll(void)
     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
     (void)poll_owned();
     hid_owned();
-    link_watch_owned();
+    if (!pad_owned()) link_watch_owned();
     if (__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) &&
         native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
         buffer_status_owned();

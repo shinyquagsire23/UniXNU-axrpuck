@@ -130,6 +130,13 @@ int qcom_usb_debug_register_pointer(qcom_usb_pointer_handler handler);
 void qcom_usb_debug_hid_offer(int on);
 int qcom_usb_debug_hid_ready(void);
 int qcom_usb_debug_hid_send(const void *report, size_t bytes);
+/* The port as a Switch 2 controller instead of this whole device (dwc3_pad in usb/Dwc3.h), for a console that this board feeds and that has no use
+ * for a debug console. offer: 1 the right Joy-Con 2, 2 the Pro Controller 2, 0 the debug device again; both ways with a reconnect, at the next
+ * poll. The cable watch rests meanwhile, so the caller has to take the offer back when the cable goes. state: 0 off, 1 waiting for the console,
+ * 2 enumerated, 3 asked for reports. send takes DWC3_PAD_INPUT_BYTES: 1 queued, 0 full, -1 off. */
+void qcom_usb_debug_pad_offer(unsigned int kind);
+int qcom_usb_debug_pad_state(void);
+int qcom_usb_debug_pad_send(const void *report, size_t bytes);
 /* The FRAME command: pictures of the display over the block bridge. Bits 63..32 the first frame's id, 15..8 how many frames (one after the
  * other), 7..0 the reduction (1: every pixel, 2: every second one, ... 8). Same rules and results as the pointer handler. */
 typedef int (*qcom_usb_frame_handler)(uint64_t argument);

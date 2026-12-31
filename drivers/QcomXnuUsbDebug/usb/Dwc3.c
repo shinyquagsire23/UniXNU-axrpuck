@@ -4,10 +4,13 @@
  */
 #include "Dwc3.h"
 #include "Dwc3Regs.h"
+#include "Pad2.h"
 
 #define EP_COUNT 10u
 #define EP_VENDOR_COUNT 8u
 #define EP_LEGACY_COUNT 6u
+/* Physical endpoint 2, EP1 OUT, is only the game controller's (dwc3_pad): what a console tells it. That device uses 2 to 5. */
+#define EP_TOLD 2u
 #define EP_NOTIFY 3u
 #define EP_OUT 4u
 #define EP_IN 5u
@@ -63,6 +66,9 @@ struct dwc3 {
     /* Optional vendor function. ep_limit is 6 without it, so the CDC-only device never touches EP 6/7. */
     uint8_t vendor, ep_limit, interfaces;
     uint8_t hid_able, hid_wanted, hid; /* the controller can; asked for; part of the present connection */
+    uint8_t pad_able, pad; /* the game controller: the controller can; the kind that is on the bus now instead of everything else */
+    uint32_t pad_frame;
+    struct pad2 pad2;
     uint32_t vendor_state, vendor_generation, vendor_fifo;
     struct vendor_xfer {
         uint8_t *cpu;
@@ -320,7 +326,7 @@ static int end_transfer(struct dwc3 *d, unsigned ep)
 static int end_noncontrol(struct dwc3 *d)
 {
     unsigned ep;
-    for (ep = EP_NOTIFY; ep < EP_COUNT; ep++) if (end_transfer(d, ep)) return -4;
+    for (ep = EP_TOLD; ep < EP_COUNT; ep++) if (end_transfer(d, ep)) return -4;
     d->zlp_pending = 0;
     return 0;
 }
@@ -378,6 +384,11 @@ const void *dwc3_descriptor(const struct dwc3 *d, unsigned type, unsigned index,
     const uint8_t *p = 0;
     size_t n = 0;
     if (!d || !d->initialized) { if (length) *length = 0; return 0; }
+    if (d->pad) {
+        p = pad2_descriptor(d->pad, type, index, (uint8_t *)d->control_reply, &n);
+        if (length) *length = n;
+        return p;
+    }
     if (index == 0) {
         switch (type) {
         case 1: p = fs == 2 ? d->super_descriptor : d->device_descriptor; n = sizeof(d->device_descriptor); break;
@@ -434,7 +445,7 @@ static void vendor_reset(struct dwc3 *d)
 static int ep_known(const struct dwc3 *d, unsigned index)
 {
     /* USB endpoint addresses of this configuration (CLEAR_FEATURE / GET_STATUS). */
-    return index == 0 || index == 0x81 || index == 2 || index == 0x82 ||
+    return index == 0 || index == 0x81 || index == 2 || index == 0x82 || (d->pad && index == 1) ||
            (d->vendor && (index == 3 || index == 0x83)) || (d->hid && index == 0x84);
 }
 static int set_configuration(struct dwc3 *d, unsigned value)
@@ -444,6 +455,18 @@ static int set_configuration(struct dwc3 *d, unsigned value)
     d->configured = (uint8_t)value;
     d->dtr = 0;
     vendor_reset(d);
+    if (d->pad) {
+        struct pad2_input in;                  /* copied by hand: no memcpy here */
+        pad2_copy(&in, &d->pad2.in, sizeof in);
+        pad2_begin(&d->pad2, d->pad);
+        pad2_copy(&d->pad2.in, &in, sizeof in);
+        if (value && (configure_ep(d, EP_TOLD, DWC3_DEPCMD_TYPE_INTR, PAD2_BYTES, CONFIGURE_AGAIN) ||
+                      configure_ep(d, EP_NOTIFY, DWC3_DEPCMD_TYPE_INTR, PAD2_BYTES, CONFIGURE_AGAIN) ||
+                      configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, PAD2_BYTES, CONFIGURE_AGAIN) ||
+                      configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, PAD2_BYTES, CONFIGURE_AGAIN))) return -4;
+        wr(d, DWC3_DALEPENA, 3u | (value ? 1u << EP_TOLD | 1u << EP_NOTIFY | 1u << EP_OUT | 1u << EP_IN : 0u));
+        return 0;
+    }
     /* The host starts every endpoint at sequence number 0 now. "Modify" at CONNECTDONE keeps the numbers of the connection before. */
     if (value && (configure_ep(d, EP_NOTIFY, DWC3_DEPCMD_TYPE_INTR, 16, CONFIGURE_AGAIN) ||
                   configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_AGAIN) ||
@@ -469,6 +492,14 @@ static int setup_request(struct dwc3 *d)
     if (s[0] == 0x80 && s[1] == 6) {
         reply = dwc3_descriptor(d, value >> 8, value & 255, d->super_speed ? 2 : d->full_speed, &n);
         ok = reply != 0;
+    } else if (d->pad && pad2_setup(d->pad, s, d->control_reply, &n)) {
+        reply = d->control_reply; ok = 1;
+    } else if (d->pad && index == 0 && s[0] == 0x81 && s[1] == 6 && (value == 0x2100 || value == 0x2200)) {
+        if (value == 0x2200) reply = pad2_hid_report(d->pad, &n);
+        else { reply = pad2_descriptor(d->pad, 2, 0, d->control_reply, &n) + 18; n = 9; }
+        ok = 1;
+    } else if (d->pad && (s[0] & 0x60)) {
+        ok = s[0] == 0x21 && s[1] == 10 && length == 0; /* SET_IDLE; no other class request, and none of the console port's below */
     } else if (d->hid && index == 3 && s[0] == 0x81 && s[1] == 6 && (value == 0x2100 || value == 0x2200)) {
         reply = value == 0x2200 ? hid_report : hid_config_hs + 107; n = value == 0x2200 ? sizeof(hid_report) : 9; ok = 1;
     } else if (d->hid && index == 3 && s[0] == 0x21 && s[1] == 10 && length == 0) {
@@ -575,10 +606,29 @@ static int control_complete(struct dwc3 *d, unsigned ep, uint32_t residual)
     default: return stall(d);
     }
 }
+/* The game controller: both OUT endpoints always listen, answers before new questions, and a report whenever the last one is gone. */
+static int pad_pump(struct dwc3 *d)
+{
+    if (!d->active[EP_TOLD] && transfer(d, EP_TOLD, DWC3_TRBCTL_NORMAL, PAD2_BYTES)) return -4;
+    if (d->pad2.reply_bytes && !d->active[EP_IN]) {
+        copy(buffer(d, EP_IN), d->pad2.reply, d->pad2.reply_bytes);
+        if (transfer(d, EP_IN, DWC3_TRBCTL_NORMAL, d->pad2.reply_bytes)) return -4;
+        d->pad2.reply_bytes = 0;
+    }
+    if (!d->pad2.reply_bytes && !d->active[EP_OUT] && transfer(d, EP_OUT, DWC3_TRBCTL_NORMAL, PAD2_BYTES)) return -4;
+    if (d->pad2.started && !d->active[EP_NOTIFY]) {
+        const uint32_t frame = (rd(d, DWC3_DSTS) >> 3) & 0x3fffu; /* one each millisecond at full speed */
+        pad2_input_report(&d->pad2, (frame - d->pad_frame) & 0xffu, buffer(d, EP_NOTIFY));
+        d->pad_frame = frame;
+        if (transfer(d, EP_NOTIFY, DWC3_TRBCTL_NORMAL, PAD2_BYTES)) return -4;
+    }
+    return 0;
+}
 static int pump(struct dwc3 *d)
 {
     uint32_t n, i;
     if (!d->configured) return 0;
+    if (d->pad) return pad_pump(d);
     /* Keep one bulk-OUT transfer armed. Completed bytes are copied into the
      * finite RX ring by handle_event before this function rearms it. */
     if (!d->active[EP_OUT] && transfer(d, EP_OUT, DWC3_TRBCTL_NORMAL, EP_BUFFER_BYTES)) return -4;
@@ -630,13 +680,14 @@ static int device_event(struct dwc3 *d, unsigned event)
         d->packet_size = d->super_speed ? 1024 : d->full_speed ? 64 : 512;
         d->control_packet = d->super_speed ? 512 : 64;
         d->data_transfers = 0;
-        d->hid = d->hid_able && d->hid_wanted && !d->super_speed;
-        if (d->vendor) d->interfaces = d->hid ? 4 : 3;
+        d->hid = d->hid_able && d->hid_wanted && !d->super_speed && !d->pad;
+        if (d->pad) d->interfaces = 2;
+        else if (d->vendor) d->interfaces = d->hid ? 4 : 3;
         if (configure_ep(d, 0, DWC3_DEPCMD_TYPE_CONTROL, d->control_packet, CONFIGURE_MODIFY) ||
             configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, d->control_packet, CONFIGURE_MODIFY) ||
             configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_MODIFY) ||
             configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_MODIFY)) return -4;
-        if (d->vendor &&
+        if (d->vendor && !d->pad &&
             (configure_ep(d, EP_VIN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_MODIFY) ||
              configure_ep(d, EP_VOUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, CONFIGURE_MODIFY))) return -4;
         if (d->control_state == CTRL_SETUP && d->active[0]) return 0;   /* still armed from before the reset */
@@ -672,7 +723,7 @@ static int handle_event(struct dwc3 *d, uint32_t event)
     ep = (event >> 1) & 31u;
     type = (event >> 6) & 15u;
     status = (event >> 12) & 15u;
-    if (ep >= d->ep_limit || ep == 2 || ep == EP_VENDOR_COUNT) {
+    if (ep >= (d->pad ? EP_LEGACY_COUNT : d->ep_limit) || (ep == EP_TOLD && !d->pad) || ep == EP_VENDOR_COUNT) {
         trace(d, DWC3_TRACE_BAD_EVENT, event, 1); return 0;
     }
     if (ep < 2) {
@@ -692,6 +743,14 @@ static int handle_event(struct dwc3 *d, uint32_t event)
             return setup_phase(d);
         if (ep < 2) return control_complete(d, ep, residual);
         if (DWC3_TRB_SIZE_TRBSTS(trb(d, ep)->size) != DWC3_TRBSTS_OK) return -8;
+        if (d->pad) {
+            if (ep == EP_OUT && residual <= PAD2_BYTES) {
+                sync(d, buffer(d, EP_OUT), PAD2_BYTES, DWC3_FROM_DEVICE);
+                trace(d, DWC3_TRACE_SETUP, (uint32_t)buffer(d, EP_OUT)[0] << 24 | (uint32_t)buffer(d, EP_OUT)[1] << 16 | buffer(d, EP_OUT)[3], ~0u);
+                pad2_question(&d->pad2, buffer(d, EP_OUT), PAD2_BYTES - residual);
+            }
+            return 0; /* EP_TOLD: vibration, which there is none of */
+        }
         if (ep == EP_OUT) {
             if (residual > EP_BUFFER_BYTES) return -8;
             sync(d, buffer(d, EP_OUT), EP_BUFFER_BYTES, DWC3_FROM_DEVICE);
@@ -756,11 +815,11 @@ static int program(struct dwc3 *d, unsigned interrupts)
     wr(d, DWC3_DEVTEN, DWC3_DEVTEN_DISCONNEVTEN | DWC3_DEVTEN_USBRSTEN |
          DWC3_DEVTEN_CONNECTDONEEN | DWC3_DEVTEN_EVNTOVERFLOWEN | DWC3_DEVTEN_ERRTICERREN);
     if (ep_command(d, 0, DWC3_DEPCMD_DEPSTARTCFG, 0, 0, 0)) goto fail;
-    for (ep = 0; ep < d->ep_limit; ep++) {
-        if (ep == 2 || ep == EP_VENDOR_COUNT) continue;
+    for (ep = 0; ep < (d->pad ? EP_LEGACY_COUNT : d->ep_limit); ep++) {
+        if ((ep == EP_TOLD && !d->pad) || ep == EP_VENDOR_COUNT) continue;
         unsigned type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
-                        ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-        unsigned mps = ep < 2 ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : 512;
+                        ep == EP_TOLD || ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
+        unsigned mps = ep < 2 || d->pad ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : 512;
         if (configure_ep(d, ep, type, mps, CONFIGURE_FIRST)) goto fail;
     }
     wr(d, DWC3_DALEPENA, 3);
@@ -832,6 +891,7 @@ int dwc3_init_ex(void *context, size_t context_bytes,
             d->vendor = 1; d->interfaces = 3;
             d->hid_able = total_eps >= EP_COUNT && in_eps >= 5 && fifo_holds(d, 4, 16, 1);
             d->ep_limit = d->hid_able ? EP_COUNT : EP_VENDOR_COUNT;
+            d->pad_able = fifo_holds(d, 1, PAD2_BYTES, 1);
             /* Composite device class (IAD), bcdDevice 1.01 so a host never confuses it with the CDC-only device. */
             d->device_descriptor[4] = 0xef; d->device_descriptor[5] = 2; d->device_descriptor[6] = 1;
             d->device_descriptor[12] = 1;
@@ -919,12 +979,12 @@ int dwc3_recover(struct dwc3 *d)
         d->active[EP_VOUT] = d->active[EP_VIN] = d->active[EP_HID] = 0;
         vendor_reset(d);
     }
-    for (ep = 0; ep < d->ep_limit; ep++) {
+    for (ep = 0; ep < (d->pad ? EP_LEGACY_COUNT : d->ep_limit); ep++) {
         unsigned type, mps;
-        if (ep == 2 || ep == EP_VENDOR_COUNT) continue;
+        if ((ep == EP_TOLD && !d->pad) || ep == EP_VENDOR_COUNT) continue;
         type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL :
-               ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-        mps = ep < 2 ? d->control_packet : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
+               ep == EP_TOLD || ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
+        mps = ep < 2 ? d->control_packet : d->pad ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
         (void)configure_ep(d, ep, type, mps, CONFIGURE_FIRST);
     }
     wr(d, DWC3_DALEPENA, 3);
@@ -1064,7 +1124,7 @@ int dwc3_vendor_submit(struct dwc3 *d, unsigned in, void *cpu, uint64_t dma, uin
 {
     unsigned ep = in ? EP_VIN : EP_VOUT;
     struct vendor_xfer *x;
-    if (!d || !d->initialized || !d->running || d->failed || !d->vendor || !d->configured || !cpu ||
+    if (!d || !d->initialized || !d->running || d->failed || !d->vendor || d->pad || !d->configured || !cpu ||
         d->active[ep] || !bytes || bytes > DWC3_VENDOR_MAX_BYTES || (dma & 3u) || ((uintptr_t)cpu & 3u) ||
         dma > UINT64_MAX - bytes) return -1;
     /* OUT buffers are whole packets (DWC3 requirement); an IN transfer that ends on a packet boundary would need a
@@ -1095,7 +1155,7 @@ void dwc3_vendor_status(const struct dwc3 *d, struct dwc3_vendor_status *s)
     if (!s) return;
     zero(s, sizeof(*s));
     if (!d || !d->initialized) return;
-    s->state = d->vendor_state; s->configured = d->vendor && d->configured;
+    s->state = d->vendor_state; s->configured = d->vendor && !d->pad && d->configured;
     s->generation = d->vendor_generation; s->fifo = d->vendor_fifo;
     s->out_active = d->active[EP_VOUT]; s->in_active = d->active[EP_VIN];
     s->out_done = d->vx[0].done; s->in_done = d->vx[1].done;
@@ -1115,4 +1175,26 @@ int dwc3_hid_send(struct dwc3 *d, const void *report, size_t bytes)
     copy(d->dma_cpu + HID_OFFSET, report, bytes);
     sync(d, d->dma_cpu + HID_OFFSET, 64, DWC3_TO_DEVICE);
     return arm(d, EP_HID, DWC3_TRBCTL_NORMAL, d->dma_device + HID_OFFSET, (uint32_t)bytes);
+}
+
+/* The game controller instead of everything else (Pad2.h). */
+int dwc3_pad(struct dwc3 *d, unsigned kind)
+{
+    if (!d || !d->initialized || d->running || kind > PAD2_PRO || (kind && !d->pad_able)) return -1;
+    d->pad = (uint8_t)kind;
+    pad2_begin(&d->pad2, kind);
+    return 0;
+}
+int dwc3_pad_state(const struct dwc3 *d, uint32_t counts[3])
+{
+    if (!d || !d->initialized || !d->pad) return 0;
+    if (counts) { counts[0] = d->pad2.questions; counts[1] = d->pad2.unknown; counts[2] = d->pad2.reports; }
+    return !dwc3_configured(d) ? 1 : d->pad2.started ? 3 : 2;
+}
+const uint8_t *dwc3_pad_question(const struct dwc3 *d) { return d && d->initialized && d->pad ? d->pad2.asked : 0; }
+int dwc3_pad_input(struct dwc3 *d, const uint8_t report[PAD2_INPUT_BYTES])
+{
+    uint8_t kind;
+    if (!d || !d->initialized || !report || pad2_take(&d->pad2.in, report, &kind)) return -1;
+    return kind;
 }

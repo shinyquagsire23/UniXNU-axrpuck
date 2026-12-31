@@ -168,6 +168,17 @@ int dwc3_hid_state(const struct dwc3 *dev);
 /* Copies the report. Returns 0, -1 not ready or a bad length, -4 controller command failure. */
 int dwc3_hid_send(struct dwc3 *dev, const void *report, size_t bytes);
 
+/* A Switch 2 controller (Pad2.h) in place of the whole composite device, for a console; full speed only. dwc3_pad chooses the kind (0: the device
+ * this was before) between dwc3_soft_disconnect and dwc3_reinit(dev, full_speed), and fails when the controller cannot. While it is on, dwc3_ready
+ * and the vendor function say no, and what is queued for the console port waits.
+ * dwc3_pad_state: 0 off, 1 not configured by the host, 2 configured, 3 the host has asked for reports; counts: questions answered, questions
+ * nobody knows, reports sent. dwc3_pad_question: the first 24 bytes of the last question (0x15 is the pairing: addresses and keys). dwc3_pad_input takes one state of the buttons, sticks and mouse, and returns the kind that it was made for. */
+#define DWC3_PAD_INPUT_BYTES 17u
+int dwc3_pad(struct dwc3 *dev, unsigned kind);
+int dwc3_pad_state(const struct dwc3 *dev, uint32_t counts[3]);
+const uint8_t *dwc3_pad_question(const struct dwc3 *dev);
+int dwc3_pad_input(struct dwc3 *dev, const uint8_t report[DWC3_PAD_INPUT_BYTES]);
+
 /* Descriptor view for host conformance tests and the firmware USB backend.
  * type uses USB descriptor IDs; full_speed 0 is high speed, 1 full speed (bulk wMaxPacketSize 64), 2 SuperSpeed (1024). */
 const void *dwc3_descriptor(const struct dwc3 *dev, unsigned int type, unsigned int index,
