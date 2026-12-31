@@ -89,7 +89,8 @@ Three times four TRBs go round in a ring, given back by the cache line; a poll t
 
 The emulated Pro Controller 2 (`usb/Pad2.h`) has the headset socket of the real one: interfaces 2 to 4, the same sound on both channels of EP 0x83, and a headset in its reports while
 sound comes in. A Switch 2 takes the microphone (v679), and plays its own sound there as
-long as a headset is in the reports: EP 0x03 receives it, and `qcom_usb_debug_board_sound` hands it to the board with the volume the console set.
+long as a headset is in the reports: EP 0x03 receives it, and `qcom_usb_debug_board_sound` hands it to the board with the volume the console set. Up to v680 the port came up at high speed (DCFG 3 is no
+full speed for this core, 1 is): the console then sent a packet every microframe, and one of eight was heard.
 
 The Mac side lives in the bring-up workspace at `tools/puck_usbdisk/`, together with the protocol description, run
 procedure and risks. `tests/test_block.c` covers the descriptors, the endpoints and the codec, and `tests/check.py`

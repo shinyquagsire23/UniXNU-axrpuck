@@ -55,7 +55,8 @@ final class Sound: Sendable {
         do {
             try Sound.session(records: Sound.records)
             try engine.start()
-            say("sound on")
+            let out = engine.outputNode.outputFormat(forBus: 0), s = AVAudioSession.sharedInstance()
+            say("sound on: \(Int(out.sampleRate)) Hz, \(out.channelCount) channels, session \(Int(s.sampleRate)) Hz, pieces of \(Int(1000 * s.ioBufferDuration)) ms")
             return true
         } catch {say("no sound: \(error)"); return false}
     }

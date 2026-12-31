@@ -1175,7 +1175,7 @@ static void ear_give(void *cookie, const int16_t *samples, uint32_t frames, uint
 static int ear_plays, ear_volume;
 static void ears_owned(void)
 {
-    uint32_t counts[3] = {0};
+    uint32_t counts[4] = {0};
     int volume = 0, now;
     dwc3_ear_sink(native.core, ear_give, 0);
     now = dwc3_ear_state(native.core, counts, &volume);
@@ -1184,7 +1184,7 @@ static void ears_owned(void)
     if (now == ear_plays) return;
     ear_plays = now;
     link_line(now ? "the console plays on the headset, starts so far" : "the console plays there no more, packets", counts[now ? 1 : 0], 0);
-    if (!now) link_line("milliseconds without one", counts[2], 0);
+    if (!now) { link_line("packets without sound", counts[2], 0); link_line("frames in them", counts[3], 0); }
 }
 static void hid_owned(void)
 {

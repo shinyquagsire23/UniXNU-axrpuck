@@ -181,8 +181,9 @@ void report(uint32_t value) {
     printf("axrpuck dpin: hot plug raised\n");
 }
 [[noreturn]] void worker(void *, wait_result_t) {
-    unsigned test = 0;
+    unsigned test = 0, played = 0;                    // dpin-console=1: a computer gets the controller too, for tests without a console
     (void)PE_parse_boot_argn("dpin-test", &test, sizeof test);
+    (void)PE_parse_boot_argn("dpin-console", &played, sizeof played);
     uint32_t pad = 0, seen = 0, on = 0, again = 0, source = DPIN_COMPUTER, port = 0;
     uint64_t lanesBack = 0, offAt = 0, sureBy = 0, portSince = 0, nextAsk = 0, offered = 0;
     for (;;) {
@@ -264,10 +265,10 @@ void report(uint32_t value) {
             }
         }
         // A console gets a controller while the app plays one, and only with its picture there: a reconnect of the lanes comes first.
-        const bool console = on && gLast.width && (source || dpin_fed(port));
+        const bool console = on && gLast.width && (source || dpin_fed(port) || played);
         __atomic_store_n(&gConsole, console, __ATOMIC_RELEASE);
-        const uint64_t played = __atomic_load_n(&gPadNs, __ATOMIC_ACQUIRE);
-        const uint32_t kind = console && played && nowNs() - played < kPadNs ? __atomic_load_n(&gPadKind, __ATOMIC_ACQUIRE) : 0;
+        const uint64_t last = __atomic_load_n(&gPadNs, __ATOMIC_ACQUIRE);
+        const uint32_t kind = console && last && nowNs() - last < kPadNs ? __atomic_load_n(&gPadKind, __ATOMIC_ACQUIRE) : 0;
         if (kind != pad && qcom_usb_debug_pad_offer) {
             printf("axrpuck dpin: %s\n", kind == 1 ? "a Joy-Con for the console" : kind == 3 ? "a GameCube controller for the console" : kind ? "a Pro Controller for the console" : "no controller any more");
             qcom_usb_debug_pad_offer(pad = kind);

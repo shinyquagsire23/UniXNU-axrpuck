@@ -189,10 +189,10 @@ const uint8_t *dwc3_pad_question(const struct dwc3 *dev);
 /* The Pro Controller has a socket for a headset, on a controller whose third IN FIFO is large enough. state: 0 empty; bits: 1 something is in it, 2 with a
  * microphone, 4 for the ears. What the console records comes from dwc3_mic_source and shows in dwc3_mic_state.
  * dwc3_ear_sink: gets what the console plays there, 48 kHz, two channels, up to 48 frames at a time, from within the poll, and the console's volume
- * (65536: as it is). dwc3_ear_state: 1 while the console has that stream open; counts: packets, starts, milliseconds without one; volume in 1/256 dB,
+ * (65536: as it is). dwc3_ear_state: 1 while the console has that stream open; counts: packets (8000 a second at high speed), starts, packets without sound, frames; volume in 1/256 dB,
  * -32768 when muted. */
 void dwc3_ear_sink(struct dwc3 *dev, void (*give)(void *cookie, const int16_t *samples, uint32_t frames, uint32_t gain), void *cookie);
-int dwc3_ear_state(const struct dwc3 *dev, uint32_t counts[3], int *volume);
+int dwc3_ear_state(const struct dwc3 *dev, uint32_t counts[4], int *volume);
 void dwc3_pad_headset(struct dwc3 *dev, unsigned state);
 int dwc3_pad_input(struct dwc3 *dev, const uint8_t report[DWC3_PAD_INPUT_BYTES]);
 

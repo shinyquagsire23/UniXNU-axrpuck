@@ -33,12 +33,14 @@
 #define MIC_PACKET 96u                     /* one channel; the controller's has two */
 #define MIC_ROOM 192u
 #define MIC_OFFSET (BUFFER_OFFSET + 2u * EP_BUFFER_BYTES + 1024u)
-/* The Pro Controller's headset: physical endpoint 6 = EP3 OUT, 48 kHz, two channels, up to 192 bytes a millisecond. The same kind of ring, 16 ms long;
- * its sound lies behind the short answers in the buffer of endpoint 5. */
+/* The Pro Controller's headset: physical endpoint 6 = EP3 OUT, 48 kHz, two channels. Its descriptor says interval 1: a packet a
+ * millisecond at full speed, and at high speed one every microframe, 24 bytes each (v680 was there by mistake and heard an eighth of the sound). The
+ * same kind of ring, 16 ms long in four groups; the sound of each lies behind the short messages in a buffer of the endpoints 1, 3, 4 and 5. */
 #define EP_EAR 6u
 #define EAR_GROUPS 4u
 #define EAR_TRB_OFFSET (MIC_TRB_OFFSET + 512u)
-#define EAR_OFFSET (BUFFER_OFFSET + 5u * EP_BUFFER_BYTES + 1024u)
+#define EAR_FAST 32u                       /* packets of a group at high speed */
+#define EAR_FAST_ROOM 96u
 #define EVENT_BYTES 4096u
 #define TRB_OFFSET 4096u
 #define BUFFER_OFFSET 8192u
@@ -89,7 +91,7 @@ struct dwc3 {
     uint8_t pad_mic, mic_able, mic, mic_alt, mic_group; /* the microphone, next to the mouse and keyboard: the controller can; part of the connection; streaming; the next four TRBs */
     uint8_t ear_alt, ear_group, ear_mute, ear_set; /* the headset: streaming; the next four TRBs; muted; what a SET_CUR is about to change */
     int16_t ear_volume; /* 1/256 dB */
-    uint32_t ear_counts[3]; /* packets heard, starts, milliseconds missed or empty */
+    uint32_t ear_counts[4]; /* packets heard, starts, milliseconds missed or empty, frames in the packets */
     void (*ear_give)(void *, const int16_t *, uint32_t, uint32_t);
     void *ear_cookie;
     uint32_t mic_counts[3]; /* pieces sent, starts, milliseconds missed */
@@ -267,6 +269,9 @@ static void sync(struct dwc3 *d, void *p, size_t n, enum dwc3_sync_direction dir
     d->io.dma_sync(d->io.cookie, p, n, dir);
     d->io.barrier(d->io.cookie);
 }
+static unsigned ear_packets(const struct dwc3 *d) { return d->full_speed ? 4u : EAR_FAST; }
+static unsigned ear_room(const struct dwc3 *d) { return d->full_speed ? MIC_ROOM : EAR_FAST_ROOM; }
+static uint32_t ear_place(const struct dwc3 *d) { return BUFFER_OFFSET + (d->ear_group ? d->ear_group + 2u : 1u) * EP_BUFFER_BYTES + 1024u; }
 static unsigned mic_ep(const struct dwc3 *d) { return d->pad ? EP_PAD_MIC : EP_MIC; }
 static uint8_t *buffer(struct dwc3 *d, unsigned ep)
 {
@@ -389,7 +394,7 @@ static int configure_ep(struct dwc3 *d, unsigned ep, unsigned type,
     if (ep & 1u) p0 |= DWC3_DEPCFG_FIFO_NUMBER(ep >> 1);
     if (d->super_speed && (ep == EP_VOUT || ep == EP_VIN)) p0 |= DWC3_DEPCFG_BURST_M1(SUPER_BURST - 1u);
     if (type == DWC3_DEPCMD_TYPE_INTR) p1 |= DWC3_DEPCFG_BINTERVAL_M1(ep == EP_HID ? 3 : 9);
-    if (type == DWC3_DEPCMD_TYPE_ISOC) p1 |= DWC3_DEPCFG_BINTERVAL_M1(d->full_speed ? 0 : 3);
+    if (type == DWC3_DEPCMD_TYPE_ISOC) p1 |= DWC3_DEPCFG_BINTERVAL_M1(d->full_speed || ep == EP_EAR ? 0 : 3);
     if (how == CONFIGURE_MODIFY) p0 |= CONFIG_ACTION_MODIFY;
     if (ep_command(d, ep, DWC3_DEPCMD_SETEPCONFIG, p0, p1, 0)) return -4;
     if (how == CONFIGURE_FIRST && ep_command(d, ep, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) return -4;
@@ -406,7 +411,7 @@ static int ep_kind(const struct dwc3 *d, unsigned ep, unsigned *type, unsigned *
     if (!ep_used(d, ep)) return 0;
     *type = ep < 2 ? DWC3_DEPCMD_TYPE_CONTROL : ep == mic_ep(d) || (d->pad && ep == EP_EAR) ? DWC3_DEPCMD_TYPE_ISOC :
             ep == EP_TOLD || ep == EP_NOTIFY || ep == EP_HID ? DWC3_DEPCMD_TYPE_INTR : DWC3_DEPCMD_TYPE_BULK;
-    *packet = ep < 2 ? d->control_packet : d->pad && ep >= EP_EAR ? MIC_ROOM : ep == mic_ep(d) ? MIC_PACKET : d->pad ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
+    *packet = ep < 2 ? d->control_packet : d->pad && ep == EP_EAR ? ear_room(d) : d->pad && ep > EP_EAR ? MIC_ROOM : ep == mic_ep(d) ? MIC_PACKET : d->pad ? 64 : ep == EP_NOTIFY || ep == EP_HID ? 16 : d->super_speed ? 1024 : 512;
     return 1;
 }
 /* One TRB for a buffer that is clean in memory. The TRB is cleaned last, then the command orders after both. */
@@ -552,23 +557,24 @@ static int set_stream(struct dwc3 *d, unsigned ep, uint8_t *setting, unsigned al
 {
     if (end_transfer(d, ep)) return -4;
     *setting = (uint8_t)alt;
-    if (alt && configure_ep(d, ep, DWC3_DEPCMD_TYPE_ISOC, d->pad ? MIC_ROOM : MIC_PACKET, CONFIGURE_AGAIN)) return -4;
+    if (alt && configure_ep(d, ep, DWC3_DEPCMD_TYPE_ISOC, ep == EP_EAR ? ear_room(d) : d->pad ? MIC_ROOM : MIC_PACKET, CONFIGURE_AGAIN)) return -4;
     wr(d, DWC3_DALEPENA, (rd(d, DWC3_DALEPENA) & ~(1u << ep)) | (alt ? 1u << ep : 0u));
     return 0;
 }
 /* The host is ready and there is no transfer: the ring from a (micro)frame a little ahead. `asked` is the one of the event, which may be some time ago. */
-static int start_stream(struct dwc3 *d, unsigned ep, uint32_t offset, unsigned groups, uint32_t asked)
+static int start_stream(struct dwc3 *d, unsigned ep, uint32_t offset, unsigned trbs, uint32_t asked)
 {
     const uint32_t interval = d->full_speed ? 1u : 8u, now = (rd(d, DWC3_DSTS) >> 3) & 0x3fffu;
     const uint64_t ring = d->dma_device + offset;
-    struct dwc3_trb *const link = (struct dwc3_trb *)(void *)(d->dma_cpu + offset) + 4u * groups;
+    struct dwc3_trb *const link = (struct dwc3_trb *)(void *)(d->dma_cpu + offset) + trbs;
     uint32_t frame = (asked & 0xc000u) | now;
     unsigned i;
     if (now < (asked & 0x3fffu)) frame += 0x4000u;
+    if (d->full_speed) frame = asked;       /* DSTS has fewer of its bits then; the first free millisecond is looked for */
     link->bpl = (uint32_t)ring; link->bph = (uint32_t)(ring >> 32); link->size = 0;
     link->ctrl = DWC3_TRBCTL_LINK_TRB | DWC3_TRB_CTRL_HWO;
     sync(d, link, 64, DWC3_TO_DEVICE);
-    for (i = 3; i <= 9; i += 3) {
+    for (i = 3; i <= (d->full_speed ? 24u : 9u); i += 3) {
         const uint32_t from = (frame + i * interval) & ~(interval - 1u) & 0xffffu;
         if (ep_command(d, ep, DWC3_DEPCMD_STARTTRANSFER | DWC3_DEPCMD_PARAM(from), (uint32_t)(ring >> 32), (uint32_t)ring, 0) == 0) {
             d->active[ep] = 1;
@@ -617,7 +623,7 @@ static int mic_start(struct dwc3 *d, uint32_t asked)
     unsigned i;
     d->mic_group = 0;
     for (i = 0; i < MIC_GROUPS; i++) mic_fill(d);
-    d->mic_counts[1] += (uint32_t)start_stream(d, mic_ep(d), MIC_TRB_OFFSET, MIC_GROUPS, asked);
+    d->mic_counts[1] += (uint32_t)start_stream(d, mic_ep(d), MIC_TRB_OFFSET, 4u * MIC_GROUPS, asked);
     return 0;
 }
 static int mic_pump(struct dwc3 *d)
@@ -634,18 +640,18 @@ static int mic_pump(struct dwc3 *d)
     if (done == MIC_GROUPS) return end_transfer(d, mic_ep(d));
     return done ? ep_command(d, mic_ep(d), DWC3_DEPCMD_UPDATETRANSFER | DWC3_DEPCMD_PARAM(d->resource[mic_ep(d)]), 0, 0, 0) : 0;
 }
-/* The headset's four next milliseconds are free for the console. */
+/* The headset's next group of packets is free for the console. A short packet asks for no event: there are 8000 a second. */
 static void ear_arm(struct dwc3 *d)
 {
-    const unsigned first = d->ear_group * 4u;
-    struct dwc3_trb *const t = (struct dwc3_trb *)(void *)(d->dma_cpu + EAR_TRB_OFFSET) + first;
+    const unsigned packets = ear_packets(d), room = ear_room(d);
+    struct dwc3_trb *const t = (struct dwc3_trb *)(void *)(d->dma_cpu + EAR_TRB_OFFSET) + d->ear_group * packets;
     unsigned i;
-    for (i = 0; i < 4; i++) {
-        const uint64_t at = d->dma_device + EAR_OFFSET + (first + i) * MIC_ROOM;
-        t[i].bpl = (uint32_t)at; t[i].bph = (uint32_t)(at >> 32); t[i].size = MIC_ROOM;
-        t[i].ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_ISP_IMI | (i == 3 ? DWC3_TRB_CTRL_IOC : 0u);
+    for (i = 0; i < packets; i++) {
+        const uint64_t at = d->dma_device + ear_place(d) + i * room;
+        t[i].bpl = (uint32_t)at; t[i].bph = (uint32_t)(at >> 32); t[i].size = room;
+        t[i].ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_CSP | (i == packets - 1u ? DWC3_TRB_CTRL_IOC : 0u);
     }
-    sync(d, t, 64, DWC3_TO_DEVICE);
+    sync(d, t, packets * 16u, DWC3_TO_DEVICE);
     d->ear_group = (uint8_t)((d->ear_group + 1u) % EAR_GROUPS);
 }
 static int ear_start(struct dwc3 *d, uint32_t asked)
@@ -653,7 +659,7 @@ static int ear_start(struct dwc3 *d, uint32_t asked)
     unsigned i;
     d->ear_group = 0;
     for (i = 0; i < EAR_GROUPS; i++) ear_arm(d);
-    d->ear_counts[1] += (uint32_t)start_stream(d, EP_EAR, EAR_TRB_OFFSET, EAR_GROUPS, asked);
+    d->ear_counts[1] += (uint32_t)start_stream(d, EP_EAR, EAR_TRB_OFFSET, EAR_GROUPS * ear_packets(d), asked);
     return 0;
 }
 /* What the volume makes of a sample, 65536 as it is: whole dB. */
@@ -667,20 +673,25 @@ static uint32_t ear_gain(const struct dwc3 *d)
 }
 static int ear_pump(struct dwc3 *d)
 {
-    unsigned done = 0, i;
+    const unsigned packets = ear_packets(d), room = ear_room(d);
+    int16_t piece[MIC_ROOM / 2u];           /* a millisecond for the board */
+    unsigned done = 0, i, j, have;
     if (!d->active[EP_EAR]) return 0;
     while (done < EAR_GROUPS) {
-        const unsigned first = d->ear_group * 4u;
-        struct dwc3_trb *const t = (struct dwc3_trb *)(void *)(d->dma_cpu + EAR_TRB_OFFSET) + first;
-        uint8_t *const sound = d->dma_cpu + EAR_OFFSET + first * MIC_ROOM;
-        if (!group_done(d, t)) break;
-        sync(d, sound, 4u * MIC_ROOM, DWC3_FROM_DEVICE);
-        for (i = 0; i < 4; i++) {
+        struct dwc3_trb *const t = (struct dwc3_trb *)(void *)(d->dma_cpu + EAR_TRB_OFFSET) + d->ear_group * packets;
+        uint8_t *const sound = d->dma_cpu + ear_place(d);
+        if (!group_done(d, t + packets - 4u)) break;      /* they are done in order */
+        sync(d, t, packets * 16u, DWC3_FROM_DEVICE);
+        sync(d, sound, packets * room, DWC3_FROM_DEVICE);
+        for (i = have = 0; i < packets; i++) {
+            const int16_t *const in = (const int16_t *)(const void *)(sound + i * room);
             const uint32_t left = t[i].size & DWC3_TRB_SIZE_MASK;
-            if (DWC3_TRB_SIZE_TRBSTS(t[i].size) != DWC3_TRBSTS_OK || left > MIC_ROOM - 4u) { d->ear_counts[2]++; continue; }
-            d->ear_counts[0]++;
-            if (d->ear_give) d->ear_give(d->ear_cookie, (const int16_t *)(const void *)(sound + i * MIC_ROOM), (MIC_ROOM - left) / 4u, ear_gain(d));
+            if (DWC3_TRB_SIZE_TRBSTS(t[i].size) != DWC3_TRBSTS_OK || left > room - 4u) { d->ear_counts[2]++; continue; }
+            d->ear_counts[0]++; d->ear_counts[3] += (room - left) / 4u;
+            if (have + (room - left) / 2u > MIC_ROOM / 2u) { if (d->ear_give) d->ear_give(d->ear_cookie, piece, have / 2u, ear_gain(d)); have = 0; }
+            for (j = 0; j < (room - left) / 4u * 2u; j++) piece[have++] = in[j];
         }
+        if (have && d->ear_give) d->ear_give(d->ear_cookie, piece, have / 2u, ear_gain(d));
         ear_arm(d); done++;
     }
     if (done == EAR_GROUPS) return end_transfer(d, EP_EAR);
@@ -1038,7 +1049,7 @@ static int program(struct dwc3 *d, unsigned interrupts)
     wr(d, DWC3_GCTL, (rd(d, DWC3_GCTL) & ~(DWC3_GCTL_PRTCAPDIR(3) |
          DWC3_GCTL_GBLHIBERNATIONEN)) | DWC3_GCTL_PRTCAPDIR(DWC3_GCTL_PRTCAP_DEVICE));
     wr(d, DWC3_DCFG, (rd(d, DWC3_DCFG) & ~(DWC3_DCFG_SPEED_MASK | DWC3_DCFG_DEVADDR_MASK |
-         DWC3_DCFG_LPM_CAP)) | (d->force_full_speed ? DWC3_DCFG_FULLSPEED1 : d->max_speed));
+         DWC3_DCFG_LPM_CAP)) | (d->force_full_speed ? DWC3_DCFG_FULLSPEED2 /* 1; with 3 the DWC_usb31 comes up at high speed (v658 to v680) */ : d->max_speed));
     if (d->max_speed && !d->force_full_speed) {
         wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~(DWC3_DCTL_INITU1ENA | DWC3_DCTL_ACCEPTU1ENA | DWC3_DCTL_INITU2ENA |
                                               DWC3_DCTL_ACCEPTU2ENA | DWC3_DCTL_ULSTCHNGREQ_MASK));
@@ -1444,11 +1455,11 @@ void dwc3_ear_sink(struct dwc3 *d, void (*give)(void *, const int16_t *, uint32_
     if (!d || !d->initialized) return;
     d->ear_cookie = cookie; d->ear_give = give;
 }
-int dwc3_ear_state(const struct dwc3 *d, uint32_t counts[3], int *volume)
+int dwc3_ear_state(const struct dwc3 *d, uint32_t counts[4], int *volume)
 {
     unsigned i;
     if (!d || !d->initialized) return 0;
-    for (i = 0; counts && i < 3; i++) counts[i] = d->ear_counts[i];
+    for (i = 0; counts && i < 4; i++) counts[i] = d->ear_counts[i];
     if (volume) *volume = d->ear_mute ? -32768 : d->ear_volume;
     return d->pad && d->configured && d->ear_alt;
 }

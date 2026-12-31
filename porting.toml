@@ -139,6 +139,7 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The block bridge's device is back unchanged after the port was a game controller (tests/test_pad.c)." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The microphone's transfers and sound lie in buffers that the block and vendor endpoints never use; test_block and test_superspeed pass, and files went over the cable on v677 while it was there." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The headset's ring and sound lie behind the short answers in the buffer of endpoint 5, only while the port is a controller; the block tests pass." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The headset's sound lies behind short messages of endpoints 1, 3, 4 and 5, only while the port is a controller; block tests pass." },
 ]
 
 [[area]]
@@ -205,6 +206,7 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "With the back of the hand up the fingertips are told lower too. A wearer's index fingertip was 1 to 4 cm beside and 1 to 5 cm behind Control Center's button before every press (recorded joints, v675), a finger pushed through it for visionOS. Made-up hand with its fingertips there, same presses: Control Center 0 of 6 on the code before (v676-before), 6 of 6 with this (v676-test). A pinch counts for the button only with the head pointed at it, and is dropped when it points at the hand, as a wearer describes Vision Pro. The menu goes when the hand leaves the place where it came to rest by 12 cm. Not yet tried by the wearer." },
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "Writes of type 4 to kern.axrpuck_dpin are sound for the USB microphone at the other end; the view says whether it is there and whether it is recorded." },
   { kind = "source", reference = "package/AxrpuckDpInSound.cpp", result = "What a console plays on the emulated headset goes into the ring of the display's sound, so the app plays it the same way." },
+  { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "dpin-console=1 gives a computer the controller, for tests without a console; off by default." },
 ]
 
 [[area]]
@@ -414,6 +416,7 @@ evidence = [
   { kind = "source", reference = "userspace/hands/tests/hands_madeup.cpp", result = "BEHIND=1 puts the made-up fingertips where a wearer's were measured: the first made-up hand that brought the fault of Control Center back." },
   { kind = "source", reference = "userspace/dpin/app/shape.swift", result = "Parts of the computer's picture: 4:3, 21:9, 32:9 and side-by-side 3D with an eye each, looked at on v676 with the cycle build. The microphone button and the pointer in a cropped picture are not yet tried by hand." },
   { kind = "source", reference = "userspace/dpin/app/mic.swift", result = "Sound goes to the kernel as it comes, no longer every 10 ms; build.sh listen measures its age." },
+  { kind = "source", reference = "userspace/dpin/app/main.swift", result = "build.sh listen writes its lines into the app's Documents, because the log has no cable while a controller has it." },
 ]
 
 [[area]]
@@ -474,4 +477,5 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "A USB microphone next to the mouse and keyboard (isochronous EP 0x85): a Mac listed it, and recorded a 440 Hz tone for 60 s at the sent level without a break (v677, 2026-12-31). The same sound in the Pro Controller 2's headset socket has host tests only." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "v679: a Switch 2 takes the emulated Pro Controller's microphone and moves its own sound to that headset, even with the ears bit off. EP3 OUT now receives it, with the console's volume; host tests only so far." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/MicRing.h", result = "20 ms between the app and the USB microphone instead of 50: 25 s to a Mac on v680 without a gap; the app has the sound at most 12 ms after it was taken." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "DCFG speed 3 brought the controller up at high speed on the DWC_usb31; a Switch 2 then split the headset's sound into microframes and v680 heard an eighth. With 1 it is 12 Mbit/s: a Mac as the console sent 30044 packets in 30 s, 48 frames each, none empty, played without a gap (v681)." },
 ]

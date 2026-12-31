@@ -11,7 +11,14 @@ import os
 let levels = max(1, min(4, UserDefaults.standard.object(forKey: "levels") as? Int ?? 1))
 let width = 1920, height = 1080, rowBytes = width * 2
 
-func say(_ text: String) {NSLog("puck_dpin: %@", text)}
+func say(_ text: String) {
+    NSLog("puck_dpin: %@", text)
+#if LISTEN                                                  // the log cannot leave the puck while a controller has the cable
+    guard let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {return}
+    let file = d.appending(path: "listen.txt"), line = Data("\(Date.now) \(text)\n".utf8)
+    if let f = try? FileHandle(forWritingTo: file) {_ = try? f.seekToEnd(); try? f.write(contentsOf: line); try? f.close()} else {try? line.write(to: file)}
+#endif
+}
 
 @MainActor @Observable final class Feed: NSObject {
     enum State: Equatable {case unavailable(Int32), waiting, connected, runs, unfit(Int, Int)}
@@ -159,8 +166,8 @@ func say(_ text: String) {NSLog("puck_dpin: %@", text)}
         } else if voice == .none {
             voice = .off
             say("the other side has our microphone")
-#if LISTEN
-            speak(true)
+#if LISTEN                                                  // after the sound, as by hand
+            Task {try? await Task.sleep(for: .seconds(15)); speak(true); try? await Task.sleep(for: .seconds(60)); sound?.stop(); exit(0)}
 #endif
         }
         if recorded != (what == 2) {recorded = what == 2; say(recorded ? "the other side records" : "the other side records no more")}
