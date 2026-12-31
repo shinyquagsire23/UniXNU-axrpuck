@@ -478,4 +478,5 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "v679: a Switch 2 takes the emulated Pro Controller's microphone and moves its own sound to that headset, even with the ears bit off. EP3 OUT now receives it, with the console's volume; host tests only so far." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/MicRing.h", result = "20 ms between the app and the USB microphone instead of 50: 25 s to a Mac on v680 without a gap; the app has the sound at most 12 ms after it was taken." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "DCFG speed 3 brought the controller up at high speed on the DWC_usb31; a Switch 2 then split the headset's sound into microframes and v680 heard an eighth. With 1 it is 12 Mbit/s: a Mac as the console sent 30044 packets in 30 s, 48 frames each, none empty, played without a gap (v681)." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "A Switch 2 plays its sound on the emulated headset of v681 while the microphone is on, and the Joy-Con's mouse is as before at full speed (user, 2026-12-31)." },
 ]
