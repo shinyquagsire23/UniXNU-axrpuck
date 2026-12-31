@@ -137,6 +137,7 @@ evidence = [
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The block bridge's descriptors and transfers are unchanged by the optional mouse and keyboard: tests/test_block.c passes as before." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "v643: the block bridge installs apps before and after connections with the mouse and keyboard." },
   { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The block bridge's device is back unchanged after the port was a game controller (tests/test_pad.c)." },
+  { kind = "source", reference = "drivers/QcomXnuUsbDebug/usb/Dwc3.c", result = "The microphone's transfers and sound lie in buffers that the block and vendor endpoints never use; test_block and test_superspeed pass, and files went over the cable on v677 while it was there." },
 ]
 
 [[area]]
