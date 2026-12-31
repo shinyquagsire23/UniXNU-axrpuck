@@ -32,6 +32,7 @@
 #include "AxrpuckDpAudio.h"
 #include "AxrpuckHeadPlace.h"
 #include "AxrpuckHeadTrack.h"
+#include "AxrpuckMicRing.h"
 
 extern "C" boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
 
@@ -401,23 +402,25 @@ void soundSent(void *, void *parameter, IOReturn status, IOUSBHostIsochronousTra
 }
 
 // A class request about the sound; false when the glasses refuse it.
-bool soundRequest(uint8_t type, uint8_t request, uint16_t value, uint16_t index, void *data, uint16_t bytes) {
+bool soundRequest(const Link &link, uint8_t type, uint8_t request, uint16_t value, uint16_t index, void *data, uint16_t bytes) {
     StandardUSB::DeviceRequest r = {type, request, value, index, bytes};
     uint32_t moved = 0;
-    return gSound->link.interface->deviceRequest(r, data, moved, 1000) == kIOReturnSuccess && moved == bytes;
+    return link.interface->deviceRequest(r, data, moved, 1000) == kIOReturnSuccess && moved == bytes;
 }
-void soundControls() {
+// The feature unit's mute and volume; a mute is taken off. `rate` in Hz for the endpoint.
+void soundControls(const Link &link, const char *what, uint8_t endpoint, uint8_t unit, uint32_t rate) {
     constexpr uint8_t kSet = 0x01, kCurrent = 0x81, kLowest = 0x82, kHighest = 0x83, kToUnit = 0x21, kFromUnit = 0xa1, kToEndpoint = 0x22;
-    constexpr uint16_t kUnit = 5 << 8 | 9, kMute = 1 << 8, kVolume = 2 << 8, kRate = 1 << 8;
-    uint8_t rate[3] = {0x80, 0xbb, 0x00}, mute = 0xff, off = 0;
+    constexpr uint16_t kMute = 1 << 8, kVolume = 2 << 8, kRate = 1 << 8;
+    const uint16_t at = uint16_t(unit << 8 | 9);
+    uint8_t hz[3] = {uint8_t(rate), uint8_t(rate >> 8), uint8_t(rate >> 16)}, mute = 0xff, off = 0;
     int16_t volume = 0, lowest = 0, highest = 0;
-    const bool rated = soundRequest(kToEndpoint, kSet, kRate, 0x05, rate, sizeof rate);
-    const bool muted = soundRequest(kFromUnit, kCurrent, kMute, kUnit, &mute, 1);
-    const bool level = soundRequest(kFromUnit, kCurrent, kVolume, kUnit, &volume, 2) && soundRequest(kFromUnit, kLowest, kVolume, kUnit, &lowest, 2) &&
-                       soundRequest(kFromUnit, kHighest, kVolume, kUnit, &highest, 2);
-    const bool opened = muted && mute && soundRequest(kToUnit, kSet, kMute, kUnit, &off, 1);
-    printf("axrpuck glasses: sound: 48 kHz %s, mute %s%u%s, volume %s%d of %d..%d (1/256 dB)\n", rated ? "set" : "refused", muted ? "" : "unread ", mute,
-           opened ? " and now off" : "", level ? "" : "unread ", volume, lowest, highest);
+    const bool rated = soundRequest(link, kToEndpoint, kSet, kRate, endpoint, hz, sizeof hz);
+    const bool muted = soundRequest(link, kFromUnit, kCurrent, kMute, at, &mute, 1);
+    const bool level = soundRequest(link, kFromUnit, kCurrent, kVolume, at, &volume, 2) && soundRequest(link, kFromUnit, kLowest, kVolume, at, &lowest, 2) &&
+                       soundRequest(link, kFromUnit, kHighest, kVolume, at, &highest, 2);
+    const bool opened = muted && mute && soundRequest(link, kToUnit, kSet, kMute, at, &off, 1);
+    printf("axrpuck glasses: %s: %u Hz %s, mute %s%u%s, volume %s%d of %d..%d (1/256 dB)\n", what, rate, rated ? "set" : "refused", muted ? "" : "unread ",
+           mute, opened ? " and now off" : "", level ? "" : "unread ", volume, lowest, highest);
 }
 bool openSound() {
     Link &link = gSound->link;
@@ -445,7 +448,7 @@ void soundThread(void *, wait_result_t) {
     while (ok) {
         // After the clocks agree: until then the glasses may still start over (AxrpuckDp.cpp).
         if (!__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) || !openSound()) {IOSleep(500); continue;}
-        soundControls();
+        soundControls(s.link, "sound", 0x05, 5, 48000);
         s.sent = s.loud = s.peak = s.late = s.bad = s.badRun = 0;
         s.reader = {};
         __atomic_store_n(&s.lost, 0u, __ATOMIC_RELEASE);
@@ -480,6 +483,140 @@ void startSound() {
     gSound->ring = static_cast<const AxRing *>(memory->getBytesNoCopy());
     thread_t thread = nullptr;
     if (kernel_thread_start(soundThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
+// ---- the microphones ----
+// Interface 11: alternate setting 1 has isochronous endpoint 0x88, 16 kHz, 16-bit, four channels, a packet every millisecond; feature unit 6 of interface 9
+// has the mute and the volume. On only while the ring is read (AxrpuckMicRing.h), or with mic-test=1, which prints levels and never sound.
+constexpr uint32_t kMicInterface = 11, kMicPackets = 10, kMicPeriods = 4, kMicPacket = 400, kMicBytes = kMicPackets * kMicPacket;
+static_assert(kMicBytes <= 4096);
+struct MicPeriod {IOUSBHostIsochronousTransaction packets[kMicPackets]; IOBufferMemoryDescriptor *memory; const uint8_t *in;};
+struct Mic {
+    MicPeriod periods[kMicPeriods];
+    IOBufferMemoryDescriptor *memory;
+    AxMicRing *ring;
+    AxMicLevels levels;
+    Link link;
+    uint64_t next, written;         // the bus frame of the next period; frames so far, over all openings
+    uint32_t inFlight, lost, got, odd, late, bad, badRun, lastBad, test;
+};
+Mic *gMic;
+void micReceived(void *, void *, IOReturn, IOUSBHostIsochronousTransaction *);
+
+void askMic(MicPeriod &p, uint64_t first) {
+    Mic &m = *gMic;
+    for (uint32_t i = 0; i < kMicPackets; ++i) {
+        p.packets[i] = {};
+        p.packets[i].requestCount = kMicPacket;
+        p.packets[i].offset = i * kMicPacket;
+    }
+    IOUSBHostIsochronousTransactionCompletion completion = {nullptr, micReceived, &p};
+    __atomic_add_fetch(&m.inFlight, 1u, __ATOMIC_ACQ_REL);
+    const IOReturn rc = m.link.in->io(p.memory, p.packets, kMicPackets, first, kIsochronousTransferOptionsNone, &completion);
+    if (rc == kIOReturnSuccess) return;
+    __atomic_sub_fetch(&m.inFlight, 1u, __ATOMIC_ACQ_REL);
+    if (!__atomic_exchange_n(&m.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck glasses: microphones refused %#x\n", rc);
+}
+void micReceived(void *, void *parameter, IOReturn status, IOUSBHostIsochronousTransaction *) {
+    MicPeriod &p = *static_cast<MicPeriod *>(parameter);
+    Mic &m = *gMic;
+    __atomic_sub_fetch(&m.inFlight, 1u, __ATOMIC_ACQ_REL);
+    uint32_t bad = 0;
+    for (const IOUSBHostIsochronousTransaction &packet : p.packets) {
+        constexpr uint32_t kFrame = AX_MIC_CHANNELS * 2;
+        // A short packet is what this kind of endpoint sends: it has room for more than a millisecond.
+        if (packet.status != kIOReturnSuccess && packet.status != kIOReturnUnderrun) {++bad; m.lastBad = (uint32_t)packet.status; continue;}
+        if (packet.completeCount > kMicPacket || packet.completeCount % kFrame) {++m.odd; continue;}
+        const int16_t *const in = reinterpret_cast<const int16_t *>(p.in + packet.offset);
+        const uint32_t frames = packet.completeCount / kFrame;
+        if (m.test) axMicMeasure(&m.levels, in, frames);
+        m.written = axMicWrite(m.ring, m.written, in, frames);
+        m.got += frames;
+    }
+    m.bad += bad;
+    m.badRun = bad == kMicPackets ? m.badRun + 1 : 0;
+    if (status == kIOReturnAborted || status == kIOReturnNotResponding || status == kIOReturnNoDevice || m.badRun >= 100) {
+        if (!__atomic_exchange_n(&m.lost, 1u, __ATOMIC_ACQ_REL)) printf("axrpuck glasses: microphones ended %#x, packets %#x\n", status, m.lastBad);
+    }
+    if (__atomic_load_n(&m.lost, __ATOMIC_ACQUIRE)) return;
+    uint64_t first = m.next;
+    if (first) {
+        const uint64_t now = m.link.interface->getFrameNumber();
+        if (first < now + 2) {first = now + 3; ++m.late;}
+        m.next = first + kMicPackets;
+    }
+    askMic(p, first);
+}
+bool openMic() {
+    Link &link = gMic->link;
+    link.interface = copyInterface(kMicInterface);
+    if (!link.interface) return false;
+    if (!link.interface->open(gClient)) {OSSafeReleaseNULL(link.interface); return false;}
+    const IOReturn rc = link.interface->selectAlternateSetting(1);
+    if (rc == kIOReturnSuccess && (link.in = link.interface->copyPipe(0x88))) return true;
+    printf("axrpuck glasses: the microphones' interface has no stream (%#x)\n", rc);
+    closeLink(link);
+    return false;
+}
+// mic-test=1: mean squares and products of two channels, per frame, for telling microphones from anything else.
+void micLevels(AxMicLevels &l) {
+    const int64_t n = int64_t(l.frames);
+    if (!n) return;
+    char line[200];
+    int at = 0;
+    for (uint32_t c = 0; c < AX_MIC_CHANNELS; ++c)
+        for (uint32_t d = c; d < AX_MIC_CHANNELS && at < int(sizeof line) - 24; ++d) at += snprintf(line + at, sizeof line - size_t(at), " %lld", l.product[c][d] / n);
+    printf("axrpuck glasses: mic test: %lld frames, peaks %u %u %u %u, means %lld %lld %lld %lld, products%s\n", n, l.peak[0], l.peak[1], l.peak[2], l.peak[3],
+           l.sum[0] / n, l.sum[1] / n, l.sum[2] / n, l.sum[3] / n, line);
+    l = {};
+}
+void micThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "glasses-mic");
+    Mic &m = *gMic;
+    const auto wanted = [&m] {return m.test || axMicWanted(__atomic_load_n(&m.ring->wanted, __ATOMIC_ACQUIRE), nowNs());};
+    for (;;) {
+        if (!wanted()) {IOSleep(20); continue;}
+        if (!__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) || !openMic()) {IOSleep(200); continue;}
+        soundControls(m.link, "microphones", 0x88, 6, AX_MIC_RATE);
+        m.got = m.odd = m.late = m.bad = m.badRun = 0;
+        __atomic_store_n(&m.lost, 0u, __ATOMIC_RELEASE);
+        const uint64_t now = m.link.interface->getFrameNumber(), first = now ? now + 8 : 0;
+        m.next = first ? first + kMicPeriods * kMicPackets : 0;
+        printf("axrpuck glasses: microphones on\n");
+        for (uint32_t i = 0; i < kMicPeriods && !__atomic_load_n(&m.lost, __ATOMIC_ACQUIRE); ++i) askMic(m.periods[i], first ? first + i * kMicPackets : 0);
+        uint32_t ms = 0;
+        for (; !__atomic_load_n(&m.lost, __ATOMIC_ACQUIRE) && !m.link.interface->isInactive() && wanted(); ms += 20) {
+            if (m.test && ms && ms % 5000 == 0) micLevels(m.levels);
+            IOSleep(20);
+        }
+        __atomic_store_n(&m.lost, 1u, __ATOMIC_RELEASE);
+        if (!m.link.interface->isInactive()) m.link.interface->selectAlternateSetting(0);
+        closeLink(m.link);
+        for (unsigned i = 0; __atomic_load_n(&m.inFlight, __ATOMIC_ACQUIRE) && i < 100; ++i) IOSleep(10);
+        printf("axrpuck glasses: microphones off after %u ms: %u frames, odd packets %u, late %u, bad %u (%#x), %u left\n", ms, m.got, m.odd, m.late, m.bad,
+               m.lastBad, m.inFlight);
+        if (m.inFlight) break;
+        IOSleep(100);
+    }
+    thread_terminate(current_thread());
+}
+void startMic() {
+    if (gMic) return;
+    Mic *const m = IOMallocType(Mic);   // zeroed
+    m->memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryKernelUserShared), round_page(AX_MIC_BYTES), PAGE_SIZE);
+    bool ok = m->memory != nullptr;
+    for (MicPeriod &p : m->periods) {
+        p.memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), kMicBytes, 4096);
+        ok = ok && p.memory && p.memory->prepare() == kIOReturnSuccess && (p.in = static_cast<const uint8_t *>(p.memory->getBytesNoCopy()));
+    }
+    if (!ok) {printf("axrpuck glasses: no memory for the microphones\n"); return;}
+    m->ring = static_cast<AxMicRing *>(m->memory->getBytesNoCopy());
+    memset(m->ring, 0, AX_MIC_BYTES);
+    m->ring->frames = AX_MIC_FRAMES; m->ring->channels = AX_MIC_CHANNELS; m->ring->rate = AX_MIC_RATE; m->ring->magic = AX_MIC_MAGIC;
+    PE_parse_boot_argn("mic-test", &m->test, sizeof m->test);
+    __atomic_store_n(&gMic, m, __ATOMIC_RELEASE);
+    thread_t thread = nullptr;
+    if (kernel_thread_start(micThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
 
 // ---- the cameras ----
@@ -713,7 +850,7 @@ void worker(void *, wait_result_t) {
     gPlace.past = static_cast<AxrpuckPlaceFelt *>(IOMallocZeroData(AXRPUCK_PLACE_FELT * sizeof *gPlace.past));
     ok = ok && gMoments && gKept && gPlace.past;
     if (!ok) printf("axrpuck glasses: no memory\n");
-    else {startSound(); startCameras();}
+    else {startSound(); startMic(); startCameras();}
     while (ok) {
         if (!openLink(gSync, 7, 0x86, 0x03) || !openLink(gImu, 8, 0x87, 0)) {
             closeLink(gSync);
@@ -746,6 +883,11 @@ void worker(void *, wait_result_t) {
     thread_terminate(current_thread());
 }
 }  // namespace
+
+IOBufferMemoryDescriptor *axrpuck_mic_ring(void) {
+    const Mic *const m = __atomic_load_n(&gMic, __ATOMIC_ACQUIRE);
+    return m ? m->memory : nullptr;
+}
 
 int axrpuck_glasses_place_at(uint64_t ns, float p[3]) {
     const AxrpuckPlaceMoment *m = axrpuck_place_find(gMoments, __atomic_load_n(&gMomentCount, __ATOMIC_ACQUIRE), ns);

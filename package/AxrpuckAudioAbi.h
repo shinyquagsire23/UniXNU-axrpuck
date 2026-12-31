@@ -18,5 +18,7 @@ enum {
 /* Memory type: the sound ring of AxrpuckAudioRing.h, which goes out over DisplayPort. Not there without the boot argument dpaud: the
  * plug-in is a null sink then. */
 #define AXRPUCK_AUDIO_MEMORY_RING 1u
+/* The microphones' ring of AxrpuckMicRing.h. Not there before the glasses' USB driver has started. */
+#define AXRPUCK_AUDIO_MEMORY_MIC 2u
 
 #endif

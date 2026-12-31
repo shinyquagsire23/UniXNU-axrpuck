@@ -118,7 +118,8 @@ IOReturn AxrpuckAudioUserClient::clientClose()
 
 IOReturn AxrpuckAudioUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
 {
-    IOBufferMemoryDescriptor *ring = type == AXRPUCK_AUDIO_MEMORY_RING ? axrpuck_dp_audio_ring() : nullptr;
+    IOBufferMemoryDescriptor *ring = type == AXRPUCK_AUDIO_MEMORY_RING ? axrpuck_dp_audio_ring() :
+                                     type == AXRPUCK_AUDIO_MEMORY_MIC ? axrpuck_mic_ring() : nullptr;
     if (!ring || !memory) return kIOReturnUnsupported;
     ring->retain();
     if (options) *options = 0;

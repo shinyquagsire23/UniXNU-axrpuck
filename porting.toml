@@ -232,6 +232,7 @@ evidence = [
   { kind = "source", reference = "xr/AxrpuckHandMenu.h", result = "The palm menu: a second press within half a second of the first is not counted, since it closed what had just opened, and a pinch right after the menu came is an ordinary pinch. Tested on 2026-12-29 (v614) with a made-up hand whose fingers bounce: four presses, four second ones ignored." },
   { kind = "source", reference = "package/AxrpuckButtons.cpp", result = "The date comes from the power chip's running counter (pmk8550 rtc, read only: four bytes with one command, twice, and only when both agree) and an offset kept on the Data volume. Without a network the puck was days behind, and new pictures sorted under old dates; on v651 without a network a film got the real time." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "kern.axrpuck_recorder: how many GPU jobs visionOS's recorder has handed in, for the compositor's pacing (xr/AxrpuckPace.h); read 72 times a second on v655." },
+  { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The glasses' microphones (interface 11, 16 kHz, four channels): two microphones on each side, as they are. In a quiet room channels 1 and 2 correlated by 0.80, 3 and 4 by 0.89, the pairs by 0 to 0.3 (2026-12-31)." },
 ]
 
 [[area]]
@@ -319,7 +320,7 @@ evidence = [
 id = "audio"
 status = "planned"
 components = []
-paths = ["package/AxrpuckAudio*", "package/AxrpuckDpAudio*", "package/AxrpuckGpr*", "hal/**", "scripts/build-axrpuck-audio.py", "scripts/check-dpaudio-host.py"]
+paths = ["package/AxrpuckAudio*", "package/AxrpuckMicRing.h", "package/AxrpuckDpAudio*", "package/AxrpuckGpr*", "hal/**", "scripts/build-axrpuck-audio.py", "scripts/check-dpaudio-host.py"]
 inputs = ["No speaker on the puck; audio goes to the DisplayPort sink or the glasses."]
 configuration = ["aud=1 loads a CoreAudio driver with one 48 kHz output that measures the mix and discards it.", "dpaud=1 (with adsp=2 ucsi=1 dp=4) plays it over DisplayPort through the audio DSP, dpaud=2 a 30 s test tone first."]
 procedure = ["Boot with aud=1 and the audio add-on; trigger an interface sound and read the driver's peak meter."]
@@ -331,6 +332,7 @@ evidence = [
   { kind = "source", reference = "hal/AxrpuckAudio/README.md", result = "Null-sink CoreAudio driver." },
   { kind = "source", reference = "package/AxrpuckDpAudio.cpp", result = "DisplayPort playback through the ADSP: 48000 frames/s for nine minutes, no stall; the test tone was heard on the monitor and visionOS's own sound was recorded from the port." },
   { kind = "source", reference = "hal/AxrpuckAudio/AxrpuckAudioPlugin.m", result = "12 dB of make-up gain instead of 18, which was a little loud in the glasses (the user's wish)" },
+  { kind = "source", reference = "package/AxrpuckMicRing.h", result = "The microphones are on only while the ring is wanted: v678 booted with the stream running and the microphones off." },
 ]
 
 [[area]]

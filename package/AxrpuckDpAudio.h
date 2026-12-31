@@ -5,6 +5,8 @@
 class IOBufferMemoryDescriptor;
 /* The sound ring (AxrpuckAudioRing.h) for the plug-in's service, or null without dpaud=1 or 2. Not retained. */
 extern "C" IOBufferMemoryDescriptor *axrpuck_dp_audio_ring(void);
+/* The glasses' microphones (AxrpuckMicRing.h), or null before their USB driver has started. Not retained. */
+extern "C" IOBufferMemoryDescriptor *axrpuck_mic_ring(void);
 /* The DSP's audio channel and memory for the DisplayPort input's sound (AxrpuckDpInSound.cpp), which shares both with the sound output. Its answers
  * come back to this port of our side. */
 constexpr uint32_t kDpInSoundPort = 0x2002;
