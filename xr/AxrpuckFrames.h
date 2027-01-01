@@ -21,13 +21,14 @@ typedef struct {
     uint64_t last;          /* the last frame handed out */
 } axr_frames_t;
 
-/* A newer refresh: its number is as many up as whole refreshes have gone by. */
+/* A newer refresh: its number is as many up as whole refreshes of the old length have gone by, because that is how the frames since then were
+ * counted. (By the new length, ten seconds at 72 a second became 40 frames of 4 a second, and wakeboardd waited three minutes for the next.) */
 static inline void axr_frames_heard(axr_frames_t *f, const axr_refresh_t *now) {
     if (now->start <= now->early || now->length < 65536) return;
     if (f->number != 0) {
         if (now->start <= f->at.start) return;
         const unsigned __int128 gone = (unsigned __int128)(now->start - f->at.start) << 16;
-        f->number += (uint64_t)((gone + now->length / 2) / now->length);
+        f->number += (uint64_t)((gone + f->at.length / 2) / f->at.length);
     }
     f->at = *now;
 }
@@ -47,6 +48,7 @@ static inline uint64_t axr_frames_next(axr_frames_t *f, uint64_t now, uint64_t l
         f->number = last > gone ? last - gone : 1;
         f->last = last;
     }
+    if (f->last > f->number + gone + 2) f->number = f->last - gone;      /* never a wait for more than the next one */
     if (f->number + gone + 1 <= f->last) return axr_frames_begin(f, f->last - f->number);
     axr_vsync_t *const out[2] = { next, after };
     for (uint64_t i = 0; i < 2; i++) {

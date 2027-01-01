@@ -140,6 +140,36 @@ struct Session {
     bool brightnessRefused = false, tintKnown = false, heldLong = false, screenshot = false;
 } *gSession;
 
+// A new process starts clean, but not by way of launchd: it lets a program that ended soon after its start wait longer each time, and after a
+// quick replug the head stood still for 45 s. So this one becomes the new one; cleanUp() there ends what this one leaves behind. (exit() is no
+// way out either, it once took a minute with the trackers' threads still running.)
+const char *const kProgram = "/usr/libexec/mtmergeprops";
+char **gArguments;
+void startAnew() {
+    for (int fd = 3, last = getdtablesize(); fd < last; ++fd) {
+        const int flags = fcntl(fd, F_GETFD);
+        if (flags >= 0 && !(flags & FD_CLOEXEC)) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+    execv(kProgram, gArguments);
+    _exit(1);
+}
+extern "C" int proc_listchildpids(pid_t parent, void *buffer, int size);
+void cleanUp() {  // the hand tracker and the installer of the process before, in single file: nothing else runs yet
+    for (int round = 0; round < 25; ++round) {
+        pid_t left[32] = {};
+        const int count = proc_listchildpids(getpid(), left, sizeof left);
+        if (count <= 0) return;
+        for (int i = 0; i < count && i < 32; ++i) {
+            if (left[i] <= 1) continue;
+            if (round == 0) kill(left[i], SIGTERM);
+            if (round == 20) kill(left[i], SIGKILL);
+            waitpid(left[i], nullptr, WNOHANG);
+        }
+        usleep(50000);
+    }
+    say("a program of the process before did not end");
+}
+
 uint64_t now() {return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);}
 int64_t wall() {struct timeval t; gettimeofday(&t, nullptr); return int64_t(t.tv_sec) * 1000000000 + int64_t(t.tv_usec) * 1000;}
 
@@ -149,7 +179,8 @@ void finish(const char *why) {
     say("connection over after %llu s: %s", (now() - gSession->began) / 1000000000, why);
     pressButtons(0);
     if (gSession->connection) nw_connection_cancel(gSession->connection);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), gQueue, ^{_exit(1);});     // a new process starts clean. exit() once took a minute, with the trackers' threads still running
+    const bool brief = now() - gSession->began < 2000000000;     // not in a tight circle, should the glasses refuse at once
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (brief ? 1000 : 200) * NSEC_PER_MSEC), gQueue, ^{startAnew();});
 }
 void send(const wire::Bytes &data) {
     if (data.empty() || gSession->over) return;
@@ -707,11 +738,13 @@ static void runInstaller() {
 static void keepFreedMemory(char **arguments) {
     if (getenv("MallocAggressiveMadvise")) return;
     setenv("MallocAggressiveMadvise", "0", 1);
-    execv("/usr/libexec/mtmergeprops", arguments);
+    execv(kProgram, arguments);
     say("malloc: could not start again with its setting: %s", strerror(errno));
 }
 int main(int, char **argv) {
+    gArguments = argv;
     keepFreedMemory(argv);
+    cleanUp();
     @autoreleasepool {
         gQueue = dispatch_queue_create("glasses", DISPATCH_QUEUE_SERIAL);
         say("started, pid %d uid %d, kernel state %#x", getpid(), getuid(), kernelState());

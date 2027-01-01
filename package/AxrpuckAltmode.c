@@ -376,7 +376,10 @@ static void receive(void *context, const uint8_t *data, uint32_t length)
                 axrpuck_dp_state = (int32_t)((uint32_t)data[20] | (uint32_t)data[13] << 8 | (uint32_t)data[14] << 16);
                 if (!(data[20] & 0x40u)) axrpuck_dp_drops++;
                 axrpuck_dp_events++;
-                printf("axrpuck altmode: port 0 dp %#x, event %u, drops %u\n", data[20], axrpuck_dp_events, axrpuck_dp_drops);
+                uint64_t ns = 0;
+                absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+                printf("axrpuck altmode: port 0 dp %#x, event %u, drops %u, at %llu ms\n", data[20], axrpuck_dp_events, axrpuck_dp_drops,
+                       ns / 1000000ull);
             }
         }
         break;

@@ -117,6 +117,34 @@ void AxrpuckBattery::take() {
 
 namespace {
 
+// What the puck takes from its battery with nothing charging it, by what it does: the one honest measure of a saving, since the firmware's
+// USB current is not the whole input. It goes on counting with the cable out; the line is there when the cable is back.
+struct Drain {uint64_t mW; uint32_t n;};
+Drain gDrain[3][2];   // axrpuck_dp_idle(); with glasses
+void drain(int32_t state) {
+    static int last = -1;
+    static unsigned settled;
+    const int idle = axrpuck_dp_idle(), at = idle * 2 + (axrpuck_dp_posing() ? 1 : 0);
+    const int32_t mV = value(kBattery, kVolts) / 1000, mA = value(kBattery, kAmps) / 1000;
+    if (at != last || state != kDischarging || idle < 0 || idle > 2) {last = at; settled = 0; return;}
+    if (++settled < 6 || mA >= 0 || mV <= 0) return;      // half a minute after a change the figures belong to it
+    Drain &d = gDrain[idle][at & 1];
+    d.mW += uint64_t(-int64_t(mA) * mV / 1000);
+    ++d.n;
+}
+void sayDrain() {
+    static const char *const kName[3] = {"in use", "at rest", "at a long rest"};
+    char line[256];
+    size_t used = 0;
+    for (unsigned i = 0; i < 6; ++i) {
+        const Drain &d = gDrain[i / 2][i & 1];
+        if (d.n && used < sizeof line)
+            used += size_t(snprintf(line + used, sizeof line - used, "%s %s%s %llu mW (%u s)", used ? "," : "", kName[i / 2],
+                                    i & 1 ? "" : " without glasses", d.mW / d.n, d.n * 5));
+    }
+    if (used) printf("axrpuck battery: takes%s\n", line);
+}
+
 void publisher(void *, wait_result_t) {
     AxrpuckBattery *battery = nullptr;
     uint32_t seen = 0, said = 0;
@@ -127,6 +155,7 @@ void publisher(void *, wait_result_t) {
         if (rounds == seen) continue;
         seen = rounds;
         const int32_t percent = value(kBattery, kPercent, -1), state = value(kBattery, kStatus, -1), plugged = value(kUsb, kUsbOnline, -1);
+        drain(state);
         if (percent / 100 != lastPercent / 100 || state != lastState || plugged != lastPlugged || rounds - said >= 60) {
             said = rounds;
             lastPercent = percent; lastState = state; lastPlugged = plugged;
@@ -137,6 +166,7 @@ void publisher(void *, wait_result_t) {
                    value(kBattery, kDesign) / 1000, value(kBattery, kCycles), value(kBattery, kHealth), value(kBattery, kSoh),
                    value(kBattery, kToFull, -1), value(kBattery, kToEmpty, -1), value(kUsb, kUsbVolts) / 1000, value(kUsb, kUsbAmps) / 1000,
                    value(kBattery, kPresent, -1), gKnown, gRefused, gLost);
+            sayDrain();
         }
         // An empty battery would make visionOS shut down: without a believable answer there is none.
         if (percent < 50 || percent > 10000 || state < kCharging || state > kFullState || plugged < 0) continue;

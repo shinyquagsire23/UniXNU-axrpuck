@@ -1,0 +1,123 @@
+# A register access of over 0.625 ms stopped the system: 900 us for a doorbell of the glasses' USB controller, at rest (2026-12-31, v685).
+# The limit is the one for interrupts kept off, which niobe-interrupt-report.patch only reports; this does the same for reads and writes.
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -954,6 +954,7 @@
+ 
+ extern void niobe_top_report(unsigned int shown);
+ extern void niobe_masked_report(void);
++extern void niobe_slow_register_report(void);
+ /* Addresses are relative to niobe_top_report, as in the "niobe kernel" lines. */
+ void
+ niobe_masked_report(void)
+@@ -961,6 +962,7 @@
+ 	const uintptr_t from = (uintptr_t)VM_KERNEL_STRIP_PTR(&niobe_top_report);
+ 	uint64_t longest, ns, at;
+ 
++	niobe_slow_register_report();
+ 	if (os_atomic_load(&niobe_masked_half, relaxed) == 0) {
+ 		return;
+ 	}
+diff --git a/osfmk/arm64/loose_ends.c b/osfmk/arm64/loose_ends.c
+--- a/osfmk/arm64/loose_ends.c
++++ b/osfmk/arm64/loose_ends.c
+@@ -62,6 +62,10 @@
+ #include <arm64/mte_xnu.h>
+ #endif
+ 
++#if DEVELOPMENT || DEBUG
++extern void niobe_slow_register(uint64_t paddr, uint64_t duration, bool write);
++#endif
++
+ #define INT_SIZE        (BYTE_SIZE * sizeof (int))
+ 
+ #define BCOPY_PHYS_SRC_IS_PHYS(flags) (((flags) & cppvPsrc) != 0)
+@@ -606,6 +610,9 @@
+ 		}
+ 
+ 		if (__improbable(duration > report_phy_read_delay)) {
++#if DEVELOPMENT || DEBUG
++			niobe_slow_register(paddr, duration, false);
++#endif
+ 			if (phy_read_panic && (machine_timeout_suspended() == FALSE)) {
+ 				char str[128];
+ 				const uint64_t hi = (uint64_t)(result >> 64);
+@@ -834,6 +841,9 @@
+ 		}
+ 
+ 		if (__improbable(duration > report_phy_write_delay)) {
++#if DEVELOPMENT || DEBUG
++			niobe_slow_register(paddr, duration, true);
++#endif
+ 			if (phy_write_panic && (machine_timeout_suspended() == FALSE)) {
+ 				char str[128];
+ 				const uint64_t hi = (uint64_t)(data >> 64);
+diff --git a/osfmk/kern/machine.c b/osfmk/kern/machine.c
+--- a/osfmk/kern/machine.c
++++ b/osfmk/kern/machine.c
+@@ -609,8 +609,42 @@
+ 
+ // These are configured through sysctls.
+ #if DEVELOPMENT || DEBUG
+-uint32_t phy_read_panic = 1;
+-uint32_t phy_write_panic = 1;
++/*
++ * niobe-slow-registers.patch: an access over the limit is noted here and printed by niobe_masked_report(), instead of stopping the
++ * system. Interrupts are off while it is noted.
++ */
++uint32_t phy_read_panic = 0;
++uint32_t phy_write_panic = 0;
++extern void niobe_slow_register(uint64_t paddr, uint64_t duration, bool write);
++extern void niobe_slow_register_report(void);
++static _Atomic uint32_t niobe_slow_reads, niobe_slow_writes;
++static _Atomic uint64_t niobe_slow_longest, niobe_slow_last;
++
++void
++niobe_slow_register(uint64_t paddr, uint64_t duration, bool write)
++{
++	if (write) {
++		os_atomic_inc(&niobe_slow_writes, relaxed);
++	} else {
++		os_atomic_inc(&niobe_slow_reads, relaxed);
++	}
++	os_atomic_max(&niobe_slow_longest, duration, relaxed);
++	os_atomic_store(&niobe_slow_last, paddr, relaxed);
++}
++
++void
++niobe_slow_register_report(void)
++{
++	const uint32_t reads = os_atomic_load(&niobe_slow_reads, relaxed), writes = os_atomic_load(&niobe_slow_writes, relaxed);
++	uint64_t longest;
++
++	if (reads == 0 && writes == 0) {
++		return;
++	}
++	absolutetime_to_nanoseconds(os_atomic_load(&niobe_slow_longest, relaxed), &longest);
++	printf("niobe slow registers: %u reads and %u writes over the limit, longest %llu us, the last at %#llx\n", reads, writes, longest / 1000,
++	    os_atomic_load(&niobe_slow_last, relaxed));
++}
+ uint64_t simulate_stretched_io = 0;
+ #else
+ uint32_t phy_read_panic = 0;
+@@ -1130,6 +1164,9 @@
+ 		}
+ 
+ 		if (__improbable(duration > report_read_delay)) {
++#if DEVELOPMENT || DEBUG
++			niobe_slow_register(paddr, duration, false);
++#endif
+ 			if (phy_read_panic && (machine_timeout_suspended() == FALSE)) {
+ 				char str[128];
+ #if defined(__x86_64__)
+@@ -1300,6 +1337,9 @@
+ 		}
+ 
+ 		if (__improbable(duration > report_write_delay)) {
++#if DEVELOPMENT || DEBUG
++			niobe_slow_register(paddr, duration, true);
++#endif
+ 			if (phy_write_panic && (machine_timeout_suspended() == FALSE)) {
+ 				char str[128];
+ #if defined(__x86_64__)

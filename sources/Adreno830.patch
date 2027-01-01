@@ -1,7 +1,7 @@
 From feb0094b69e7a80bf6d4ecb5f3a104218e22e6ec Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:45:40 -0700
-Subject: [PATCH 01/51] build: arm64e/iOS 27 fileset kernels (24A446)
+Subject: [PATCH 01/52] build: arm64e/iOS 27 fileset kernels (24A446)
 
 Take the minimum OS for the LC_BUILD_VERSION audit from the kernel record's
 -mios-version-min instead of assuming iOS 17. For an arm64e fileset target
@@ -142,7 +142,7 @@ index e89f9b0c65c285ee72e090aea2bff3710c4a9907..3782c473c3cf249928c374a48aed09fe
 From 8e2b98b894ce9a34ddb5e0f6cc14537212ef72b1 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:45:40 -0700
-Subject: [PATCH 02/51] start: take the 128 KiB cmd-db snapshot from the heap
+Subject: [PATCH 02/52] start: take the 128 KiB cmd-db snapshot from the heap
 
 As static storage the snapshot pushed the native kernel's __DATA 0x18000 bytes
 past the room the 24A446 fileset leaves before its first retained kext, and
@@ -222,7 +222,7 @@ index 40b1d464fdda47db57ff52161f6416432a4c36c6..3cacad5ad37c8dd97bedbfd2c3e5061a
 From 68036eb8330b6755e81c30751386911de98f66ae Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:45:40 -0700
-Subject: [PATCH 03/51] niobe: Adreno 831 (gen8_4_0) on the XREAL Android XR
+Subject: [PATCH 03/52] niobe: Adreno 831 (gen8_4_0) on the XREAL Android XR
  Puck
 
 - A831_CHIPID 0x44050100 with GMU chip id 8.4.0. A830Cp applies the three
@@ -688,7 +688,7 @@ index 0866f009976d5a84edc4bdbf9a6504affe868009..590b43403537b547173c296e25718931
 From fe552775d04d4538cd3c06d73cad29af02439970 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 16 Dec 2026 21:59:39 -0700
-Subject: [PATCH 04/51] gpu-context: room for newer SQE/AQE microcode (0x20000
+Subject: [PATCH 04/52] gpu-context: room for newer SQE/AQE microcode (0x20000
  / 0x8000)
 
 The XREAL puck's gen80000_sqe.fw and gen80000_aqe.fw are newer than the 13T
@@ -806,7 +806,7 @@ index fba6273087c349b77f109b390f77b184f75a251c..2b506e774e550d4c11062ea7a7498455
 From 125abe39b00ccaa08d5ad8675fd72f9cdafdc251 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Thu, 17 Dec 2026 09:28:36 -0700
-Subject: [PATCH 05/51] recovery: print the hang snapshot (two 'a830: hang'
+Subject: [PATCH 05/52] recovery: print the hang snapshot (two 'a830: hang'
  lines)
 
 The snapshot (ring and IB positions, fence, RBBM, per-pipe CP fault,
@@ -874,7 +874,7 @@ index 10a10a68e197ab581c4e0308b69ed212531a9955..e4f23b13a82c805e4e6276c5c59fa4f3
 From 0db666febe48e045e9909678aa32b4fd5fd57507 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 01:43:50 -0700
-Subject: [PATCH 06/51] recovery: dump what the CP stood on at a hang
+Subject: [PATCH 06/52] recovery: dump what the CP stood on at a hang
 
 An SQE software fault (CP_INTERRUPT_STATUS_PIPE ILLEGALINSTRUCTION /
 OPCODEERROR) raises no RBBM interrupt, so only the watchdog sees it and the
@@ -1038,7 +1038,7 @@ index a9d56b8fdd17a205f63b84dcdf8fc05a480a1c45..6db3d088193190f9e766a74521ebf661
 From 38531b9ec7f6ad5b27c458c18dd924ad4415c2e5 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 01:55:40 -0700
-Subject: [PATCH 07/51] recovery: hang dump with SQE_STAT 0-15 and both pipes'
+Subject: [PATCH 07/52] recovery: hang dump with SQE_STAT 0-15 and both pipes'
  IB positions
 
 Also the whole IB1 up to its fetch position (at most 1024 words), IB2 at
@@ -1151,7 +1151,7 @@ index 6db3d088193190f9e766a74521ebf66176dfbb93..3c6fc1166fed28bef5868dfb9dd4970b
 From 88701c7bbcbe2c0fcbe78df4b2d965dfddec2c2c Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 02:04:21 -0700
-Subject: [PATCH 08/51] recovery: describe the last dispatches' buffer
+Subject: [PATCH 08/52] recovery: describe the last dispatches' buffer
  arguments at a hang
 
 NativeAdrenoVm::describe gives the mapping holding an address (base, size,
@@ -1267,7 +1267,7 @@ index 3c6fc1166fed28bef5868dfb9dd4970b6242ea91..03c02a0f43e031488f1d053534d6dcb4
 From 1aa36c54c13183609d0d4a050e15fe4ca8aabf2b Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 02:49:26 -0700
-Subject: [PATCH 09/51] recovery: dump the last compute program and its shader
+Subject: [PATCH 09/52] recovery: dump the last compute program and its shader
  at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1328,7 +1328,7 @@ index d40499947305eacf6fa4e419b654fb40e19b7148..27a18833e54cca3b709e8e297d64547f
 From f21be31ac41b844e5c93d0c7aad04067b8187603 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 02:54:58 -0700
-Subject: [PATCH 10/51] recovery: read SP_CS_BASE from CP_CONTEXT_REG_BUNCH
+Subject: [PATCH 10/52] recovery: read SP_CS_BASE from CP_CONTEXT_REG_BUNCH
  pairs
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1375,7 +1375,7 @@ index 27a18833e54cca3b709e8e297d64547f8199efb5..b4c401e1c73c9f091d149c997efe8a61
 From b86499a92238c3bfe17389dc7ae5b4d2636a724e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:12:23 -0700
-Subject: [PATCH 11/51] recovery: dump the last dispatches' push constants and
+Subject: [PATCH 11/52] recovery: dump the last dispatches' push constants and
  UBO at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1423,7 +1423,7 @@ index b4c401e1c73c9f091d149c997efe8a61633e3718..3b157521216eb8b24beaba89b54d32d7
 From fe9824c9e5b4007d8da72d5865041b9911d246a3 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:20:44 -0700
-Subject: [PATCH 12/51] recovery: walk the page tables for the last kernel's
+Subject: [PATCH 12/52] recovery: walk the page tables for the last kernel's
  pointer argument
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1527,7 +1527,7 @@ index 03c02a0f43e031488f1d053534d6dcb4f857f11d..61d29d444f1c9cf0aa2f31456dfc1ff3
 From 1b6f25a8751e32ff6beb9085a8d7663f03df01a8 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:27:57 -0700
-Subject: [PATCH 13/51] VM: ring of the last 256 unmaps; the hang dump reports
+Subject: [PATCH 13/52] VM: ring of the last 256 unmaps; the hang dump reports
  those covering the kernel's pointer
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1623,7 +1623,7 @@ index 61d29d444f1c9cf0aa2f31456dfc1ff325a740c7..88d9431c0c396ff0cd5de482a658d871
 From 035216b3add1fd4afa8f3afc085ea42051cac7ed Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:32:41 -0700
-Subject: [PATCH 14/51] VM: unmap ring counter without a volatile increment
+Subject: [PATCH 14/52] VM: unmap ring counter without a volatile increment
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
@@ -1653,7 +1653,7 @@ index c5feed67886ac2667d8e3fa6c4efa38e2df8fb34..5c8dd7f7c76ee0a905140a44c1e876af
 From 69310edde4249e2088e64637c68c2dc57a5ad814 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:43:49 -0700
-Subject: [PATCH 15/51] recovery: report the mappings nearest the last kernel's
+Subject: [PATCH 15/52] recovery: report the mappings nearest the last kernel's
  pointer
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1747,7 +1747,7 @@ index 88d9431c0c396ff0cd5de482a658d8710ae93c4f..c3463caa9d5286db1dc5194c221f9f5f
 From b3d62be308b5270a848de8f80b07b8dc93d0c19d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:46:29 -0700
-Subject: [PATCH 16/51] recovery: live CB0 fault registers and the fault ring
+Subject: [PATCH 16/52] recovery: live CB0 fault registers and the fault ring
  at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1834,7 +1834,7 @@ index c3463caa9d5286db1dc5194c221f9f5fac10d603..6495f21716ef92dfcc370d750a26da36
 From ffdd2b688d3dd93920b7d148dd293147de8130f6 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 03:56:08 -0700
-Subject: [PATCH 17/51] recovery: dump each pipe's ROQ at a hang
+Subject: [PATCH 17/52] recovery: dump each pipe's ROQ at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
@@ -1898,7 +1898,7 @@ index a2895bfb00d4e43973cd0af522d213c50cdeaabb..4556ae28f791ce92339dbae20b87395a
 From cfea3a26c329ae86b192809b95cd7658ba7d3260 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 04:03:53 -0700
-Subject: [PATCH 18/51] recovery: the tile-clear kernel's load address and
+Subject: [PATCH 18/52] recovery: the tile-clear kernel's load address and
  image descriptor at a hang
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1954,7 +1954,7 @@ index 4556ae28f791ce92339dbae20b87395adf4d714f..dc10b668786e243dff3c93d532122422
 From 57e00d57e98542a82b60eeedb6f19eb222f2babc Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 04:21:00 -0700
-Subject: [PATCH 19/51] recovery: dump the tile list the hung kernel loads from
+Subject: [PATCH 19/52] recovery: dump the tile list the hung kernel loads from
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
@@ -1981,7 +1981,7 @@ index dc10b668786e243dff3c93d5321224220b985886..e557191162608b56c5c0c4e689971f98
 From 122dd869deee6e5b3bb86f796b3167026a560723 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 04:32:42 -0700
-Subject: [PATCH 20/51] A831: nonctxt values of KGSL 16.0 gen8_4_0
+Subject: [PATCH 20/52] A831: nonctxt values of KGSL 16.0 gen8_4_0
  (UCHE_MODE_CNTL 0x80000, no UCHE_CACHE_WAYS, TPL1_DBG_ECO_CNTL1)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -2042,7 +2042,7 @@ index c96e16ad0dc126b54cad09411435e031d77c5368..4694b69fed877522167de48ca1e654f6
 From 125e519340c98b5e001edf413bbe5a0d6eef7e1c Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 08:54:58 -0700
-Subject: [PATCH 21/51] Board recovery_budget: recoveries allowed per window (0
+Subject: [PATCH 21/52] Board recovery_budget: recoveries allowed per window (0
  keeps 2)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -2084,7 +2084,7 @@ index e557191162608b56c5c0c4e689971f9879aeb4a6..9acc06fe20dbcaccc70f745645561629
 From 97f3bee680619ac78ce0dc73e500370231967e44 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 13:50:34 -0700
-Subject: [PATCH 22/51] submit: detect IBs submitted over an IB still in
+Subject: [PATCH 22/52] submit: detect IBs submitted over an IB still in
  flight; the hang dump lists the IBs over the hung IB1
 
 A ring of the last 256 IBs (address, size, fence). Each new IB is checked
@@ -2241,7 +2241,7 @@ index fed00841b08ddeecfd9f204e28f69fb854eeb3a6..bc40b81df0b95e92e59d47c1ab07a5d8
 From 00a11de95249644f8e3bae58a02cd938dd64a29e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 18 Dec 2026 14:50:49 -0700
-Subject: [PATCH 23/51] Hang report: print the IRQ-time CP fault record
+Subject: [PATCH 23/52] Hang report: print the IRQ-time CP fault record
  (per-pipe SW/HW status, CP_PROTECT_STATUS, SQE_STAT)
 
 The snapshot reads CP_PROTECT_STATUS after it cleared; a830_fault_last holds the
@@ -2283,7 +2283,7 @@ index c86760d293115ae71191e0270649b91a180cbc41..1ff8bbd510221c5fbb24926563be7953
 From 6d9278105283a0c7947d2fef2ded6109f600077e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 10:52:44 -0700
-Subject: [PATCH 24/51] Hang report: measure the GPU core clock (CP cycle
+Subject: [PATCH 24/52] Hang report: measure the GPU core clock (CP cycle
  counter against the always-on counter)
 
 "a830: hang clk" reprograms CP_PERFCTR_CP_SEL[0] (a GX collapse clears it) and gives two ~2 ms windows in kHz. On the
@@ -2337,7 +2337,7 @@ index 1ff8bbd510221c5fbb24926563be79533a5b110b..e0bd3ce3741d17a46e1b2d205b1f7546
 From d95ea02ca0f9e2aaadc5f774a31431839d38989f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 11:57:39 -0700
-Subject: [PATCH 25/51] Publish: a 1.5 GiB slot 1 for the compositor (visionOS
+Subject: [PATCH 25/52] Publish: a 1.5 GiB slot 1 for the compositor (visionOS
  wakeboardd) in the 16 GiB table
 
 wakeboardd allocates an 8184x8184 mipmapped BGRA8 texture (357 MiB) that its 448 MiB small window refused
@@ -2537,7 +2537,7 @@ index 232ed79a1ae4b103e008bf5d6c1970c6d7d2b426..f4cfce652223c2f232ebd18a009ecae2
 From 83eb74c210a484f1419b29b59d4184d236a7e4a7 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 11:57:39 -0700
-Subject: [PATCH 26/51] CP hang hunt: BV IB dump, ACD and coherence verdict
+Subject: [PATCH 26/52] CP hang hunt: BV IB dump, ACD and coherence verdict
  lines, opt-in kopt bits for HWCG and table walks
 
 - 'a830: hang w bv1+': BV's own IB1 around its fetch point (BV often faults in an IB BR has not reached).
@@ -2692,7 +2692,7 @@ index 1650145048a2083e74a29499ddd8dcdd2c39055b..b5692aba376d88bfcedf10acfe881b38
 From e3c949258cd9ab8e319a567fd7f3f62ed04dc92d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 13:08:11 -0700
-Subject: [PATCH 27/51] Ring: sync BV to BR before the user IB; hang report:
+Subject: [PATCH 27/52] Ring: sync BV to BR before the user IB; hang report:
  SQE GPRs
 
 The framed prologue's flush/invalidate (standing in for
@@ -2849,7 +2849,7 @@ index 0bcb10fa180578e06b679e9f24a709d5bb10a89f..b7a153a55b2a7c5cc17533c71ac0a3cd
 From 3857895c04c6564b0e4f7e28e3c1cb31fac86eed Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 19 Dec 2026 13:31:09 -0700
-Subject: [PATCH 28/51] Submit: write-combine every scattered BO page XNU
+Subject: [PATCH 28/52] Submit: write-combine every scattered BO page XNU
  reset, before each submission
 
 Lab log 60. XNU returns scattered BOs' pages to its default (cacheable)
@@ -2975,7 +2975,7 @@ index 72f71942505cab950d631a2d04c82e26aa7918dc..c5db31f83c809f1419c2d28310bd7474
 From 390d3284090282e5377f46cf5ebe23795146d15f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 11:21:15 -0700
-Subject: [PATCH 29/51] Hang dump: fault syndrome, kernel textures and compute
+Subject: [PATCH 29/52] Hang dump: fault syndrome, kernel textures and compute
  state
 
 For the near-null SMMU faults (family 3) the hang line now prints FSYNR1,
@@ -3223,7 +3223,7 @@ index 8343d83553e96481f7722e8516a2d482d5f91d15..f68af314e6096a1ccd1c9fb3e4f4d03f
 From a53f9f9f4c28e98c7078082f263a52b7cc81f50d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 12:02:22 -0700
-Subject: [PATCH 30/51] GPU VM: the first 64 KiB of the null guard read zeros
+Subject: [PATCH 30/52] GPU VM: the first 64 KiB of the null guard read zeros
 
 Turnip's null descriptor is all zero, its base included, and metal2vulkan
 relies on robustness2's nullDescriptor for nil, freed and unowned texture
@@ -3347,7 +3347,7 @@ index af6687aed9fd2a82142f9d0016e28142b93eb2db..efd3b8391cbdc40232137b9f2077dce7
 From 9d8ed2f7bb85f38e8906a60687f19020fb0cfc0d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 13:43:35 -0700
-Subject: [PATCH 31/51] Hang dump: the draw programs an IB2 runs
+Subject: [PATCH 31/52] Hang dump: the draw programs an IB2 runs
 
 "a830: hang gfx prog" names the last SP_VS_BASE/SP_VS_INSTR_SIZE and
 SP_PS_BASE/SP_PS_INSTR_SIZE written before the IB2's fetch position, in the
@@ -3433,7 +3433,7 @@ index f68af314e6096a1ccd1c9fb3e4f4d03f1d318cdf..4634ddcb6eb60b9cf442e07bea2892e1
 From b46a203e6c0fd186ddaa19c793dac8ed7e6f58bd Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sun, 20 Dec 2026 17:37:32 -0700
-Subject: [PATCH 32/51] Hang dump: check the memory the IB2's draws read
+Subject: [PATCH 32/52] Hang dump: check the memory the IB2's draws read
 
 Every distinct enabled draw-state group, DMA index buffer and vertex
 buffer the IB2 sets up to its fetch position is checked against the VM's
@@ -3558,7 +3558,7 @@ index 4634ddcb6eb60b9cf442e07bea2892e1919300ba..4a3e077d3fbeec51140888f606917e6c
 From 79c9e52754893c75d24a878ed89e8e64532ade3f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 21 Dec 2026 17:18:54 -0700
-Subject: [PATCH 33/51] BO teardown: wait for every CPU view, keep pages a task
+Subject: [PATCH 33/52] BO teardown: wait for every CPU view, keep pages a task
  still maps
 
 A close or free now waits until no mapping of a view is left, and refuses new views once the client is closing. A BO page a user task still
@@ -3835,7 +3835,7 @@ index 2afa763690a37aac4e4abc3cbdd1274a872a8035..b16da6654e150d1ce5d3f8cd59bcabe8
 From ee474e37c8840df781cf2dabd7ffef3233237a12 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Tue, 22 Dec 2026 11:22:26 -0700
-Subject: [PATCH 34/51] VM: twice the range table, a large window for
+Subject: [PATCH 34/52] VM: twice the range table, a large window for
  visionOS's environments, refusals logged
 
 Every client's scattered pages share one table of ranges. At 262144 it filled up and White Sands'
@@ -4030,7 +4030,7 @@ index f4cfce652223c2f232ebd18a009ecae2d96a2017..653f82a7319c352e7cc3b01203d3c527
 From 76bbf238f856036d56f6209e611eb017bea5e99d Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Tue, 22 Dec 2026 18:30:58 -0700
-Subject: [PATCH 35/51] Client views map the BO's own write-combined object;
+Subject: [PATCH 35/52] Client views map the BO's own write-combined object;
  submissions stop walking every page
 
 A CPU view was a descriptor of physical spans: a second VM object over the BO's
@@ -4384,7 +4384,7 @@ index 0cb5035621fd22d46f2b83c51ff8eebfca313c36..a77e2165f60667a9f58de93592b6df94
 From d0f52e5bcc0bd4e4a6c1727f1894fe3f029af765 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Tue, 22 Dec 2026 23:52:00 -0700
-Subject: [PATCH 36/51] Memory: the BO pool from DRAM outside the kernel's
+Subject: [PATCH 36/52] Memory: the BO pool from DRAM outside the kernel's
  window (adoptPool)
 
 A board whose XNU owns a window of its DRAM can give the pool free memory outside it (Adreno830Board pool_outside_base/bytes);
@@ -4826,7 +4826,7 @@ index 6495f21716ef92dfcc370d750a26da367a7ed8cd..3333353e7bd2b2fda83301cac2f29cde
 From a6befb3e2ca99fc863986a8b5cbb89aea490ff6a Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 23 Dec 2026 00:23:29 -0700
-Subject: [PATCH 37/51] Memory: half as much when the pool's mapping outside
+Subject: [PATCH 37/52] Memory: half as much when the pool's mapping outside
  the window is refused
 
 The kernel refused 2 GiB on the puck (v273) with 8 GiB of the range free; which limit that is, is not known yet.
@@ -4942,7 +4942,7 @@ index df80369400badd1512907346e2ff8deaa06f74da..038db7b0cfa79d43de844e109bedc140
 From 2f55e67d45f69fabf8d8ea77df6561e5e9e2e243 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Fri, 25 Dec 2026 12:16:35 -0700
-Subject: [PATCH 38/51] A board can bring its own system cache slices
+Subject: [PATCH 38/52] A board can bring its own system cache slices
 
 activate_cache, optional: called before the command processor starts; returns the slice id the GPU puts on its traffic. For boards whose
 LLCC is not the version of Sm8750Llcc.
@@ -4987,7 +4987,7 @@ index 4076409f28b6a432e88f3eac2d2eef4d71520723..0fbfd55748d5b2081ab1c4c4eb45b42e
 From ec46cb61af6ab40cf7ca363db97cc48117f087c3 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 00:51:38 -0700
-Subject: [PATCH 39/51] Memory lent read-only maps with its owner's attributes
+Subject: [PATCH 39/52] Memory lent read-only maps with its owner's attributes
 
 visionOS's compositor lends its layer data to the screen recorder as read-only shared memory. Those pages are already in the GPU's one table non-cacheable; the cached mapping read-only imports get was refused, and with it every screenshot.
 
@@ -5056,7 +5056,7 @@ index a77e2165f60667a9f58de93592b6df949790ceeb..7c4f3097f54a533e63937be779d623ea
 From 03588bc2900d373dfa2c4cee622f1c33c2a2053e Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 10:20:47 -0700
-Subject: [PATCH 40/51] A refused map says what it conflicts with
+Subject: [PATCH 40/52] A refused map says what it conflicts with
 
 0xe00002c2 is mostly the same pages mapped with other cache attributes by another program. It looked like running out of memory in the log.
 
@@ -5171,7 +5171,7 @@ index 54d3454cd0cc3d21fa318404d53fda22eedf8e79..b8d9f32d6c5cd5f3a2259a94a62d6441
 From aa555e2467a8f9582aafa1d7c591900abddf401c Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 11:37:52 -0700
-Subject: [PATCH 41/51] Three more programs may use the GPU at once, and a
+Subject: [PATCH 41/52] Three more programs may use the GPU at once, and a
  refusal is always logged
 
 The 16 GiB table kept four of its 28 small slots for poster extensions that
@@ -5268,7 +5268,7 @@ index b0c1df1ce84aa904d4a41293b8b999f3ea75272e..bb3f8ed08976f27e5d081c3b236897e0
 From 49fd7f9b36f124ac3c49ce0f0cce0816c4eebcb4 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 14:40:09 -0700
-Subject: [PATCH 42/51] Masks over the programs are 64 bits wide; the log says
+Subject: [PATCH 42/52] Masks over the programs are 64 bits wide; the log says
  who holds the places
 
 Preparation for more than 32 programs at once: with each place comes how
@@ -5550,7 +5550,7 @@ index 334b6bf6bfa5591c1d877823f41bce2603f5b087..d780d5a3372110175977b937a57fc061
 From d256f7f9e6357ebd719d94411f466b9e3e4c9c37 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 16:30:13 -0700
-Subject: [PATCH 43/51] Adreno830: 64 clients in a 32 GiB address space
+Subject: [PATCH 43/52] Adreno830: 64 clients in a 32 GiB address space
 
 visionOS keeps about 20 GPU clients of its own, so a dozen programs filled
 the 32 places and every later one died without a Metal device ("no apps will
@@ -6344,7 +6344,7 @@ index 7c4f3097f54a533e63937be779d623ea93e9f8bf..21e80297bfdca6f8530ab9cbece258e4
 From 31a074b8084417aa78988f5ae215da56e16076d6 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Sat, 26 Dec 2026 20:31:58 -0700
-Subject: [PATCH 44/51] The buffer pool can consist of several blocks
+Subject: [PATCH 44/52] The buffer pool can consist of several blocks
 
 A board can hand over up to three more blocks of DRAM outside the kernel's
 window (pool_outside_more). A buffer lies in one block, and free extents
@@ -6678,7 +6678,7 @@ index 038db7b0cfa79d43de844e109bedc1402ea4fc22..b021f05a14eb971ad225bb9042aafced
 From 35d83ce4a41c582a200a76bb551d414755b4cb33 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 12:47:35 -0700
-Subject: [PATCH 45/51] Two rings: the compositor's jobs overtake everybody
+Subject: [PATCH 45/52] Two rings: the compositor's jobs overtake everybody
  else's (off by default)
 
 The compositor waited 3.5 to 4.2 ms on average, up to 18 ms, behind other programs' jobs with a full-screen film and an environment
@@ -8359,7 +8359,7 @@ index 0000000000000000000000000000000000000000..f6458f035d8434d64ed70661ecb04859
 From cedc7009bf9a2771cd6a0bfae4defa52c6f22f50 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 14:00:33 -0700
-Subject: [PATCH 46/51] Two rings: time of a switch in each direction, full
+Subject: [PATCH 46/52] Two rings: time of a switch in each direction, full
  save as a choice
 
 Status: the switches to the compositor's ring by themselves (average, longest). kopt bits 15 and 16:
@@ -8538,7 +8538,7 @@ index f6458f035d8434d64ed70661ecb0485918350626..a3632797c9ffbc1ca00d9586b22307de
 From 99cba74a731e8391b672806bdbd156143e52fe65 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 15:02:05 -0700
-Subject: [PATCH 47/51] Room for the render server: 3.5 GiB of addresses,
+Subject: [PATCH 47/52] Room for the render server: 3.5 GiB of addresses,
  objects of 288 MiB
 
 RealityKit asks for one heap of 257 MiB for its shadow maps at every start and was refused (256 MiB
@@ -8759,7 +8759,7 @@ index 8714f81a2e7539938c274fed5fb5e844c4478bd2..e84862fbb63e3753ebcb4fb9ad552970
 From 95aafd133f127791be54eff46c05fec4261fe55a Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 15:02:05 -0700
-Subject: [PATCH 48/51] Documents: the two rings (4.18), windows, what to do
+Subject: [PATCH 48/52] Documents: the two rings (4.18), windows, what to do
  when addresses run out again
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -8897,7 +8897,7 @@ index fe193d38a54c08ac0d111696dab8135f67728422..6c93d2bca4ff389da9140bf1bf36141d
 From fdf3746f35b00a7b7c86dfdc51c36a24152c6116 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 16:12:47 -0700
-Subject: [PATCH 49/51] 64 GiB of GPU addresses: small clients get 1 GiB each
+Subject: [PATCH 49/52] 64 GiB of GPU addresses: small clients get 1 GiB each
 
 An app that sets up its buffers at the start needs more than the 384 MiB
 of a small window: Dusklight asks for about 362 MiB before its first
@@ -9233,7 +9233,7 @@ index e84862fbb63e3753ebcb4fb9ad55297063272086..e1e8d2d7f543e8600de1a627478de62e
 From 1ec28a1cca9dd773b3288296f7268289c1fa6f06 Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Mon, 28 Dec 2026 18:18:04 -0700
-Subject: [PATCH 50/51] Temperatures and the governor on niobe: 576 to 753 MHz
+Subject: [PATCH 50/52] Temperatures and the governor on niobe: 576 to 753 MHz
 
 The board says which sensor is gpuss-0 (niobe: 5, on tsens1) and how long the governor looks (100 ms, longer than the pause between
 two pictures at rest).
@@ -9497,7 +9497,7 @@ index f9096a5e7107b8009eccc7a6ea567431074322cf..c0003639dab2c0a9ca138f42b7b58965
 From a833fc3ac4490c0b85c9cbd7eb4be181934b6c3f Mon Sep 17 00:00:00 2001
 From: shinyquagsire23 <mtinc2@gmail.com>
 Date: Wed, 30 Dec 2026 21:36:14 -0700
-Subject: [PATCH 51/51] Count the recorder's submissions:
+Subject: [PATCH 51/52] Count the recorder's submissions:
  native_adreno_recorder_jobs
 
 visionOS's royad makes each picture of a screen recording with one job, one after the other. The board offers the count as a sysctl,
@@ -9633,6 +9633,207 @@ index e1e8d2d7f543e8600de1a627478de62e56f6f54c..548a795584adb6cd4864559610d01a07
          CHECK(flags==(std::vector<uint32_t>{NativeAdrenoRingSourceRender|NativeAdrenoRingStampContext,
                                              NativeAdrenoRingSourceExternal|NativeAdrenoRingStampContext}));
          volatile uint32_t counts[NativeAdrenoFaultVerdicts]={};
+-- 
+2.55.0
+
+
+From 2c392f26ab6bd4e7fddaf263029f5560396ac66e Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Fri, 1 Jan 2027 16:27:20 -0700
+Subject: [PATCH 52/52] A lower least clock while nobody looks, and the quiet
+ time of the screen rule from the board
+
+Adreno830Board::dcvs_rest_mhz replaces the usual least clock while bit 0 of pagani_screen_state is set, without the boost for
+the first job after idle. screen_idle_ms sets how long the GPU is quiet before the screen rule may switch it off. Both 0: as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ A830Dcvs.cpp            | 23 ++++++++++++++++++-----
+ A830Dcvs.h              |  6 +++++-
+ Adreno830Board.h        |  2 ++
+ Adreno830Start.cpp      |  2 ++
+ tests/test_a830dcvs.cpp | 32 ++++++++++++++++++++++++++++++++
+ 5 files changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/A830Dcvs.cpp b/A830Dcvs.cpp
+index 479b37cd5a3321efb41348f77c396d1d064a0bc8..9fa7f96bf92ca5ae5c9bac482e13b2412ad345ac 100644
+--- a/A830Dcvs.cpp
++++ b/A830Dcvs.cpp
+@@ -53,7 +53,9 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
+     stats_.annibale=annibale_;
+     Sm8750ThermalInit(&thermal_);
+     level_=config.initialLevel;bus_=config.initialBus;
+-    floor_=levelAtLeast(config.minMhz*1000u);
++    floor_=litFloor_=levelAtLeast(config.minMhz*1000u);
++    restFloor_=config.restMhz && config.restMhz<config.minMhz?levelAtLeast(config.restMhz*1000u):litFloor_;
++    dark_=false;
+     sustainLevel_=config.sustainKhz?levelAtMost(config.sustainKhz):table.count;
+     setAcd(config.acd);
+     /* Until a sensor reads valid the zone is Unknown: start under its cap; the first reading decides (design: the top at once
+@@ -97,6 +99,8 @@ void A830Dcvs::setAcd(bool running)
+     if(annibale_ && !config_.maxGiven && !config_.maxLevel && maxKhz>config_.annibaleMaxKhz)maxKhz=config_.annibaleMaxKhz;
+     knobCeiling_=levelAtMost(maxKhz);
+     if(floor_>knobCeiling_)floor_=knobCeiling_;
++    if(litFloor_>knobCeiling_)litFloor_=knobCeiling_;
++    if(restFloor_>knobCeiling_)restFloor_=knobCeiling_;
+ }
+ 
+ IOReturn A830Dcvs::start()
+@@ -178,7 +182,7 @@ uint32_t A830Dcvs::abQuantize(uint32_t abKbps,uint32_t topKbps)
+ void A830Dcvs::updateWakeTargets()
+ {
+     const uint8_t top=ceiling();
+-    const uint8_t submit=min8(max8(levelAtLeast(config_.wakeBoostKhz),floor_),top);
++    const uint8_t submit=min8(dark_?floor_:max8(levelAtLeast(config_.wakeBoostKhz),floor_),top);
+     const uint8_t touch=min8(max8(levelAtLeast(config_.touchBoostKhz),floor_),top);
+     power_->setWakeTargets(submit,busOf(submit),touch,busOf(touch));
+ }
+@@ -231,9 +235,19 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
+     }
+     /* A reset is coming (park()): the knob ceiling and the floor go to the lowest level for the rest of the boot. */
+     if(__atomic_load_n(&parked_,__ATOMIC_ACQUIRE) && (knobCeiling_!=1 || floor_!=1)) {
+-        knobCeiling_=1;floor_=1;
++        knobCeiling_=1;floor_=litFloor_=restFloor_=1;
+         updateWakeTargets();
+     }
++    /* Nobody looks at the pictures: the lower floor (config.restMhz), and back to the usual one with the first picture that counts. */
++    if(restFloor_!=litFloor_) {
++        const bool dark=(__atomic_load_n(&pagani_screen_state,__ATOMIC_ACQUIRE)&1u)!=0;
++        if(dark!=dark_) {
++            dark_=dark;
++            floor_=dark?restFloor_:litFloor_;
++            if(dark)policy_=floor_,down_=saturated_=0,raisedLast_=false,wakeUntil_=touchUntil_=0;
++            updateWakeTargets();
++        }
++    }
+     /* 2. The display's power (the screen rule, pagani-screenoff bit 1), then touches: boost, and the slumber pre-wake. */
+     if(power_->config().screenSlumber!=A830SlumberOff) {
+         const bool off=(__atomic_load_n(&pagani_screen_state,__ATOMIC_ACQUIRE)&1u)!=0;
+@@ -434,8 +448,7 @@ void A830Dcvs::steer(uint64_t now)
+         seenSubmits_=submits;
+         if(__atomic_load_n(&idle_,__ATOMIC_ACQUIRE)) {
+             __atomic_store_n(&idle_,false,__ATOMIC_RELEASE);
+-            wakeUntil_=now+ms(config_.wakeBoostMs);
+-            ++stats_.wakeBoosts;
++            if(!dark_) {wakeUntil_=now+ms(config_.wakeBoostMs);++stats_.wakeBoosts;}
+         }
+     }
+     const uint8_t level=wanted(now);
+diff --git a/A830Dcvs.h b/A830Dcvs.h
+index de0259a87ded5d3524018fb73e6e63c3aedfe60e..d0aff63cbdece2e616e13fce99f8c46b2c995a5d 100644
+--- a/A830Dcvs.h
++++ b/A830Dcvs.h
+@@ -83,6 +83,7 @@ struct A830DcvsConfig {
+     /* boot knobs (ARCHITECTURE 3.6) */
+     bool governor=true;                 /* pagani-gpu-dcvs (1); 0 = fixed at fixedLevel */
+     uint32_t minMhz=160,maxMhz=734;     /* pagani-gpu-dcvs-min / -max */
++    uint32_t restMhz=0;                 /* instead of minMhz while the display is off (pagani_screen_state bit 0); 0: no difference */
+     bool maxGiven=false;                /* pagani-gpu-dcvs-max was on the command line */
+     uint8_t maxLevel=0;                 /* pagani-gpu-maxlevel: 0 = the ceilings above; n = GMU level n (beyond: the top) */
+     uint8_t fixedLevel=2;               /* pagani-gpu-perf */
+@@ -224,6 +225,8 @@ private:
+     bool annibale_=false,hot_=false,stopped_=false;   /* the profile at init(); annibale thermal hold; votes ended */
+     /* levels */
+     uint8_t level_=0,bus_=0,floor_=1,knobCeiling_=1,thermalCeiling_=1;
++    uint8_t litFloor_=1,restFloor_=1;         /* floor_ with the display on and off (config.restMhz) */
++    bool dark_=false;                         /* restFloor_ holds: no boost for the first submission after idle either */
+     /* thermal loop (design profile) */
+     uint8_t thermalFloor_=1,emergencyLevel_=1,unreadableLevel_=1;
+     int32_t filtered16_=0,trendRef16_=0;      /* filtered hottest sensor, deci-C x 16 */
+@@ -273,7 +276,8 @@ void adreno830_dcvs_park(void);
+ /* PaganiInput's touch frame counter; this driver carries a weak zero definition so it links without the input driver. */
+ extern volatile uint32_t pagani_input_touch_events;
+ /* PaganiPanel's display power word (bit 0: the system turned the display off; the count of changes above it), read every
+- * service tick for the screen rule of A830PowerState (pagani-screenoff bit 1, A830PowerConfig::screenSlumber) and nothing else;
++ * service tick for the screen rule of A830PowerState (pagani-screenoff bit 1, A830PowerConfig::screenSlumber) and for the lower
++ * floor of A830DcvsConfig::restMhz, nothing else;
+  * a weak zero definition here as for the touch counter. While the rule is on and the display off, touches neither boost the GPU
+  * nor pre-wake it, and asleep the thread no longer polls them every window (the display's refresh ticks wake it once the
+  * display is back). */
+diff --git a/Adreno830Board.h b/Adreno830Board.h
+index 0b17438ef1885a6aa85ce9d5d7e3e6e8150afaa7..7fef0b4b066a17a5f496d3b061a2c216024762af 100644
+--- a/Adreno830Board.h
++++ b/Adreno830Board.h
+@@ -82,6 +82,8 @@ struct Adreno830Board {
+     Adreno830Window gpu,rscc,cx_dbgc,cx_misc,gmu,gmu_ao,gpucc,gcc,smmu,cmd_db,smem,zap,qfprom,rsc_drv2,
+                     aoss_msgram,ipcc,tsens_tm;           /* the last three are optional: the M3 QMP step, M11 thermal */
+     uint32_t dcvs_window_ms;                         /* the governor's window without display ticks; 0: A830DcvsConfig's 16 ms */
++    uint32_t dcvs_rest_mhz;                          /* the governor's least clock while pagani_screen_state says dark; 0: as always */
++    uint32_t screen_idle_ms;                         /* quiet time before the screen rule's slumber; 0: A830PowerConfig's 1000 */
+     uint32_t tsens_first;                            /* sensor number of gpuss-0 in tsens_tm; 0: 1, as on the 13T */
+     Adreno830Window llcc[Adreno830LlccWindows];      /* optional (M11): zero windows leave the LLCC slices untouched */
+     uint32_t chip_id,soc_id;                          /* 0x44050001, 618 */
+diff --git a/Adreno830Start.cpp b/Adreno830Start.cpp
+index c766b5332fd4ae226ea09f873af30f4864588345..4b346f50331153b54611040f212b34d8bf39fc74 100644
+--- a/Adreno830Start.cpp
++++ b/Adreno830Start.cpp
+@@ -2924,6 +2924,7 @@ void bindPower(Adreno830Device *d)
+     power.slumber=knobs.slumber==1?A830SlumberFull:knobs.slumber==2?A830SlumberCxKeep:A830SlumberOff;
+     power.ifpc=knobs.ifpc!=0;power.ahbTimeout=knobs.ahbto!=0;power.defaultLevel=d->level;power.defaultBus=d->bus;
+     /* pagani-screenoff bit 1: slumber while the display is off (bit 3: the full collapse instead of keeping CX). */
++    if(g830.board->screen_idle_ms)power.screenIdleMs=g830.board->screen_idle_ms;
+     power.screenSlumber=!(knobs.screenoff&2u)?A830SlumberOff:(knobs.screenoff&8u)?A830SlumberFull:A830SlumberCxKeep;
+     d->power_state.init(power,d->power_win,d->power_env,d->power_ops);
+     d->power_state.setFaultSink(powerFaultSink,nullptr);
+@@ -2999,6 +3000,7 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
+     config.thermalTargetDeci=int32_t(b->knobs.ttarget)*10;   /* pagani-gpu-ttarget (S0 checked 50..100 C) */
+     config.fixedLevel=uint8_t(b->knobs.perf);
+     if(b->dcvs_window_ms)config.windowMs=b->dcvs_window_ms;
++    config.restMhz=b->dcvs_rest_mhz;
+     config.acd=d->acd_running;   /* P3 (pagani-gpu-acd=1): the AOP took val 1 and the GMU acknowledged the ACD table */
+     config.abVote=d->hfi.abSupported();
+     config.initialLevel=d->level;config.initialBus=d->bus;
+diff --git a/tests/test_a830dcvs.cpp b/tests/test_a830dcvs.cpp
+index 0336c0f382987b290e2ca83022c9578cfa559932..04871795396d41e8dae26a468f9db0c6b5d9ed9e 100644
+--- a/tests/test_a830dcvs.cpp
++++ b/tests/test_a830dcvs.cpp
+@@ -1003,6 +1003,37 @@ static void testMaxLevel()
+ 
+ /* park() before a timed reset: from the next tick the lowest level and its bus, whatever the load, the touch or the wake
+  * boost asks for, and for the rest of the boot; the C hook reaches the running governor. */
++/* config.restMhz: while the display's word says off the floor is the lower one and the first submission after idle gets no boost; real load
++ * still climbs; display on: the usual floor and boost again, at the next tick. Without restMhz the word changes nothing. */
++static void testRestFloor()
++{
++    pagani_screen_state=0;
++    A830DcvsConfig config;config.minMhz=525;
++    boot(config);
++    steps(120,0,false);
++    const uint8_t lit=gDcvs.level();
++    CHECK(lit==6);
++    pagani_screen_state=1;
++    steps(20,0,false);
++    CHECK(gDcvs.level()==lit);
++    config.restMhz=160;
++    boot(config);
++    steps(120,0,false);
++    CHECK(gDcvs.level()==1 && gDcvs.floorLevel()==1);
++    const uint32_t boosts=gDcvs.stats().wakeBoosts;
++    gDcvs.noteSubmit();
++    steps(2,100,true);
++    CHECK(gDcvs.level()==1 && gDcvs.stats().wakeBoosts==boosts);
++    steps(40,990,true);
++    CHECK(gDcvs.level()>1);
++    pagani_screen_state=2;
++    steps(20,0,false);
++    CHECK(gDcvs.level()==lit && gDcvs.floorLevel()==lit);
++    gDcvs.noteSubmit();
++    steps(1,100,true);
++    CHECK(gDcvs.stats().wakeBoosts==boosts+1);
++    pagani_screen_state=0;
++}
+ /* The screen rule through the service thread (pagani-screenoff bit 1): the thread reads PaganiPanel's pagani_screen_state each
+  * tick; with the display off the GPU sleeps after its quiet second and the thread then wakes only for its status period (no
+  * touch polling every window); touches on the dark display neither boost nor wake; a refresh tick of the display (it ticks only
+@@ -1108,6 +1139,7 @@ int main()
+     testMaxLevel();
+     adreno830_profile_value=A830ProfileDesign;
+     testScreen();
++    testRestFloor();
+     testPark();
+     std::printf("PASS: A830 DCVS on busy and temperature traces: up 90 %%/x1.25 and x1.1, down 4/6 windows, idle 64 ms, "
+                 "wake/touch/late boosts, ACD ceiling; %u composited-load cases (steady desktops at 75 %% or less, a burst stops at 734 "
 -- 
 2.55.0
 

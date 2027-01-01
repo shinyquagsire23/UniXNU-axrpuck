@@ -41,7 +41,7 @@ constexpr uint64_t kTsens0 = 0xc228000;                          // AxrpuckTherm
 constexpr uint32_t kTmStatus = 0xa0, kTmValid = 1u << 21;
 constexpr unsigned kCpuSensorFirst = 1, kCpuSensorLast = 14;
 constexpr unsigned kStepMs = 500;                                // the cycle counters wrap after 1.5 s at 2.8 GHz
-constexpr unsigned kRestMHz = 1200;
+constexpr unsigned kRestMHz = 1200, kLongRestMHz = 700;          // black; black for five minutes, or no display at all
 
 struct Domain {
     volatile uint8_t *va;
@@ -123,14 +123,14 @@ void request(unsigned d, unsigned level) {
     c.level = level;
 }
 
-// The L3 follows the higher domain's request; the boot request is the least.
-void requestL3() {
+// The L3 follows the higher domain's request; the boot request is the least, except at a long rest.
+void requestL3(bool low) {
     if (!gL3Voting) return;
     uint32_t cpu = 0;
     for (const Domain &c : gDomain)
         if (c.ready && c.level < c.table.count && c.table.khz[c.level] > cpu) cpu = c.table.khz[c.level];
     int level = l3LevelFor(gL3Table, l3KHzFor(cpu));
-    if (level < int(gL3Boot)) level = int(gL3Boot);
+    if (!low && level < int(gL3Boot)) level = int(gL3Boot);
     if (level < 0 || level == gL3Level) return;
     if (gL3Level < 0) {   // the first request, announced as prepare() does
         printf("axrpuck cpufreq: l3 requesting row %d (%u MHz)\n", level, mhz(gL3Table, unsigned(level)));
@@ -289,14 +289,15 @@ void cpufreqThread(void *, wait_result_t) {
     prepareL3();
     for (unsigned step = 0;; ++step) {
         const int32_t t = cpuTemperature();
-        const bool resting = axrpuck_dp_idle() && step > 120000 / kStepMs;
+        const int idle = axrpuck_dp_idle();
+        const bool resting = idle && step > 120000 / kStepMs, low = resting && idle == 2;
         for (unsigned d = 0; d < kDomains; ++d) {
             prepare(d);
             Domain &c = gDomain[d];
             if (!c.voting) continue;
             c.allowed = heatLevel(c.heat, c.allowed, c.target, c.boot, t);
-            // Black for a minute, so nobody looks: 1.2 GHz are enough until the head moves again.
-            const int calm = resting ? levelFor(c.table, kRestMHz) : -1;
+            // Black for a minute, so nobody looks: 1.2 GHz are enough until the head moves again, and after five minutes less still.
+            const int calm = resting ? levelFor(c.table, low ? kLongRestMHz : kRestMHz) : -1;
             const unsigned level = calm >= 0 && unsigned(calm) < c.allowed ? unsigned(calm) : c.allowed;
             if (level == c.level) continue;
             const unsigned before = c.level;
@@ -305,11 +306,12 @@ void cpufreqThread(void *, wait_result_t) {
             deci(text, t);
             printf("axrpuck cpufreq: d%u row %u to %u (%u MHz) at %s C\n", d, before, level, mhz(c.table, level), text);
         }
-        if (gDomain[0].voting || gDomain[1].voting) requestL3();
+        if (gDomain[0].voting || gDomain[1].voting) requestL3(low);
         memoryStep(step, t, resting);
         sampleCycles(0);
         const uint64_t began = nowUs();
-        IOSleep(kStepMs);
+        // At rest the first use ends the step early: the clocks are back a tenth of a second later.
+        for (unsigned ms = 0; ms < kStepMs && !(resting && !axrpuck_dp_idle()); ms += 100) IOSleep(100);
         sampleCycles(nowUs() - began);
         if (step == 0 || step == 10 || step == 60 || (step && step % 120 == 0)) report(cpuTemperature());
     }

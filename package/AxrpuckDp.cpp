@@ -32,6 +32,8 @@
 #include "AxrpuckUsb3Phy.h"
 #include "AxrpuckSmmu.h"
 
+extern "C" volatile uint32_t pagani_screen_state;   // A830Dcvs.h: bit 0, nobody sees the display
+
 
 namespace {
 
@@ -233,16 +235,33 @@ constexpr uint32_t kAuxErrors = kIntr1Status & ~8u & ~(1u << 24);  // all but DO
 uint32_t gPhyVersion;
 int gOrientation;  // 0 CC1, 1 CC2
 
+uint64_t uptimeMs() {
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+bool sharesUsb3() {
+    uint32_t usb3 = 1;
+    PE_parse_boot_argn("dp-usb3", &usb3, sizeof usb3);
+    return usb3 && gPortLanes == 2;
+}
 // Host init (dp_ctrl_host_init): controller reset, DP_COM for DP only, PHY reset, interrupt acks and masks, then the AUX PHY and AUX.
 // Two lanes of DisplayPort leave the other two to USB3 (msm_ssphy_qmp_init, phy-msm-ssusb-qmp.c): the PHY's common block in combined
-// mode and its USB3 half started. Once per boot: the host controller runs from this PHY's clock, so a later start of the display leaves
-// it alone. dp-usb3=0: DisplayPort only, as with four lanes.
+// mode and its USB3 half started. The host controller runs from this PHY's clock, so that clock comes from the crystal while the PHY starts
+// again. It does for every plug, as on Android: turned, the lanes have changed sides, and also on the same side the link often did not train
+// (GCC_USB3_PRIM_PHY_PIPE_CLK_SRC: 0 the PHY, 2 the crystal; gcc-niobe.c, gcc_parent_map_15). Nothing is on the SuperSpeed port then.
+// dp-usb3=0: DisplayPort only, as with four lanes.
+bool gPhyAgain;  // a display left since: the PHY starts again for the next one
 bool usb3Phy() {
-    static bool up;
+    static bool up, parked;
     static int orientation;
+    if (up && orientation == gOrientation && !gPhyAgain) return true;
+    gPhyAgain = false;
     if (up) {
-        if (orientation != gOrientation) printf("axrpuck dp: the plug was turned, USB3 needs a restart\n");
-        return true;
+        printf("axrpuck dp: the USB3 PHY starts again (CC%d, before CC%d)\n", gOrientation + 1, orientation + 1);
+        wr(gGcc, kGccUsb3PrimPipeMux, (rd(gGcc, kGccUsb3PrimPipeMux) & ~3u) | 2u);
+        IODelay(10);
+        parked = true;
     }
     wr(gPhy, kCom + 0x08, 0x01);    // POWER_DOWN_CTRL: common block up
     wr(gPhy, 0x1c40, 0x01);         // USB3 PCS POWER_DOWN_CONTROL: up
@@ -260,17 +279,27 @@ bool usb3Phy() {
     wr(gPhy, 0x1c44, 0x03);         // PCS START
     up = poll(gPhy, 0x1c14, 1u << 6, 0, 10000);
     orientation = gOrientation;
+    if (up && parked) {
+        wr(gGcc, kGccUsb3PrimPipeMux, rd(gGcc, kGccUsb3PrimPipeMux) & ~3u);
+        parked = false;
+    }
     printf("axrpuck dp: usb3 phy %s (status %#x power %#x start %#x mode %#x typec %#x)\n", up ? "up" : "NOT READY", rd(gPhy, 0x1c14),
            rd(gPhy, 0x1c40), rd(gPhy, 0x1c44), rd(gPhy, kCom + 0x00), rd(gPhy, kCom + 0x10));
     return up;
+}
+void auxReset() {  // aux_reset, aux_enable; the channel's own time limits: 0xffff of 19.2 MHz, 3.4 ms
+    wr(gCtrl, kAux + 0x30, 0x2);
+    IOSleep(1);
+    wr(gCtrl, kAux + 0x30, 0x0);
+    wr(gCtrl, kAux + 0x30, rd(gCtrl, kAux + 0x30) | 1);
+    wr(gCtrl, kAux + 0x3c, 0xffff);
+    wr(gCtrl, kAux + 0x40, 0xffff);
 }
 void hostInit() {
     wr(gCtrl, kAhb + 0x10, 1);  // SW_RESET
     IOSleep(1);
     wr(gCtrl, kAhb + 0x10, 0);
-    uint32_t usb3 = 1;
-    PE_parse_boot_argn("dp-usb3", &usb3, sizeof usb3);
-    const bool shared = usb3 && gPortLanes == 2 && usb3Phy();
+    const bool shared = sharesUsb3() && usb3Phy();
     if (!shared) {
         // dp_catalog_ctrl_usb_reset (DP-only)
         wr(gPhy, kCom + 0x1c, 0x0a);
@@ -301,13 +330,7 @@ void hostInit() {
     static const uint8_t auxCfg[10] = {0x00, 0x13, 0xa4, 0x00, 0x0a, 0x26, 0x0a, 0x03, 0xb7, 0x03};
     for (unsigned i = 0; i < 10; ++i) wr(gPhy, kDpPhy + 0x20 + 4 * i, auxCfg[i]);
     wr(gPhy, kDpPhy + 0x54, 0x1f);
-    // aux_reset, aux_enable
-    wr(gCtrl, kAux + 0x30, 0x2);
-    IOSleep(1);
-    wr(gCtrl, kAux + 0x30, 0x0);
-    wr(gCtrl, kAux + 0x30, rd(gCtrl, kAux + 0x30) | 1);
-    wr(gCtrl, kAux + 0x3c, 0xffff);
-    wr(gCtrl, kAux + 0x40, 0xffff);
+    auxReset();
     printf("axrpuck dp: host init; ctrl hw %#x phy %#x dp_com mode %#x typec %#x\n", rd(gCtrl, kAhb + 0x0), gPhyVersion,
            rd(gPhy, kCom + 0x00), rd(gPhy, kCom + 0x10));
 }
@@ -337,7 +360,7 @@ int auxTransfer(bool read, uint32_t address, uint8_t *buffer, unsigned length, u
     ackIntr();
     wr(gCtrl, kAux + 0x38, (1u << 9) | control);  // GO
     uint32_t value = 0;
-    for (unsigned waited = 0; waited < 250000; waited += 20) {
+    for (unsigned waited = 0; waited < 20000; waited += 20) {
         value = rd(gCtrl, kIntrStatus);
         if (value & (8u | kAuxErrors)) break;
         IODelay(20);
@@ -345,7 +368,13 @@ int auxTransfer(bool read, uint32_t address, uint8_t *buffer, unsigned length, u
     *status = value;
     ackIntr();
     if (value & kAuxErrors) return -2;
-    if (!(value & 8u)) return -1;
+    if (!(value & 8u)) {
+        // Neither done nor an error: the channel hangs, in one start of four at the first write after the training pattern came on. Waiting on
+        // does not help, and after 1.1 to 1.2 s without training the glasses leave DisplayPort mode (v691). Linux's msm_dp_aux_transfer resets it, too.
+        printf("axrpuck dp aux: no answer about %#x after 20 ms, the channel is reset\n", address);
+        auxReset();
+        return -1;
+    }
     // NACK and DEFER replies raise NACK_DEFER (bit 12, in kAuxErrors); upstream reads no reply byte (a write's first FIFO entry
     // read 0x12 on an ACKed write).
     if (!read) return 0;
@@ -1424,19 +1453,97 @@ void poseThread(void *, wait_result_t) {
 // picture goes black after dp-idle seconds (60) without a moving head, a touch or a button, and is back within a tenth of a second.
 // Never for a monitor.
 uint64_t gActiveNs;
-uint32_t gIdle;             // black since then: what draws and computes may rest (axrpuck_dp_idle)
+uint32_t gIdle;             // black since then: what draws and computes may rest (axrpuck_dp_idle); 2: for long, or no display at all
+constexpr uint64_t kLongIdleHz = 4;     // visionOS's pictures a second then
+constexpr uint64_t kLongIdle = 300, kAloneIdle = 10;  // seconds without use: with a display, without one
+// The GPU's driver reads the same as "the display is off" (A830Dcvs.h): a lower clock, and with pagani-screenoff=2 none between pictures.
+uint32_t setIdle(uint32_t idle) {
+    const uint32_t before = __atomic_exchange_n(&gIdle, idle, __ATOMIC_ACQ_REL);
+    if (before != idle) __atomic_store_n(&pagani_screen_state, idle == 2 ? 1u : 0u, __ATOMIC_RELEASE);
+    return before;
+}
+uint64_t unusedNs() {
+    uint64_t now;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    const uint64_t active = __atomic_load_n(&gActiveNs, __ATOMIC_ACQUIRE);
+    return now > active ? now - active : 0;
+}
+// No display: nobody can see anything, but the cable's pictures, pointer and keys go on working, and the use of them counts.
+// The display's bandwidth. At a long rest, or with no display, nothing of the picture is read, and its votes go down to what the glasses' row
+// of numbers needs; the processors' own traffic then decides with the other voters. Votes before reading, and reading off before votes.
+uint32_t gScanDdr, gScanFabric;    // while a picture is read, kB/s; 0: no display yet, no vote
+constexpr uint32_t kRestDdr = 200000, kRestFabric = 400000;
+bool gScanLow;
+int scanVotes(bool full) {
+    gScanLow = !full;
+    const int rc = axrpuck_memory_vote(0, full ? gScanDdr : kRestDdr, full ? gScanFabric : kRestFabric);
+    return rc | axrpuck_rpmh_bcm_vote("MM0", full ? gScanFabric : kRestFabric, 32, 0);
+}
+bool scanRests() {
+    static uint32_t on = 1;
+    static bool read;
+    if (!read) {
+        PE_parse_boot_argn("dp-restfetch", &on, sizeof on);   // 0: go on reading
+        read = true;
+    }
+    return on;
+}
+// The two pipes with the picture; the mixers' border is black. Their own registers stay as they are, so pictures go on being handed over.
+void pictureFetch(bool on) {
+    static constexpr uint32_t kActive[2] = {kMdpCtl0 + 0x12c, kMdpCtl0 + 0xfc};   // CTL_PIPE_ACTIVE, CTL_FETCH_PIPE_ACTIVE
+    for (const uint32_t at : kActive) wr(gMdp, at, on ? rd(gMdp, at) | 3u : rd(gMdp, at) & ~3u);
+    ctlFlush(on ? 3 : 0);
+}
+void idleAlone() {
+    // The first use counts from the start of the kernel: three minutes for visionOS to come up at full speed.
+    const uint64_t limit = __atomic_load_n(&gActiveNs, __ATOMIC_ACQUIRE) ? kAloneIdle : 180;
+    const uint32_t idle = unusedNs() > limit * 1000000000ull ? 2 : 0;
+    if (setIdle(idle) != idle) printf("axrpuck dp: no display, %s\n", idle ? "resting" : "in use");
+    if (idle == 2 && gScanDdr && !gScanLow && scanRests()) printf("axrpuck dp: nothing is read for the display (%d)\n", scanVotes(false));
+}
+// dp-replug=S, a test for glasses that lie on the desk: at rest the port is connected anew S seconds after each start of the picture, in
+// turn with the port prepared early or only with the display's start (2), and with the USB3 PHY started again or left running as up to v692 (1).
+bool gPrepareLate, gPhyKeep;
+void replugTest() {
+    static uint32_t every, cycle, start;
+    static uint64_t since;
+    static bool read;
+    if (!read) {
+        PE_parse_boot_argn("dp-replug", &every, sizeof every);
+        read = true;
+    }
+    if (!every || cycle >= 48) return;
+    const uint64_t now = uptimeMs();
+    if (start != axrpuck_dp_events) {start = axrpuck_dp_events; since = now;}
+    if (now - since < every * 1000ull || !axrpuck_dp_idle()) return;
+    gPhyKeep = ++cycle & 1;
+    gPrepareLate = cycle & 2;
+    printf("axrpuck dp replug test: %u, USB3 %s, %s\n", cycle, gPhyKeep ? "as it was" : "again", gPrepareLate ? "late" : "early");
+    axrpuck_port0_reset();
+    since = now;
+}
 bool idleBlank(bool blank) {
+    replugTest();
     static uint32_t limit = 60;
     static bool read;
     if (!read) {
         PE_parse_boot_argn("dp-idle", &limit, sizeof limit);
         read = true;
     }
-    uint64_t now;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
-    const uint64_t active = __atomic_load_n(&gActiveNs, __ATOMIC_ACQUIRE);
-    const bool idle = now > active && now - active > limit * 1000000000ull;
-    __atomic_store_n(&gIdle, idle, __ATOMIC_RELEASE);
+    const uint64_t unused = unusedNs();
+    const bool idle = unused > limit * 1000000000ull;
+    const uint32_t depth = !idle ? 0u : unused > kLongIdle * 1000000000ull ? 2u : 1u;
+    const uint32_t before = setIdle(depth);
+    if (before != depth && depth == 2) printf("axrpuck dp: resting for long\n");
+    if (depth == 2 && !gScanLow && blank && scanRests()) {
+        pictureFetch(false);
+        IOSleep(40);               // the next refresh reads no more
+        printf("axrpuck dp: the picture is not read any more (%d)\n", scanVotes(false));
+    } else if (depth != 2 && gScanLow) {
+        const int rc = scanVotes(true);
+        pictureFetch(true);
+        printf("axrpuck dp: the picture is read again (%d)\n", rc);
+    }
     if (idle == blank) return blank;
     for (unsigned eye = 0; eye < 2; ++eye) wr(gMdp, kMdpLm0 + eye * kMdpLmStep + 0x40 + 0x8, idle ? 0 : 0x03ff0000);  // CONST_ALPHA
     ctlFlush(0);
@@ -1525,11 +1632,11 @@ void dpuScanout() {
     // (qnm_mnoc_hf, chm_apps) are enable-mask BCMs. Without them the full frame underflows and any fetch throttles CPU memory
     // ~140x (lab log 56). User-approved per-boot votes, 2026-12-19. The glasses' two pipes read 3840 pixels a line: 1.15 GB/s while
     // a line lasts, 1 GB/s on average, at 60 Hz, and more in step with the pixel clock.
-    const uint32_t ddr = stereo ? gPicture->khz / 1000 * 2000 / 310 * 1000 : 800000, fabric = stereo ? 2 * ddr : 2500000;
+    gScanDdr = stereo ? gPicture->khz / 1000 * 2000 / 310 * 1000 : 800000;
+    gScanFabric = stereo ? 2 * gScanDdr : 2500000;
     int bw = axrpuck_rpmh_bcm_vote("SH1", 0, 0, 1);
     bw |= axrpuck_rpmh_bcm_vote("ACV", 0, 0, 1);
-    bw |= axrpuck_memory_vote(0, ddr, fabric);
-    bw |= axrpuck_rpmh_bcm_vote("MM0", fabric, 32, 0);
+    bw |= scanVotes(true);
     if (bw) {printf("axrpuck dp: bandwidth vote failed (%d); not fetching\n", bw); return;}
     cpuCopyRate("before scanout");
     // The framebuffer in every eye, centred. x counts across both mixers: the one marked as the right half starts at half the width.
@@ -1653,12 +1760,17 @@ void stage3() {
         return;
     }
     printf("axrpuck dp: stage 3, %s x%u%s\n", gRate == 0x14 ? "HBR2" : "HBR", gLanes, gEnhanced ? " enhanced framing" : "");
+    const uint64_t began = uptimeMs();
     if (!gI2cReady || !redriverDp()) {printf("axrpuck dp: redriver not set, stopping\n"); return;}
     if (!pllConfigure()) return;
     if (!linkClocks()) return;
     if (!latePhyInit()) return;
+    const uint64_t clocked = uptimeMs();
     sourceLink();
-    if (!train()) return;
+    const bool trained = train();
+    printf("axrpuck dp: stage 3 from %llu ms, link clocks %llu ms later, training %s %llu ms later\n", began, clocked - began,
+           trained ? "done" : "FAILED", uptimeMs() - clocked);
+    if (!trained) return;
     clockReport();
     if (gMode >= 4) {dpuScanout(); return;}
     if (video()) {__atomic_store_n(&gStreamUp, 1u, __ATOMIC_RELEASE); return;}
@@ -1673,7 +1785,9 @@ void stage3() {
     frameWatch();
 }
 
-void stage2() {
+// What the plug's side decides, once per report of the port: the redriver and the USB3 half of the PHY. From the wait for a display as soon
+// as the pin assignment is there, as Android does it at the plug, or else with the display's start.
+bool preparePort() {
     const int32_t state = axrpuck_dp_state;
     gOrientation = (state >> 8) & 1;
     gPortLanes = (state & 0x3f) == 3 || (state & 0x3f) == 5 ? 4 : 2;
@@ -1683,16 +1797,37 @@ void stage2() {
     if (!powered) {
         if (!votes()) {
             printf("axrpuck dp: votes failed, stopping\n");
-            return;
+            return false;
         }
         if (!power()) {
             printf("axrpuck dp: power failed, stopping\n");
             survey("after power");
-            return;
+            return false;
         }
         survey("after power");
         powered = true;
     }
+    // The redriver first: it keeps the setting of the last plug. For one that was turned, AUX then has the wrong polarity and USB3 the wrong
+    // lanes. Until v687 the first reads failed every time, and the glasses often left DisplayPort mode right after.
+    gLanes = gPortLanes;
+    gI2cReady = i2cInit();
+    if (gI2cReady) {
+        uint8_t regs[32] = {};
+        const int got = i2cRead(0x00, regs, 32);
+        if (got > 0) hexLine("redriver 00", regs, (unsigned)got);
+        else printf("axrpuck dp redriver: read rc %d\n", got);
+        if (!redriverDp()) printf("axrpuck dp redriver: not set\n");
+    }
+    if (sharesUsb3()) usb3Phy();
+    return true;
+}
+
+// The side and pin assignment the port was prepared for since the last display left; -1 none.
+int32_t gPrepared = -1;
+int32_t plugOf(int32_t state) {return state & 0xff3f;}
+bool prepared() {return gPrepared == plugOf(axrpuck_dp_state);}
+void stage2() {
+    if (!prepared() && !preparePort()) return;
     hostInit();
     uint8_t dpcd[16] = {};
     uint32_t status = 0;
@@ -1701,23 +1836,14 @@ void stage2() {
         rc = auxNative(true, 0x0, dpcd, 16, &status);
         if (rc < 0) IOSleep(10);
     }
-    printf("axrpuck dp aux: DPCD read rc %d intr %#x\n", rc, status);
+    printf("axrpuck dp aux: DPCD read rc %d intr %#x at %llu ms\n", rc, status, uptimeMs());
     if (rc > 0) hexLine("dpcd 000", dpcd, 16);
     for (unsigned i = 0; i < 16; ++i) gDpcd[i] = dpcd[i];
 
-    gI2cReady = i2cInit();
-    if (gI2cReady) {
-        uint8_t regs[32] = {};
-        rc = i2cRead(0x00, regs, 32);
-        if (rc > 0) hexLine("redriver 00", regs, (unsigned)rc);
-        else printf("axrpuck dp redriver: read rc %d\n", rc);
-    }
     if (gMode >= 3) {
         if (gDpcd[0]) stage3();
         else {
-            // No DPCD yet: the redriver may gate AUX too. Set it and try again.
-            const unsigned pin = (unsigned)(axrpuck_dp_state & 0x3f);
-            gLanes = (pin == 3 || pin == 5) ? 4 : 2;
+            // No DPCD yet: set the redriver once more and try again.
             if (gI2cReady && redriverDp()) {
                 IOSleep(20);
                 rc = dpcdRead(0x0, dpcd, 16);
@@ -1740,6 +1866,8 @@ void dpThread(void *, wait_result_t) {
         return;
     }
     survey("at start");
+    unsigned failed = 0;
+    bool anew = false;
     for (unsigned attempt = 1;; ++attempt) {
         for (unsigned tenths = 0;; ++tenths) {
             gDropsAtStart = __atomic_load_n(&axrpuck_dp_drops, __ATOMIC_ACQUIRE);
@@ -1747,20 +1875,45 @@ void dpThread(void *, wait_result_t) {
             if (state >= 0 && (state & 0x40) && !sinkGone()) break;
             // A sink that was there and stays away: the glasses restart themselves when Android's service stops, and once they have done
             // that under this kernel nobody negotiates DisplayPort with them again. Android sees them back after 19 s.
-            if (axrpuck_dp_drops && tenths && tenths % 250 == 0 && tenths <= 750) axrpuck_port0_reset();
+            // Plugged in (bits 8 to 15 are the plug's side, 2 for an empty port) but without DisplayPort: they left that mode by themselves, as
+            // after a quick replug, and show their own logo. Then sooner.
+            const bool attached = state >= 0 && ((state >> 8) & 0xff) < 2;
+            if (axrpuck_dp_drops && ((tenths && tenths % 250 == 0 && tenths <= 750) || (attached && tenths == 60))) {
+                printf("axrpuck dp: no DisplayPort after %u s (state %#x), connecting the port anew\n", tenths / 10, (unsigned)state);
+                axrpuck_port0_reset();
+            }
             if (tenths % 300 == 0 && tenths <= 6000)
                 printf("axrpuck dp: waiting for HPD on port 0 (state %#x, events %u, drops %u)\n", (unsigned)state, axrpuck_dp_events,
                        axrpuck_dp_drops);
-            IOSleep(100);
+            idleAlone();
+            const uint32_t events = axrpuck_dp_events;
+            if (!gPrepareLate && gMode >= 3 && state >= 0 && !(state & 0x40) && (state & 0x3f) == 4 && !prepared() && preparePort()) gPrepared = plugOf(state);
+            for (unsigned i = 0; i < 10 && axrpuck_dp_events == events; ++i) IOSleep(10);
         }
         if (attempt == 1) survey("at HPD");
         if (gMode < 2) return;
-        printf("axrpuck dp: start %u\n", attempt);
+        printf("axrpuck dp: start %u at %llu ms, the port %s\n", attempt, uptimeMs(), prepared() ? "is prepared" : "comes with it");
         for (unsigned i = 0; i < sizeof gDpcd; ++i) gDpcd[i] = 0;
         stage2();
-        // Up and then gone, or it never came up: the next try is for the next HPD. The survey modes keep what they set up.
+        // The survey modes keep what they set up.
         if (gMode < 3) return;
+        // Up and then gone: the next try is for the next HPD. There, but it never came up: again after a second, three times, and then
+        // the port is connected anew, once until a display has worked.
+        if (gMode >= 4 && !sinkGone()) {
+            ++failed;
+            for (unsigned i = 0; i < 10 && !sinkGone(); ++i) IOSleep(100);
+            printf("axrpuck dp: start %u failed, %u in a row\n", attempt, failed);
+            stopStream();
+            if (failed < 3) continue;
+            if (!anew) axrpuck_port0_reset();
+            anew = true;
+        } else if (__atomic_load_n(&gStreamUp, __ATOMIC_ACQUIRE)) anew = false;
+        failed = 0;
         while (!sinkGone()) IOSleep(100);
+        printf("axrpuck dp: the display left at %llu ms\n", uptimeMs());
+        gPrepared = -1;
+        gPhyAgain = !gPhyKeep;
+        gPhyKeep = false;
         stopStream();
     }
 }
@@ -1913,18 +2066,28 @@ bool axrpuck_dp_show_surface(void *display, IOMemoryDescriptor *memory, uint64_t
 // See AxrpuckAdsp.h; wakeboardd's frames follow it (kern.axrpuck_refresh, xr/AxrpuckFrames.h).
 int axrpuck_dp_refresh(uint64_t *start, uint64_t *length, uint64_t *early) {
     *start = __atomic_load_n(&gRefresh, __ATOMIC_ACQUIRE);
-    if (!*start || !gPicture || !__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) return 0;
+    const int idle = axrpuck_dp_idle();
     uint64_t second;
     nanoseconds_to_absolutetime(1000000000ull, &second);
+    if (!__atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE)) {
+        // No glasses: wakeboardd goes on at the last rate it heard of. At rest it hears of a slow one, from refreshes that are made up.
+        if (!idle) return 0;
+        const uint64_t period = second / kLongIdleHz, now = mach_absolute_time();
+        *start = now - now % period;
+        *length = period * 65536;
+        nanoseconds_to_absolutetime(__atomic_load_n(&gEarlyUs, __ATOMIC_ACQUIRE) * 1000ull, early);
+        return 1;
+    }
+    if (!*start || !gPicture) return 0;
     const uint64_t pixels = uint64_t(gPicture->width + gPicture->hfp + gPicture->hsw + gPicture->hbp) *
                             (gPicture->height + gPicture->vfp + gPicture->vsw + gPicture->vbp);
     *length = pixels * second / 1000 * 65536 / gPicture->khz;       // 5.2e6 * 19200 * 65536: far from 2^64
     // Nobody looks: a sixth of the pictures. visionOS goes on, or its watchdogs would end programs, and the first turn of the head brings them all back.
-    if (axrpuck_dp_idle()) *length *= 6;
+    if (idle) *length = idle == 2 ? second * 65536 / kLongIdleHz : *length * 6;
     nanoseconds_to_absolutetime(__atomic_load_n(&gEarlyUs, __ATOMIC_ACQUIRE) * 1000ull, early);
     return 1;
 }
-int axrpuck_dp_idle(void) {return __atomic_load_n(&gIdle, __ATOMIC_ACQUIRE) != 0;}
+int axrpuck_dp_idle(void) {return (int)__atomic_load_n(&gIdle, __ATOMIC_ACQUIRE);}
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_fov(const uint32_t fov[8]) {     // the last one says that all are there
     for (unsigned i = 0; i < 8; ++i) __atomic_store_n(&gFov[i], fov[i], i == 7 ? __ATOMIC_RELEASE : __ATOMIC_RELAXED);

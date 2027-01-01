@@ -101,3 +101,5 @@ niobe-interrupt-report.patch
 niobe-panic-told.patch
 # Our drivers' code, constants and data in the holes of left-out kexts (scripts/axrpuck_segments.py, XnuPrelink).
 niobe-driver-segments.patch
+# A slow register access: a line in the log, instead of a panic.
+niobe-slow-registers.patch

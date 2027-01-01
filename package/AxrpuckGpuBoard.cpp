@@ -103,6 +103,8 @@ void fillBoard(Adreno830Board *b)
     // driver stays at 607 MHz or less; with them its thermal loop decides.
     b->tsens_tm={0xc229000,0x1ff};b->tsens_first=5;
     b->dcvs_window_ms=100;    // longer than the 83 ms between two pictures at rest, or each of them takes the clock up again
+    b->dcvs_rest_mhz=318;     // the lowest level, after five minutes without use or without glasses (AxrpuckDp.cpp, setIdle)
+    b->screen_idle_ms=40;     // with pagani-screenoff=2: off between two of the four pictures a second
     // llcc stays empty: the driver's own LLCC code is for another version. AxrpuckLlcc.cpp has niobe's.
     b->activate_cache=axrpuck_llcc_gpu;
     b->chip_id=AXRPUCK_GPU_CHIP_ID;
