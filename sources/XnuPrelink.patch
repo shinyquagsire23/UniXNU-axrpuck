@@ -1,0 +1,187 @@
+From b895b98f8c5d0f34e1d8813914f550805d535887 Mon Sep 17 00:00:00 2001
+From: shinyquagsire23 <mtinc2@gmail.com>
+Date: Thu, 31 Dec 2026 18:16:56 -0700
+Subject: [PATCH] feat(fileset): driver segments in the holes of left-out kexts
+
+A board can link its drivers' code, constants and data into __DRV_EXEC,
+__DRV_CONST and __DRV_DATA. Each goes into the largest run of free pages
+that kexts outside the closure left in the collection segment of the same
+protection, so the kernel's own segments no longer have to hold them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wby9vFmkMT9AL3bRfzwfu8
+---
+ fileset_layout.py      | 51 ++++++++++++++++++++++++++++++++++++++++++
+ fileset_segmented.py   |  5 ++++-
+ test_fileset_layout.py | 50 ++++++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 104 insertions(+), 2 deletions(-)
+
+diff --git a/fileset_layout.py b/fileset_layout.py
+index 384818e1ad7322d041a6418fab39567a12c6cc7c..21be47fd497740a5934cc00cb982fa6415a035d2 100644
+--- a/fileset_layout.py
++++ b/fileset_layout.py
+@@ -9,6 +9,19 @@ import struct
+ PAGE = 0x4000
+ MASK64 = (1 << 64) - 1
+ 
++# Optional segments of a board's own drivers, and the collection segment whose protection each one wants. Code of kexts outside the
++# closure leaves holes of megabytes there, while the kernel's own segments end at fixed neighbours.
++DRIVER_SEGMENTS = {'__DRV_EXEC': '__TEXT_EXEC', '__DRV_CONST': '__DATA_CONST', '__DRV_DATA': '__DATA'}
++
++
++def driver_protection(name, linked):
++    """The protection of a driver segment in the collection. ld takes pointers in a read-only segment only under the name __DATA_CONST, so
++    the constants are linked writable and become read-only here, like the collection's."""
++    want = {'__TEXT_EXEC': 5, '__DATA_CONST': 3, '__DATA': 3}[DRIVER_SEGMENTS[name]]
++    if linked != want:
++        raise ValueError(f'{name} is linked with protection {linked} instead of {want} (-segprot)')
++    return 1 if name == '__DRV_CONST' else linked
++
+ 
+ def align(value, alignment=PAGE):
+     return (value + alignment - 1) & -alignment
+@@ -136,6 +149,7 @@ class Layout:
+             self.reserve(name, address)
+             self.roots[name] = dict(segment, va=address, fileoff=address-cache.base,
+                                     filesize=segment['size'])
++        self.place_drivers()
+         # Zero-sized markers have distinct semantics even when their old
+         # addresses alias a real segment. Relocate them by section ordinal.
+         for segment in native.segments:
+@@ -148,6 +162,43 @@ class Layout:
+         self.size = self.cursor
+         self.validate()
+ 
++    def place_drivers(self):
++        """Driver segments go into the largest hole that dropped kexts left in the matching collection segment.
++
++        XNU maps what lies between the kernel's segments and the collection's ends like the kexts' parts there: code from the
++        collection's __TEXT_EXEC to the native one read-only and executable, constants after the native __LASTDATA_CONST
++        read-only at last, data after the native __DATA writable. The hole has to be on that side.
++        """
++        for name, root in DRIVER_SEGMENTS.items():
++            if not any(s['name'] == name and s['size'] for s in self.native.segments):
++                continue
++            size = self.segment(name)['size']
++            driver_protection(name, struct.unpack_from('<I', self.native.data, self.segment(name)['command_offset'] + 60)[0])
++            begin, end = {'__TEXT_EXEC': (self.roots[root]['va'], self.placements['__TEXT_EXEC']),
++                          '__DATA_CONST': (self.end('__LASTDATA_CONST'), self.root_end(root)),
++                          '__DATA': (self.end('__DATA'), self.root_end(root))}[root]
++            address, room = self.largest_hole(begin, end)
++            if size > room:
++                raise ValueError(f'No room for {name} ({size:#x} bytes) in {root}: the largest free run is {room:#x} bytes')
++            self.reserve(name, address)
++
++    def root_end(self, name):
++        root = self.roots[name]
++        return root['va'] + root.get('filesize', root['size'])
++
++    def largest_hole(self, begin, end):
++        """(address, bytes) of the largest free run of whole pages between begin and end."""
++        best, cursor = (begin, 0), begin
++        for low, high in sorted(self.occupied) + [(end, end)]:
++            low = min(low, end)
++            run = (low & -PAGE) - align(cursor)
++            if low > cursor and run > best[1]:
++                best = align(cursor), run
++            cursor = max(cursor, high)
++            if cursor >= end:
++                break
++        return best
++
+     def segment(self, name):
+         return next(s for s in self.native.segments if s['name'] == name)
+ 
+diff --git a/fileset_segmented.py b/fileset_segmented.py
+index 00ae54bfa02b3cae8be734602e92444d1c4babbd..ca3a8146c032d7403a195f4bfb25bdf6a41055eb 100644
+--- a/fileset_segmented.py
++++ b/fileset_segmented.py
+@@ -7,7 +7,7 @@ import struct
+ from fileset_emit import (Emit, ChainReader, decode, chain_word, PAGE, MASK64,
+                           LC_SEGMENT_64, LC_SYMTAB, LC_DYLD_CHAINED_FIXUPS,
+                           LC_FILESET_ENTRY, LC_UNIXTHREAD, MH_DYLIB_IN_CACHE)
+-from fileset_layout import Layout, relocate_native, relocate_original_stubs, encode_uleb, align
++from fileset_layout import DRIVER_SEGMENTS, Layout, driver_protection, relocate_native, relocate_original_stubs, encode_uleb, align
+ from kc_image import Image, scan, signed
+ from fileset_emit import inline_data_ranges, inside
+ 
+@@ -235,6 +235,9 @@ class SegmentedEmit(Emit):
+                 if span < segment['size']:   # __TEXT mapped below the next retained segment: its command says what is mapped
+                     struct.pack_into('<Q', blob, 32, span)
+                     struct.pack_into('<Q', blob, 48, min(segment['filesize'], span))
++                if name in DRIVER_SEGMENTS and segment['size']:
++                    protection = driver_protection(name, struct.unpack_from('<I', blob, 60)[0])
++                    struct.pack_into('<II', blob, 56, protection, protection)
+                 if name == '__LINKEDIT':
+                     size = self.layout.table_end - (address-self.cache.base)
+                     struct.pack_into('<Q', blob, 32, size)
+diff --git a/test_fileset_layout.py b/test_fileset_layout.py
+index 79f137c8467446d87cfde6df8a176ccb5b4c5b20..5378d7a1769559811f78c60be7a1fe2d58bce709 100644
+--- a/test_fileset_layout.py
++++ b/test_fileset_layout.py
+@@ -3,7 +3,7 @@ import struct
+ from types import SimpleNamespace
+ import unittest
+ 
+-from fileset_layout import split_references, encode_uleb, relocate_native, relocate_original_stubs, Layout
++from fileset_layout import split_references, encode_uleb, relocate_native, relocate_original_stubs, Layout, driver_protection
+ 
+ 
+ def records(groups):
+@@ -153,5 +153,53 @@ class TextPlacementTests(unittest.TestCase):
+         with self.assertRaisesRegex(ValueError, 'No room'):
+             layout.hole('__PRELINK_TEXT', layout.used('__TEXT'))
+ 
++class DriverSegmentTests(unittest.TestCase):
++    """A collection of 1 MB per segment: kexts at known places, the native kernel's parts where Layout puts them."""
++    def layout(self, size=0x4000, data_kext=0x308000):
++        layout = Layout.__new__(Layout)
++        layout.roots = {'__TEXT_EXEC': dict(va=0x100000, size=0x100000, filesize=0x100000),
++                        '__DATA_CONST': dict(va=0x200000, size=0x100000, filesize=0x100000),
++                        '__DATA': dict(va=0x300000, size=0x100000, filesize=0x10000)}
++        layout.occupied = [(0x100000, 0x104010), (0x110000, 0x112000), (0x140000, 0x180000),
++                           (0x210000, 0x211000), (0x220000, 0x220800), (data_kext, data_kext + 0x100)]
++        # Of each load command only the initial protection, as the linker's -segprot sets it.
++        data = bytearray(3 * 72)
++        for at, protection in enumerate((5, 3, 3)):
++            struct.pack_into('<I', data, at * 72 + 60, protection)
++        layout.native = SimpleNamespace(data=data, segments=[dict(name=n, size=size, command_offset=at * 72)
++                                                             for at, n in enumerate(('__DRV_EXEC', '__DRV_CONST', '__DRV_DATA'))]
++                                        + [dict(name='__LASTDATA_CONST', size=0x4000), dict(name='__DATA', size=0x4000)])
++        layout.placements = {'__TEXT_EXEC': 0x180000, '__LASTDATA_CONST': 0x208000, '__DATA': 0x300000}
++        layout.mapped = {}
++        return layout
++
++    def test_each_goes_into_the_largest_hole_on_its_side_of_the_kernel(self):
++        layout = self.layout()
++        layout.place_drivers()
++        self.assertEqual(layout.placements['__DRV_EXEC'], 0x114000)       # not behind the kernel's code, where more is free
++        self.assertEqual(layout.placements['__DRV_CONST'], 0x224000)
++
++    def test_data_stays_in_the_part_the_file_holds(self):
++        layout = self.layout(size=0x4000)
++        layout.place_drivers()
++        self.assertEqual(layout.placements['__DRV_DATA'], 0x304000)       # of two holes as large, the first
++        with self.assertRaisesRegex(ValueError, 'No room for __DRV_DATA'):
++            self.layout(size=0x10000).place_drivers()
++
++    def test_a_protection_the_loader_would_refuse_stops_the_build(self):
++        layout = self.layout()
++        struct.pack_into('<I', layout.native.data, 60, 3)                 # what ld gives a segment it does not know
++        with self.assertRaisesRegex(ValueError, '__DRV_EXEC is linked with protection 3 instead of 5'):
++            layout.place_drivers()
++        self.assertEqual([driver_protection(*x) for x in (('__DRV_EXEC', 5), ('__DRV_CONST', 3), ('__DRV_DATA', 3))], [5, 1, 3])
++
++    def test_a_kernel_without_them_is_placed_as_before(self):
++        layout = self.layout()
++        layout.native.segments = layout.native.segments[3:]
++        before = dict(layout.placements)
++        layout.place_drivers()
++        self.assertEqual(layout.placements, before)
++
++
+ if __name__ == '__main__':
+     unittest.main()
+-- 
+2.55.0
+

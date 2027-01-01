@@ -1,10 +1,14 @@
-"""kplaces.py LOG SYMS [N]: names for the last N "niobe kernel" reports; SYMS is the unstripped kernel of the same build"""
-import sys,subprocess,re,bisect
+"""kplaces.py LOG SYMS [N]: names for the last N "niobe kernel" reports; SYMS is the unstripped kernel of the same build,
+with SYMS.segments.json beside it (checkkernel.py): the drivers' segments are elsewhere in the running kernel than in SYMS"""
+import sys,subprocess,re,bisect,os,json
 log,sym=sys.argv[1:3]; n=int(sys.argv[3]) if len(sys.argv)>3 else 1
 s=[]
+moved=json.load(open(sym+'.segments.json')) if os.path.exists(sym+'.segments.json') else []
+def placed(a): return a+next((d for b,e,d in moved if b<=a<e),0)
 for l in subprocess.run(['nm','-n',sym],capture_output=True,text=True).stdout.splitlines():
     p=l.split(None,2)
-    if len(p)==3 and p[1] in 'tTsS' and 'startup_' not in p[2]: s.append((int(p[0],16),p[2]))
+    if len(p)==3 and p[1] in 'tTsS' and 'startup_' not in p[2]: s.append((placed(int(p[0],16)),p[2]))
+s.sort()
 a=[x[0] for x in s]; base=dict((m,v) for v,m in s)['_niobe_top_report']
 def name(d):
     if d==0: return '-'

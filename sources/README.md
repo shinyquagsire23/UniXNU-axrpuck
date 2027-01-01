@@ -5,6 +5,7 @@ public repositories, kept here as patches until they have a home of their own:
 
 | Name | What | Licence |
 |---|---|---|
+| `XnuPrelink.patch` | the prelink tool: our drivers' code, constants and data go where left-out kexts were | BSD-2-Clause-Patent |
 | `Adreno830.patch` | the kernel's GPU driver: Adreno 831, 64 GiB of addresses, two rings with preemption | MIT |
 | `AdrenoMetal.patch` | the older Metal driver, which still serves most apps | MIT; `bridge/` as its own licence files say |
 | `QcomIris.patch` | hardware video, the VideoToolbox side | GPL-2.0 |
@@ -17,10 +18,11 @@ python3 sources/fetch.py --list
 python3 sources/fetch.py            # all, beside this repository; or --into DIR NAME
 ```
 
-`fetch.py` clones each at its public base and applies the patch. For the four that are commits it compares the result with the tree recorded in
+`fetch.py` clones each at its public base and applies the patch. For those that are commits it compares the result with the tree recorded in
 `sources.toml`: the same tree is the same source, byte for byte. The firmware brings some large submodules, which take a while. NativeMetal needs no patch: branch `a830-merge` of <https://github.com/shinyquagsire23/NativeMetal>.
 UniXNU itself: branch `axrpuck-gpu` of <https://github.com/shinyquagsire23/UniXNU>; its submodule `drivers/AdrenoMetal` names a commit that only
-`AdrenoMetal.patch` makes, so clone without submodules, fetch that one with the script, then initialise the others.
+`AdrenoMetal.patch` makes, so clone without submodules, fetch that one and `XnuPrelink` with the script, then initialise the others. With the
+public `XnuPrelink` the kernel build stops at "Unclassified native segment __DRV_EXEC".
 
 ## What the kernel build takes from the environment
 

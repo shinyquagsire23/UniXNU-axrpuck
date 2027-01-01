@@ -1,0 +1,43 @@
+# Our drivers live in segments of their own (scripts/axrpuck_segments.py), between the kexts: kernel_text_contains has to know them.
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -246,6 +246,14 @@
+ 
+ SECURITY_READ_ONLY_LATE(vm_offset_t)   segTEXTEXECB;
+ SECURITY_READ_ONLY_LATE(unsigned long) segSizeTEXTEXEC;
++#if DEVELOPMENT || DEBUG
++/* niobe-driver-segments.patch: our drivers' code and constants, which XnuPrelink puts where left-out kexts were. They get their
++ * protection as part of the kexts' ranges; only the question whether an address is the kernel's own has to know them. */
++SECURITY_READ_ONLY_LATE(static vm_offset_t)   segDRVEXECB;
++SECURITY_READ_ONLY_LATE(static unsigned long) segSizeDRVEXEC;
++SECURITY_READ_ONLY_LATE(static vm_offset_t)   segDRVCONSTB;
++SECURITY_READ_ONLY_LATE(static unsigned long) segSizeDRVCONST;
++#endif
+ 
+ SECURITY_READ_ONLY_LATE(static vm_offset_t)   segDATAB;
+ SECURITY_READ_ONLY_LATE(static unsigned long) segSizeDATA;
+@@ -2010,6 +2018,10 @@
+ 	segTEXTB         = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__TEXT", &segSizeTEXT);
+ 	segDATACONSTB    = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__DATA_CONST", &segSizeDATACONST);
+ 	segTEXTEXECB     = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__TEXT_EXEC", &segSizeTEXTEXEC);
++#if DEVELOPMENT || DEBUG
++	segDRVEXECB      = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__DRV_EXEC", &segSizeDRVEXEC);
++	segDRVCONSTB     = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__DRV_CONST", &segSizeDRVCONST);
++#endif
+ #if XNU_MONITOR
+ 	segPPLTEXTB      = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__PPLTEXT", &segSizePPLTEXT);
+ 	segPPLTRAMPB     = (vm_offset_t) getsegdatafromheader(&_mh_execute_header, "__PPLTRAMP", &segSizePPLTRAMP);
+@@ -2425,7 +2437,13 @@
+ 		return true;
+ 	}
+ 	if (segTEXTEXECB <= addr && addr < (segTEXTEXECB + segSizeTEXTEXEC)) {
++		return true;
++	}
++#if DEVELOPMENT || DEBUG
++	if (segDRVEXECB && ((segDRVEXECB <= addr && addr < (segDRVEXECB + segSizeDRVEXEC)) ||
++	    (segDRVCONSTB <= addr && addr < (segDRVCONSTB + segSizeDRVCONST)))) {
+ 		return true;
+ 	}
++#endif
+ 	return segDATACONSTB <= addr && addr < (segDATACONSTB + segSizeDATACONST);
+ }

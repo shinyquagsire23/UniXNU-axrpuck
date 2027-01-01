@@ -10,6 +10,16 @@ into = "UniXNU-niobe-common/drivers/Adreno830"
 tree = "1857687b7066380588056312e95823eebfd52dcd"
 licence = "MIT"
 
+[XnuPrelink]
+what = "joins our kernel with Apple's drivers; ours puts our drivers between them"
+url = "https://github.com/UniXNU/XnuPrelink.git"
+base = "cece654a0d2eb258acd6ec0d221ff0ccf7a47b64"
+patch = "XnuPrelink.patch"
+branch = "axrpuck-driver-segments"
+into = "UniXNU/kits/XnuPrelink"
+tree = "f5952c72e52d0440d8fee01827557a7b89cd82b5"
+licence = "BSD-2-Clause-Patent"
+
 [AdrenoMetal]
 what = "the older Metal driver, which still serves most apps"
 url = "https://github.com/UniXNU/AdrenoMetal.git"

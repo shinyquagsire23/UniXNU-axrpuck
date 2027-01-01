@@ -99,3 +99,5 @@ niobe-clock-fixups.patch
 niobe-interrupt-report.patch
 # A panic says its text and its caller before anything that can fail in its turn.
 niobe-panic-told.patch
+# Our drivers' code, constants and data in the holes of left-out kexts (scripts/axrpuck_segments.py, XnuPrelink).
+niobe-driver-segments.patch

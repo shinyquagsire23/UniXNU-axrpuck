@@ -30,4 +30,4 @@ CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missi
 # libQcomUsbBlock.a comes from the "build-axrpuck-usb-debug.py --usb-block" archives entry in board.toml. Both must
 # be dropped together. At run time it still does nothing without the boot-arg qcom-usb-block=1.
 CONFIG_XNU_QCOM_USB_BLOCK=y
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomXnuUsbDebug.a -Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomUsbBlock.a -Wl,-force_load,{tree}/build/adreno830/libAdreno830.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomXnuUsbDebug.a -Wl,-force_load,{tree}/build/qcom-usb-debug/libQcomUsbBlock.a -Wl,-force_load,{tree}/build/adreno830/libAdreno830.a -Wl,-segprot,__DRV_EXEC,r-x,r-x"

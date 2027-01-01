@@ -36,6 +36,7 @@ sys.path.insert(0, str(DEVICE / 'scripts'))
 import axrpuck_aes  # noqa: E402
 import axrpuck_hid  # noqa: E402
 import axrpuck_glasses  # noqa: E402
+import axrpuck_segments  # noqa: E402
 import axrpuck_video  # noqa: E402
 import axrpuck_wireless  # noqa: E402
 import axrpuck_xhci  # noqa: E402
@@ -345,13 +346,14 @@ def main():
                 problems.append(f'{name} is {defined.get(name, "undefined")}, expected {wanted}')
     if problems:
         fail('archive check failed:\n  ' + '\n  '.join(problems))
+    moved = axrpuck_segments.move(ARCHIVE)
     report = {'archive': str(ARCHIVE.relative_to(ROOT)), 'archive_sha256': sha(ARCHIVE.read_bytes()),
               'driver': str(DRIVER), 'driver_revision': revision(DRIVER),
               'driver_dirty': bool(subprocess.run(['git', '-C', str(DRIVER), 'status', '--porcelain'], capture_output=True,
                                                   text=True).stdout.strip()),
               'board_source_sha256': sha((DEVICE / 'package/AxrpuckGpuBoard.cpp').read_bytes()),
               'inputs_header_sha256': sha((DEVICE / 'package/AxrpuckGpuInputs.h').read_bytes()),
-              'firmware': embedded, 'no_firmware': args.no_firmware}
+              'firmware': embedded, 'no_firmware': args.no_firmware, 'driver_segments': moved}
     (OUT / 'build-report.json').write_text(json.dumps(report, indent=2) + '\n')
     what = 'no firmware (S0 refuses to start)' if args.no_firmware else f'{len(embedded)} pinned firmware images'
     print(f'PASS: AxrpuckGpuBoard (strong axrpuck_gpu_start) and {what} appended to {ARCHIVE.relative_to(ROOT)}')

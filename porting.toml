@@ -10,7 +10,7 @@ summary = "XREAL Android XR Puck (Aura), Qualcomm SXR2330P. visionOS 27.2.1 (24N
 id = "configuration"
 status = "implemented"
 components = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "SoftwareAES"]
-paths = ["board.toml", "feeds.toml", "unixnu.lock", "local.toml.example", "configs/**", "patches/**", "prelink/**", ".gitignore", ".github/**", "scripts/axrpuck_aes.py", "scripts/software-aes-24A446.json", "package/AxrpuckAes.cpp", "package/prelink-regression-24A446.json"]
+paths = ["board.toml", "feeds.toml", "unixnu.lock", "local.toml.example", "configs/**", "scripts/check-loader.py", "patches/**", "prelink/**", ".gitignore", ".github/**", "scripts/axrpuck_aes.py", "scripts/software-aes-24A446.json", "package/AxrpuckAes.cpp", "package/prelink-regression-24A446.json"]
 inputs = ["niobe SoC from UniXNU-niobe-common (sibling checkout).", "OS profile visionos-27.2.1-24N124: visionOS 27.2.1 userspace; the kernel links Apple's kexts from the iPadOS 27.0.1 (24A446) kernel collection.", "The visionOS IPSW for RealityDevice14,1, supplied by the builder."]
 configuration = ["board.toml selects the components, kernel archives, prelink roots, the xnu-12377 patch series and the N301 identity in the ADT; axrpuck_defconfig sets the kernel options."]
 procedure = ["./unixnu defconfig axrpuck_defconfig -D ../UniXNU-axrpuck; ./unixnu status --json -D ../UniXNU-axrpuck"]
@@ -32,6 +32,8 @@ evidence = [
   { kind = "source", reference = "patches/xnu-12377/niobe-panic-told.patch", result = "tmp/v597-sway.img stopped with an empty panic log, a panic within a panic. The patch is built and linked in both kernels and boots (v598); no panic has used it yet." },
   { kind = "source", reference = "board.toml", result = "v600: a pinch draws in Freeform. text_fixups lets its isVirtualDevice say yes; before, its own debug lines said the pen refuses a finger touch, and the canvas moved." },
   { kind = "source", reference = "board.toml", result = "AppleGameControllerPersonality is in the kernel collection: without it a paired DualSense had no driver (AppleUserHIDEventDriver start fail) and gamecontrollerd saw no gamepad." },
+  { kind = "source", reference = "patches/xnu-12377/niobe-driver-segments.patch", result = "Our drivers' code, constants and data lie in segments of their own in the holes of left-out kexts; v682 boots with 1.8 MB instead of 2.5 KB left for kernel code" },
+  { kind = "source", reference = "scripts/check-loader.py", result = "Runs DarwinBoot's ParseKernel on the host; names the line that refused the first v682 kernel" },
 ]
 
 [[area]]
@@ -55,6 +57,7 @@ evidence = [
   { kind = "source", reference = "sources/sources.toml", result = "Adreno830.patch and QcomIris.patch renewed on 2026-12-30; fetch.py rebuilds both from their public bases to the same trees." },
   { kind = "source", reference = "sources/QcomIris.patch", result = "VtHost keeps the device session open after a dfin: the host test scrubs through 24 pictures without a new session, where the 18th was dropped before." },
   { kind = "source", reference = "sources/QcomIris.patch", result = "Renewed for the change to VtHost.cpp; fetch.py builds the same tree." },
+  { kind = "source", reference = "sources/XnuPrelink.patch", result = "Places __DRV_EXEC, __DRV_CONST and __DRV_DATA in the largest free run; fetch.py makes the recorded tree" },
 ]
 
 [[area]]
@@ -246,7 +249,7 @@ evidence = [
 id = "gpu"
 status = "implemented"
 components = []
-paths = ["package/AxrpuckGpu*", "scripts/build-axrpuck-gpu.py", "scripts/build-axrpuck-gpu-userspace.py", "scripts/prepare-axrpuck-gpu-inputs.py", "scripts/add-addon-dir.py", "scripts/replace-addon-entries.py", "scripts/data/**"]
+paths = ["package/AxrpuckGpu*", "scripts/build-axrpuck-gpu.py", "scripts/axrpuck_segments.py", "scripts/build-axrpuck-gpu-userspace.py", "scripts/prepare-axrpuck-gpu-inputs.py", "scripts/add-addon-dir.py", "scripts/replace-addon-entries.py", "scripts/data/**"]
 inputs = ["Adreno 831 (gen8_4_0, chip ID 0x44050100) with the device's own gen80000 SQE, GMU, AQE and zap firmware."]
 configuration = ["Adreno830 kernel driver from UniXNU-niobe-common with this board's glue; AdrenoMetal and Turnip in userspace, loaded from the GPU add-on."]
 procedure = ["Build with scripts/build-axrpuck-gpu.py and scripts/build-axrpuck-gpu-userspace.py, then boot with the GPU add-on."]
@@ -264,6 +267,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "v601: the driver reads gpuss-0..7 (tsens1 sensors 5..12) and its governor runs the GPU at 576 to 753 MHz instead of a fixed 576. Film in full screen with an environment: 35 instead of 29 new window pictures a second, 17 instead of 38 ms old; six windows with an environment: 20 instead of 16. GPU at 65 C, no hang." },
   { kind = "source", reference = "scripts/build-axrpuck-gpu.py", result = "The DisplayPort input's two files are built into the board archive with the rest of the port's drivers; warnings are errors (v618 to v623)." },
   { kind = "source", reference = "sources/Adreno830.patch", result = "native_adreno_recorder_jobs counts the recorder's submissions (test_userclient). Its jobs on the interrupting ring were tried on v653: right times as well, but 2740 instead of 2080 switches in 10 s and the GPU 90 instead of 77 percent busy." },
+  { kind = "source", reference = "scripts/axrpuck_segments.py", result = "Renames the sections of libAdreno830.a; 72 pictures a second, Wi-Fi, Bluetooth and the codec test ran from there on v682" },
 ]
 
 [[area]]
@@ -439,6 +443,7 @@ evidence = [
   { kind = "source", reference = "host/puck.sh", result = "puck.sh collects the log through any number of cable reconnects, as the DisplayPort input causes them; worn.py reads all logs of a start; abscene.sh compares two images in the same scene; visionos.txt lists the Display Input app for the Metal driver. All four used on 2026-12-28 and 2026-12-29 with v617 to v637." },
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the table of an earlier add-on, and the build scripts of xr and userspace/apps keep the programs they patched before, so an image can be built without the volume of visionOS at hand; the table is byte for byte the one it had." },
   { kind = "source", reference = "host/tools/puck_dev/image.sh", result = "The Mac tools as of v655: image.sh without the volume of visionOS and with variables for single programs, recscene.sh for the cost of a recording, a2s.py for names from the index alone." },
+  { kind = "source", reference = "host/tools/puck_dev/checkkernel.py", result = "Mac tools copied: the room of every segment, names in the drivers' segments" },
 ]
 
 [[area]]
