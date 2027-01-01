@@ -60,6 +60,7 @@ evidence = [
   { kind = "source", reference = "sources/QcomIris.patch", result = "Renewed for the change to VtHost.cpp; fetch.py builds the same tree." },
   { kind = "source", reference = "sources/XnuPrelink.patch", result = "Places __DRV_EXEC, __DRV_CONST and __DRV_DATA in the largest free run; fetch.py makes the recorded tree" },
   { kind = "source", reference = "sources/Adreno830.patch", result = "Renewed for the lower clock at rest; the recorded tree is the one of the commit." },
+  { kind = "source", reference = "sources/Adreno830.patch", result = "Renewed: no trace lines for the planned power cycles; the recorded tree is the one of the commit." },
 ]
 
 [[area]]
@@ -274,6 +275,7 @@ evidence = [
   { kind = "source", reference = "sources/Adreno830.patch", result = "native_adreno_recorder_jobs counts the recorder's submissions (test_userclient). Its jobs on the interrupting ring were tried on v653: right times as well, but 2740 instead of 2080 switches in 10 s and the GPU 90 instead of 77 percent busy." },
   { kind = "source", reference = "scripts/axrpuck_segments.py", result = "Renames the sections of libAdreno830.a; 72 pictures a second, Wi-Fi, Bluetooth and the codec test ran from there on v682" },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "At a long rest the GPU runs at 318 instead of 576 MHz (v693, 2027-01-01)." },
+  { kind = "source", reference = "sources/Adreno830.patch", result = "With pagani-screenoff=2 the GPU is switched off between the pictures of a long rest: 738 cycles of 9 ms in one boot of v694 on 2027-01-01, no fault, 72 pictures a second again after the first movement. Not the default: whether it saves power is not measured." },
 ]
 
 [[area]]
