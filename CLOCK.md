@@ -23,7 +23,8 @@ any time. For that a changed page must not get its bit in the file's validation 
 changes it. Until 2026-12-27 it got the bit, and the fault came back for all programs once the pages had been dropped (`vfs_purge`; low memory can do it too). The log says `clock fixups: N words for HASH` per file.
 
 The same table takes single words that have nothing to do with the clock (`OTHERS` in the script), for code of Apple's that no program can replace from outside. So far:
-holding the Crown without ARKit's tracking service, and a step backwards in a film with uneven picture times, which never returned (`VIDEO_CODEC.md`).
+holding the Crown without ARKit's tracking service, and a step backwards in a film with uneven picture times, which never returned (`VIDEO_CODEC.md`),
+and an app's question for the hands at a time to come (`userspace/arkit/README.md`).
 
 `setHostClock` in `package/AxrpuckAudio.cpp`, which changed one of these numbers at run time, finds it changed already. It stays for images without the table.
 

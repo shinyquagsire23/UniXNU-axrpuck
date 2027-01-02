@@ -5,6 +5,10 @@ of Apple's own ARKitDaemon.framework, so apps use ARKitSession, HandTrackingProv
 
 - The hand tracker (`../hands`) finds the joints, `../glassesd` puts them in the room and writes them to `handspace.h`'s memory, `arkitd.m`
   hands them to each app that asked and was allowed: 90 updates a second, moved on between the tracker's results.
+- An app can ask for its hands in three ways. `anchorUpdates` and `latestAnchors` take our joints as they are. `handAnchors(at:)`, which games with a
+  renderer of their own use, predicts inside the app from a third message with the angles of Apple's own hand model, which we do not have: such apps
+  got hands that are never tracked. `scripts/add-clock-fixups.py` sends that question to the function behind `latestAnchors` (six words in
+  ARKitCore's `ar_hand_tracking_provider_query_anchors_at_timestamp`). The joints are those of now, not of the time asked for.
 - visionOS asks its own question before an app gets hands. An app gets them only while it has an ImmersiveSpace open.
 - An app's origin is where visionOS puts its space: at the wearer's feet when it opens, and anew when they recenter. backboardd's library
   (UniXNU-axrpuck, `xr/AxrpuckOrigin.h`) reads it there, and it comes along with the joints.

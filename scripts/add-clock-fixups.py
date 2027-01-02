@@ -58,6 +58,16 @@ OTHERS = [
     # ended after 10 s with the death of mediaplaybackd. `str xzr, [sp, #0x50]` (how many before) becomes `stp xzr, xzr, [sp, #0x50]`, which
     # clears the direction in [sp, #0x5c] too: the second try starts at the sample itself. Nothing uses the word between them.
     (0x198b05a28, 0xf9002bff, 0xa9057fff, 'films with uneven times: a step backwards'),
+    # ar_hand_tracking_provider_query_anchors_at_timestamp (HandTrackingProvider.handAnchors(at:)) works out the hands inside the app, from a filter's state
+    # that the service sends: 35 angles of Apple's own model of a hand, its size and their speeds. Ours knows joints in the room, no angles. After the
+    # check that the provider runs, it now does what latestAnchors does (_get_latest_hand_anchors_implementation(provider, left, right, 1)), which reads
+    # the joints that arkitd.m sends 90 times a second, and answers "success". The time asked for is not looked at: the joints are those of now.
+    (0x2b65e6c10, 0xf9400ab6, 0xaa1503e0, 'the hands at a time'),
+    (0x2b65e6c14, 0xf9404aa0, 0xaa1403e1, 'the hands at a time'),
+    (0x2b65e6c18, 0x946a6616, 0xaa1303e2, 'the hands at a time'),
+    (0x2b65e6c1c, 0xaa0003f7, 0x52800023, 'the hands at a time'),
+    (0x2b65e6c20, 0xb5000060, 0x97fffeaa, 'the hands at a time'),
+    (0x2b65e6c24, 0x94027ab3, 0x14000064, 'the hands at a time'),
 ]
 M64 = (1 << 64) - 1
 WINDOW = 16      # instructions of a conversion before its division, at most
