@@ -460,6 +460,7 @@ evidence = [
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the table of an earlier add-on, and the build scripts of xr and userspace/apps keep the programs they patched before, so an image can be built without the volume of visionOS at hand; the table is byte for byte the one it had." },
   { kind = "source", reference = "host/tools/puck_dev/image.sh", result = "The Mac tools as of v655: image.sh without the volume of visionOS and with variables for single programs, recscene.sh for the cost of a recording, a2s.py for names from the index alone." },
   { kind = "source", reference = "host/tools/puck_dev/checkkernel.py", result = "Mac tools copied: the room of every segment, names in the drivers' segments" },
+  { kind = "source", reference = "host/tools/puck_dev/plugtest.py", result = "Lists every start of the glasses after a plug with its times; used for the replug figures of 2027-01-01." },
 ]
 
 [[area]]
