@@ -1,3 +1,4 @@
+*
 AccessibilityUIServer
 backboardd NATIVE_METAL_DISABLE_CAPTURE_SYNC=1
 RealityEnvironment

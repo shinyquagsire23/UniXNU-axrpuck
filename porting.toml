@@ -85,6 +85,7 @@ evidence = [
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "--earlier takes the clock table of an earlier add-on for a Mac without the volume of visionOS at hand; the table is byte for byte the one it had, and the Clock app shows a second as a second on images built so (v645 to v655)." },
   { kind = "source", reference = "scripts/add-clock-fixups.py", result = "Another single word: a step backwards in a film with uneven picture times (every recording of the puck's own) never returned, and mediaplaybackd ended itself after 10 s; Photos showed a crossed-out play sign. On v670 100 steps take 66 ms, seeks 70 to 150 ms, and dragging in Photos keeps playing (VIDEO_CODEC.md)." },
   { kind = "source", reference = "package/AxrpuckCpuFreq.cpp", result = "At a long rest the cores run at 652 MHz and the L3 at 556 (v693, 2027-01-01)." },
+  { kind = "source", reference = "scripts/add-clock-fixups.py", result = "v703, 2027-01-02: six more words (the hands at a time) are found at their place and applied; the app that asks that way gets its hands" },
 ]
 
 [[area]]
@@ -278,6 +279,7 @@ evidence = [
   { kind = "source", reference = "scripts/axrpuck_segments.py", result = "Renames the sections of libAdreno830.a; 72 pictures a second, Wi-Fi, Bluetooth and the codec test ran from there on v682" },
   { kind = "source", reference = "package/AxrpuckGpuBoard.cpp", result = "At a long rest the GPU runs at 318 instead of 576 MHz (v693, 2027-01-01)." },
   { kind = "source", reference = "sources/Adreno830.patch", result = "With pagani-screenoff=2 the GPU is switched off between the pictures of a long rest: 738 cycles of 9 ms in one boot of v694 on 2027-01-01, no fault, 72 pictures a second again after the first movement. Not the default: whether it saves power is not measured." },
+  { kind = "source", reference = "host/tools/puck_nativemetal/visionos.txt", result = "v701, 2027-01-01: every program draws with NativeMetal; OpenVRLink with a full GPU kept the display at 72 pictures a second, with the old driver 54; Settings, Files, Freeform, Calendar, Safari, the keyboard, an environment with Dusklight seen" },
 ]
 
 [[area]]
@@ -437,6 +439,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "build.sh listen writes its lines into the app's Documents, because the log has no cable while a controller has it." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "glassesd starts again in place when the glasses go away, so launchd does not hold it back; the user confirmed on v687 that the hands come back after a replug." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "Sends the glasses to sleep with their own power request when the kernel says nobody has used anything for long (v697, 2027-01-01)." },
+  { kind = "source", reference = "scripts/add-clock-fixups.py", result = "v703, 2027-01-02: an app that asks for the hands at a time (handAnchors(at:), OpenVRLink) got the made-up hand in 721 of 721 pictures, before in none; its host received 31 bones" },
 ]
 
 [[area]]
@@ -461,6 +464,7 @@ evidence = [
   { kind = "source", reference = "host/tools/puck_dev/image.sh", result = "The Mac tools as of v655: image.sh without the volume of visionOS and with variables for single programs, recscene.sh for the cost of a recording, a2s.py for names from the index alone." },
   { kind = "source", reference = "host/tools/puck_dev/checkkernel.py", result = "Mac tools copied: the room of every segment, names in the drivers' segments" },
   { kind = "source", reference = "host/tools/puck_dev/plugtest.py", result = "Lists every start of the glasses after a plug with its times; used for the replug figures of 2027-01-01." },
+  { kind = "source", reference = "host/tools/puck_nativemetal/visionos.txt", result = "v701, 2027-01-01: the packed list gives every program the new driver; v701 starts and its programs draw" },
 ]
 
 [[area]]
