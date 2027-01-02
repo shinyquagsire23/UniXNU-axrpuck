@@ -1453,9 +1453,10 @@ void poseThread(void *, wait_result_t) {
 // picture goes black after dp-idle seconds (60) without a moving head, a touch or a button, and is back within a tenth of a second.
 // Never for a monitor.
 uint64_t gActiveNs;
+uint64_t gAsleepNs;         // when the glasses were sent to sleep; 0: they are awake
 uint32_t gIdle;             // black since then: what draws and computes may rest (axrpuck_dp_idle); 2: for long, or no display at all
 constexpr uint64_t kLongIdleHz = 4;     // visionOS's pictures a second then
-constexpr uint64_t kLongIdle = 300, kAloneIdle = 10;  // seconds without use: with a display, without one
+constexpr uint64_t kAloneIdle = 10;  // seconds without use, with no display; with one: dp-rest, 300
 // The GPU's driver reads the same as "the display is off" (A830Dcvs.h): a lower clock, and with pagani-screenoff=2 none between pictures.
 uint32_t setIdle(uint32_t idle) {
     const uint32_t before = __atomic_exchange_n(&gIdle, idle, __ATOMIC_ACQ_REL);
@@ -1524,15 +1525,16 @@ void replugTest() {
 }
 bool idleBlank(bool blank) {
     replugTest();
-    static uint32_t limit = 60;
+    static uint32_t limit = 60, longLimit = 300;
     static bool read;
     if (!read) {
         PE_parse_boot_argn("dp-idle", &limit, sizeof limit);
+        PE_parse_boot_argn("dp-rest", &longLimit, sizeof longLimit);
         read = true;
     }
     const uint64_t unused = unusedNs();
     const bool idle = unused > limit * 1000000000ull;
-    const uint32_t depth = !idle ? 0u : unused > kLongIdle * 1000000000ull ? 2u : 1u;
+    const uint32_t depth = !idle ? 0u : unused > longLimit * 1000000000ull ? 2u : 1u;
     const uint32_t before = setIdle(depth);
     if (before != depth && depth == 2) printf("axrpuck dp: resting for long\n");
     if (depth == 2 && !gScanLow && blank && scanRests()) {
@@ -1877,6 +1879,16 @@ void dpThread(void *, wait_result_t) {
             // that under this kernel nobody negotiates DisplayPort with them again. Android sees them back after 19 s.
             // Plugged in (bits 8 to 15 are the plug's side, 2 for an empty port) but without DisplayPort: they left that mode by themselves, as
             // after a quick replug, and show their own logo. Then sooner.
+            // Sent to sleep (glassesd) they leave USB and DisplayPort and come back when somebody puts them on, or 3 to 7 s after a new connection
+            // of the port: for the first use of the puck since.
+            if (const uint64_t asleep = __atomic_load_n(&gAsleepNs, __ATOMIC_ACQUIRE)) {
+                if (__atomic_load_n(&gActiveNs, __ATOMIC_ACQUIRE) > asleep) {
+                    __atomic_store_n(&gAsleepNs, 0ull, __ATOMIC_RELEASE);
+                    printf("axrpuck dp: in use again, the glasses are called back at %llu ms\n", uptimeMs());
+                    axrpuck_port0_reset();
+                    tenths = 100;      // past the six seconds, which are less than they need
+                } else tenths = 1;
+            }
             const bool attached = state >= 0 && ((state >> 8) & 0xff) < 2;
             if (axrpuck_dp_drops && ((tenths && tenths % 250 == 0 && tenths <= 750) || (attached && tenths == 60))) {
                 printf("axrpuck dp: no DisplayPort after %u s (state %#x), connecting the port anew\n", tenths / 10, (unsigned)state);
@@ -1890,6 +1902,7 @@ void dpThread(void *, wait_result_t) {
             if (!gPrepareLate && gMode >= 3 && state >= 0 && !(state & 0x40) && (state & 0x3f) == 4 && !prepared() && preparePort()) gPrepared = plugOf(state);
             for (unsigned i = 0; i < 10 && axrpuck_dp_events == events; ++i) IOSleep(10);
         }
+        __atomic_store_n(&gAsleepNs, 0ull, __ATOMIC_RELEASE);
         if (attempt == 1) survey("at HPD");
         if (gMode < 2) return;
         printf("axrpuck dp: start %u at %llu ms, the port %s\n", attempt, uptimeMs(), prepared() ? "is prepared" : "comes with it");
@@ -2091,6 +2104,21 @@ int axrpuck_dp_idle(void) {return (int)__atomic_load_n(&gIdle, __ATOMIC_ACQUIRE)
 int axrpuck_dp_posing(void) {return __atomic_load_n(&gPoseRun, __ATOMIC_ACQUIRE) != 0;}
 void axrpuck_dp_fov(const uint32_t fov[8]) {     // the last one says that all are there
     for (unsigned i = 0; i < 8; ++i) __atomic_store_n(&gFov[i], fov[i], i == 7 ? __ATOMIC_RELEASE : __ATOMIC_RELAXED);
+}
+// Awake the glasses take 1.9 of the 4.8 W of a long rest, asleep next to nothing (v697). Put on, they come back by themselves, in about 10 s.
+int axrpuck_dp_sleepy(void) {
+    static uint32_t limit = 900;
+    static bool read;
+    if (!read) {
+        PE_parse_boot_argn("dp-sleep", &limit, sizeof limit);
+        read = true;
+    }
+    return limit && axrpuck_dp_idle() == 2 && unusedNs() > limit * 1000000000ull;
+}
+void axrpuck_dp_asleep(void) {
+    uint64_t now;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+    __atomic_store_n(&gAsleepNs, now, __ATOMIC_RELEASE);
 }
 void axrpuck_dp_wake(void) {
     uint64_t now;

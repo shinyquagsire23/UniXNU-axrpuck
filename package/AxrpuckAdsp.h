@@ -53,6 +53,8 @@ int axrpuck_dp_posing(void);                   /* AxrpuckDp.cpp: every frame car
 /* AxrpuckDp.cpp: when the glasses' last refresh started, how long one is in 1/65536, and how long before the next one the compositor's
    deadline is, in mach_absolute_time's units; 0: not known */
 int axrpuck_dp_refresh(uint64_t *start, uint64_t *length, uint64_t *early);
+int axrpuck_dp_sleepy(void);                   /* AxrpuckDp.cpp: nobody has used anything for dp-sleep seconds (900; 0: never): the glasses may sleep */
+void axrpuck_dp_asleep(void);                  /* AxrpuckDp.cpp: the glasses were just sent to sleep: they leave, and are only called back for the next use */
 int axrpuck_dp_idle(void);                     /* AxrpuckDp.cpp: 1 the glasses are black, nobody has moved them for dp-idle seconds; 2 for five minutes, or there is no display */
 int axrpuck_dp_wide(void);                     /* AxrpuckDp.cpp: visionOS draws 3840x1200, an eye in each half */
 void axrpuck_dp_fov(const uint32_t fov[8]);     /* the same: the field of view these glasses have, for the pose headers (struct AxrpuckCalibration) */

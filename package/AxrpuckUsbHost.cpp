@@ -730,10 +730,17 @@ void worker(void *, wait_result_t) {
     // restart themselves (for 72 Hz, about a minute after a start) and may miss the host again. Counted only while their DisplayPort is
     // there: unplugged glasses are not away, and a reset in the middle of plugging them in costs a start.
     if (!ok) thread_terminate(current_thread());
+    // Once they have been there, sooner: a plug's SuperSpeed training sometimes never ends (the port stays in Polling, and a warm reset of it does
+    // not help, v699), and a good one takes 1 to 1.5 s, once 2.9. Four times in a row at most: a monitor may have no USB at all.
+    bool known = false;
+    unsigned tries = 0;
     for (unsigned away = 0;; ++away) {
         const int32_t port = axrpuck_dp_state;
         if (gDevices || (port >= 0 && !(port & 0x40))) away = 0;
-        if (gSuper && !gDevices && (away == 5 || away == 25)) {
+        if (gDevices) {known = true; tries = 0;}
+        else if (port >= 0 && ((port >> 8) & 0xff) == 2) tries = 0;     // unplugged
+        if (gSuper && !gDevices && tries < 4 && (away == (known ? 3 : 5) || away == 25)) {
+            ++tries;
             printf("axrpuck usb host: nothing on the SuperSpeed port, attaching it again\n");
             axrpuck_port0_reset();
         }

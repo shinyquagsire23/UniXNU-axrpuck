@@ -186,8 +186,9 @@ static int glassesButtons SYSCTL_HANDLER_ARGS {
     int held = int(__atomic_load_n(&gGlasses, __ATOMIC_RELAXED));
     const int error = sysctl_handle_int(oidp, &held, 0, req);
     if (!error && req->newptr) {
-        __atomic_store_n(&gGlasses, uint32_t(held) & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN | BUTTON_TOP), __ATOMIC_RELAXED);
-        axrpuck_dp_wake();
+        const uint32_t now = uint32_t(held) & (BUTTON_HOME | BUTTON_UP | BUTTON_DOWN | BUTTON_TOP);
+        // glassesd also writes 0 when it starts and when the glasses are gone: no use of them.
+        if (__atomic_exchange_n(&gGlasses, now, __ATOMIC_RELAXED) != now) axrpuck_dp_wake();
     }
     return error;
 }

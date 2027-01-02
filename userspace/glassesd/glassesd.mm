@@ -101,15 +101,15 @@ std::string peerOn(const Link &link) {
 }
 
 // ---- the kernel's side (AxrpuckGlassesUsb.cpp) ----
-enum : uint32_t {kSynced = 1, kPosing = 2, kTracking = 4};
+enum : uint32_t {kSynced = 1, kPosing = 2, kTracking = 4, kSleepy = 16};
 uint32_t kernelState() {
     uint32_t state = 0;
     size_t size = sizeof state;
     return sysctlbyname("kern.axrpuck_glasses", &state, &size, nullptr, 0) ? 0 : state;
 }
+void tellKernel(uint32_t what) {sysctlbyname("kern.axrpuck_glasses", nullptr, nullptr, &what, sizeof what);}
 void keepPictureOn() {  // holds off the kernel's idle blank; it comes back by itself when this program is gone
-    uint32_t worn = 1;
-    sysctlbyname("kern.axrpuck_glasses", nullptr, nullptr, &worn, sizeof worn);
+    tellKernel(1);
 }
 
 void pressButtons(uint32_t held) {  // on the glasses: the kernel takes them for the puck's own
@@ -137,7 +137,7 @@ struct Session {
     double lookedAt[4] = {};
     uint64_t calibrationAsked = 0;   // which request; answered: 0 again
     bool calibrationKnown = false;
-    bool brightnessRefused = false, tintKnown = false, heldLong = false, screenshot = false;
+    bool brightnessRefused = false, tintKnown = false, heldLong = false, screenshot = false, asleep = false;
 } *gSession;
 
 // A new process starts clean, but not by way of launchd: it lets a program that ended soon after its start wait longer each time, and after a
@@ -176,7 +176,7 @@ int64_t wall() {struct timeval t; gettimeofday(&t, nullptr); return int64_t(t.tv
 void finish(const char *why) {
     if (gSession->over) return;
     gSession->over = true;
-    say("connection over after %llu s: %s", (now() - gSession->began) / 1000000000, why);
+    say("connection over after %llu s%s: %s", (now() - gSession->began) / 1000000000, gSession->asleep ? ", asleep" : "", why);
     pressButtons(0);
     if (gSession->connection) nw_connection_cancel(gSession->connection);
     const bool brief = now() - gSession->began < 2000000000;     // not in a tight circle, should the glasses refuse at once
@@ -513,6 +513,18 @@ void followBrightness() {
     ask(8, body);
     say("brightness setting %.1f from %s: %u %% asked for", factor, served ? "the service" : "the file", percent);
 }
+// Nobody has used anything for a quarter of an hour (dp-sleep): the glasses sleep. They leave USB and DisplayPort altogether then, and with them
+// this connection, and come back when somebody puts them on, or when the kernel connects their port anew for the next use of the puck.
+void followRest(bool sleepy) {
+    Session &s = *gSession;
+    if (!sleepy || s.asleep || !s.wornKnown || s.worn) return;
+    s.asleep = true;
+    wire::Bytes status;
+    wire::number(status, 1, 1);
+    ask(36, status);
+    tellKernel(2);
+    say("nobody has used the glasses for long: sleep asked for");
+}
 void tick() {
     Session &s = *gSession;
     if (s.over) return;
@@ -534,6 +546,8 @@ void tick() {
     if (s.lsrKnown) setLocation((state & all) == all ? 2 : 1);
     // The glasses clean up after a lost connection only once the next one is there, and stop the sensors with it: without samples the picture
     // is fixed to the head and goes dark. So they are asked again until some arrive.
+    followRest(state & kSleepy);
+    if (s.asleep) return;
     if (state & kTracking) s.sampled = now();
     else if (now() - s.sampled > 2000000000ull && now() - s.samplesAsked > (s.askedAgain < 20 ? 3000000000ull : 30000000000ull)) {
         askSamples();

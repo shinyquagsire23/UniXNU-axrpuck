@@ -39,17 +39,19 @@ extern "C" boolean_t IOTaskHasEntitlement(task_t task, const char *entitlement);
 volatile uint32_t axrpuck_glasses_synced;
 
 // kern.axrpuck_glasses, for userspace/glassesd: 1 the clocks agree, 2 frames carry pose headers, 4 the head is tracked,
-// 8 visionOS draws an eye in each half. Writing a
-// number other than 0 says that somebody wears the glasses, which keeps the picture on a while longer.
+// 8 visionOS draws an eye in each half, 16 time for the glasses to sleep: nobody has used anything for long. Writing 2 says that
+// the glasses were sent to sleep; any other number but 0 says that somebody wears the glasses, which keeps the picture on a while longer.
 static int glassesState SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     double q[4];
     uint64_t at, now;
     absolutetime_to_nanoseconds(mach_absolute_time(), &now);
     const bool tracked = axrpuck_glasses_head(q, &at, nullptr, nullptr) && int64_t(now - at) < 200000000;  // a sample may be newer than now
-    int state = (__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) ? 1 : 0) | (axrpuck_dp_posing() ? 2 : 0) | (tracked ? 4 : 0) | (axrpuck_dp_wide() ? 8 : 0);
+    int state = (__atomic_load_n(&axrpuck_glasses_synced, __ATOMIC_ACQUIRE) ? 1 : 0) | (axrpuck_dp_posing() ? 2 : 0) | (tracked ? 4 : 0) | (axrpuck_dp_wide() ? 8 : 0) |
+                (axrpuck_dp_sleepy() ? 16 : 0);
     const int error = sysctl_handle_int(oidp, &state, 0, req);
-    if (!error && req->newptr && state) axrpuck_dp_wake();
+    if (!error && req->newptr && state == 2) axrpuck_dp_asleep();
+    else if (!error && req->newptr && state) axrpuck_dp_wake();
     return error;
 }
 SYSCTL_PROC(_kern, OID_AUTO, axrpuck_glasses, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, glassesState, "I", "");
@@ -264,9 +266,13 @@ void imuReceived(void *, void *parameter, IOReturn status, uint32_t count) {
             keep(gLastSample);
             sampleTime(le64(gLastSample));
             ++gSamples;
-            // Turning faster than 0.05 rad/s about any axis (a float's bits order like its magnitude): on a head, not on a desk.
-            for (uint32_t axis = 0; axis < 3; ++axis)
-                if ((le32(gLastSample + 0x1c + 4 * axis) & 0x7fffffffu) > 0x3d4ccccdu) {axrpuck_dp_wake(); break;}
+            // Turning faster than 0.05 rad/s about any axis (a float's bits order like its magnitude): on a head, not on a desk. For a while,
+            // 60 samples of 1 ms more than without: knocks at the desk, it seems, began the five minutes to the long rest anew (v695).
+            bool turning = false;
+            for (uint32_t axis = 0; axis < 3; ++axis) turning |= (le32(gLastSample + 0x1c + 4 * axis) & 0x7fffffffu) > 0x3d4ccccdu;
+            static uint32_t turned;    // this pipe's completions alone
+            if (!turning) turned -= turned != 0;
+            else if (++turned >= 60) {turned = 60; axrpuck_dp_wake();}
         }
     }
     submit(gImu.in, t, kPacket, imuReceived);

@@ -216,6 +216,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckDpIn.cpp", result = "dpin-console=1 gives a computer the controller, for tests without a console; off by default." },
   { kind = "source", reference = "package/AxrpuckDp.cpp", result = "Replugging the glasses: with dp-replug=20 they were connected anew 21 times by software on 2027-01-01 (v693). 22 of 24 starts gave a picture, 10 of 10 with the USB3 PHY started again gave picture and USB. The AUX channel hangs at the first write after the training pattern in most starts; it is reset after 20 ms. In 2 of 24 starts the glasses left DisplayPort mode 1.3 s after the plug although the link had trained; why is not known, the port is then connected anew." },
   { kind = "source", reference = "scripts/check-frames-host.py", result = "The frame counter shared with the compositor goes on over a display that left (v685); checked on the host." },
+  { kind = "source", reference = "package/AxrpuckDp.cpp", result = "The glasses sleep after 15 minutes without use (dp-sleep). Asleep they leave USB and DisplayPort. Tested on v697, 2027-01-01: put on they came back by themselves in about 10 s (user), for the first use of the puck after a new connection of the port in 7.5 s." },
 ]
 
 [[area]]
@@ -249,6 +250,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "kern.axrpuck_recorder: how many GPU jobs visionOS's recorder has handed in, for the compositor's pacing (xr/AxrpuckPace.h); read 72 times a second on v655." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The glasses' microphones (interface 11, 16 kHz, four channels): two microphones on each side, as they are. In a quiet room channels 1 and 2 correlated by 0.80, 3 and 4 by 0.89, the pairs by 0 to 0.3 (2026-12-31)." },
   { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "The microphones' USB periods are 4 ms long: 663344 frames in 40 s on v680, none late, none odd." },
+  { kind = "source", reference = "package/AxrpuckGlassesUsb.cpp", result = "Glasses on a desk count as used only after 60 ms of turning, no longer after one sample: on v695 the rest ended three times with nobody using it, most likely from knocks at the desk." },
 ]
 
 [[area]]
@@ -293,6 +295,7 @@ next_action = ["Bring SuperSpeed back when the glasses restart."]
 evidence = [
   { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "USB host bring-up on port 0, and attaching the glasses again when they went and do not come back." },
   { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "Time without glasses no longer counts as a failed USB start, so a replug does not cost a controller reset (v685)." },
+  { kind = "source", reference = "package/AxrpuckUsbHost.cpp", result = "After some plugs the SuperSpeed link never finishes its training. In 29 software replugs on v699 (2027-01-01) every picture that came after the USB3 PHY was started again had USB, 12 of 12; with the PHY left running 12 of 16. Warm resets of the port did not help, four of four. The connector is now reset after about 5 instead of 10 s, four times at most; sent to sleep and woken four times on v700 without needing it." },
 ]
 
 [[area]]
@@ -376,6 +379,7 @@ evidence = [
   { kind = "source", reference = "package/AxrpuckFanCurve.h", result = "Starts at 42 C and reaches full speed at 66 C (was 48 and 78), at the user's wish: the case got very warm. Curve checked on the host by package/tests/fan_host.c; on the puck on 2026-12-28 it ran at full speed at 66 C and at 188 of 255 at 57 C." },
   { kind = "source", reference = "package/AxrpuckAdsp.cpp", result = "The DisplayPort input starts with the audio DSP's reports (v618 to v622). Nothing is switched before a program or the test argument asks for it; then the camera block's rails, clocks and its domain go on once, with Android's values, and stay on until the reset." },
   { kind = "source", reference = "package/AxrpuckBattery.cpp", result = "A log line gives the average discharge in use, at rest, at a long rest and without glasses; built, no figures yet because it only counts without a charger." },
+  { kind = "source", reference = "package/AxrpuckBattery.cpp", result = "From the battery, cable out, 2027-01-01: 8.6 W in use, 5.5 at rest, 4.8 at a long rest, 2.9 with the glasses asleep, 2.8 without glasses (v694 and v697, one run of 10 to 15 minutes for each long rest). The GPU switched off between pictures saves 0.06 to 0.1 W of that." },
 ]
 
 [[area]]
@@ -432,6 +436,7 @@ evidence = [
   { kind = "source", reference = "userspace/dpin/app/mic.swift", result = "Sound goes to the kernel as it comes, no longer every 10 ms; build.sh listen measures its age." },
   { kind = "source", reference = "userspace/dpin/app/main.swift", result = "build.sh listen writes its lines into the app's Documents, because the log has no cable while a controller has it." },
   { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "glassesd starts again in place when the glasses go away, so launchd does not hold it back; the user confirmed on v687 that the hands come back after a replug." },
+  { kind = "source", reference = "userspace/glassesd/glassesd.mm", result = "Sends the glasses to sleep with their own power request when the kernel says nobody has used anything for long (v697, 2027-01-01)." },
 ]
 
 [[area]]
